@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import type { AppState, Bot, Message } from '../../shared/types';
 import { SkillProposalCard } from './Skills';
+import { UiViewCard } from './UiView';
 import { accentFill, accentText, api, dayLabel, Icon, neutralAccent } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Markdown } from '../lib/markdown';
@@ -77,11 +78,16 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill }: {
       return <div className="msg msg--bot"><div className="bubble bubble--error"><Icon name="close" size={12} /> {m.text}</div></div>;
     case 'tool':
       // Claude's deferred-tool lookup is plumbing, not work the user cares about.
-      return m.tool!.name === 'ToolSearch' ? null : <ToolCard message={m} />;
+      if (m.tool!.name === 'ToolSearch') return null;
+      // A finished render_ui call is represented by the view itself.
+      if (/(?:^mcp__relay__|^relay · )render_ui$/.test(m.tool!.name) && m.tool!.status === 'done') return null;
+      return <ToolCard message={m} />;
     case 'approval':
       return <ApprovalCard message={m} bot={bot} />;
     case 'skill':
       return <SkillProposalCard state={state} message={m} onView={onViewSkill} />;
+    case 'ui':
+      return m.ui ? <UiViewCard message={m} bot={bot} /> : null;
   }
 }
 
@@ -93,6 +99,8 @@ const RELAY_TOOL_LABELS: Record<string, string> = {
 function displayTool(t: NonNullable<Message['tool']>) {
   const relay = t.name.match(/^(?:mcp__relay__|relay · )(\w+)$/);
   if (!relay) return t;
+  // The arguments are the view's HTML; never dump them into the card.
+  if (relay[1] === 'render_ui') return { ...t, name: t.status === 'error' ? "Couldn't build the view" : 'Building an interactive view…', detail: '', output: t.status === 'error' ? t.output : undefined };
   let detail = t.detail;
   try { const a = JSON.parse(t.detail); detail = [a.tool ?? a.name, a.file].filter(Boolean).join(' · ') || ''; } catch { /* keep raw */ }
   return { ...t, name: RELAY_TOOL_LABELS[relay[1]] ?? relay[1], detail };

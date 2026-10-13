@@ -171,7 +171,10 @@ export interface Bot {
   lastActivityAt: number;
 }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill';
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui';
+
+/** An interactive view an agent rendered (Intelligent UI). Shown in a sandboxed iframe served from relay-ui://widget/<message id>. */
+export interface UiView { title: string; html: string; css?: string; js?: string; height?: number }
 
 /** An agent's proposal to save a new skill or change one; resolved from the chat card or the Skills tab. */
 export interface SkillProposalInfo { skillId: string; name: string; kind: 'new' | 'update'; status: 'pending' | 'approved' | 'discarded' }
@@ -191,6 +194,7 @@ export interface Message {
   tool?: ToolInfo;
   approval?: ApprovalInfo;
   skill?: SkillProposalInfo;
+  ui?: UiView;
 }
 
 export type MuseProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
@@ -229,6 +233,8 @@ export interface RuntimeAvailability { available: boolean; version?: string; det
 export interface Settings {
   /** 'suggest': agents propose skills for the user to add. 'auto-trusted': skills from trusted sources are added automatically. */
   skillAutonomy: 'suggest' | 'auto-trusted';
+  /** Agents may answer with interactive views (charts, calculators, explorable diagrams). */
+  intelligentUi: boolean;
   accent: 'bot' | 'blue';
   spellcheck: boolean;
   userName: string;

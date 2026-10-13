@@ -1,5 +1,8 @@
 // Owns app state and runs: routes prompts to the Bot's runtime adapter and turns adapter events into messages.
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { app } from 'electron';
 import type { AppEvent, AppState, AvatarColor, Bot, Message, ProviderKind, Settings, RoleInput, RoleTemplate, TaskCheckpoint, TaskSession } from '../shared/types';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
 import { AVATAR_COLORS, isHexColor, RUNTIME_INFO } from '../shared/types';
@@ -13,7 +16,8 @@ import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compat
 import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, HISTORY_CHARS, initializeSessions, recentExcerpts } from './sessions';
 import { ConnectionService } from './connections';
 import { SkillService } from './skills/service';
-import type { RelayMcp } from './mcp';
+import type { RelayMcp, UiToolHost } from './mcp';
+import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
 
 const providerAdapters: Record<ProviderKind, ProviderAdapter> = { anthropic: anthropicAdapter, openai: openaiAdapter, xai: xaiAdapter, muse: museAdapter };
 /** Runtimes that can connect to Relay's MCP server (and so get skills). API-key adapters can't yet. */
@@ -21,7 +25,11 @@ const RELAY_CAPABLE = new Set<Adapter>([codexAdapter, codexChatAdapter, claudeCo
 /** Subscription sign-in routes through the vendor's own agent; API-key mode calls the API directly. */
 const accountAdapters: Partial<Record<ProviderKind, Adapter>> = { openai: codexChatAdapter, anthropic: claudeChatAdapter };
 
-interface ActiveRun { id: string; abort: AbortController; toolAbort: AbortController; approvals: Map<string, (ok: boolean) => void> }
+interface ActiveRun {
+  id: string; abort: AbortController; toolAbort: AbortController; approvals: Map<string, (ok: boolean) => void>;
+  /** Closes the assistant bubble that is streaming, so a view lands in order between text. */
+  breakText?: () => void;
+}
 
 export class Coordinator {
   state: AppState = loadState();
@@ -47,11 +55,47 @@ export class Coordinator {
   private mcp?: RelayMcp;
   setMcp(mcp: RelayMcp) { this.mcp = mcp; }
 
+  /** Intelligent UI host for Relay's MCP server: agents show interactive views in their own chat. */
+  readonly ui: UiToolHost = {
+    enabled: agentId => this.state.settings.intelligentUi !== false && this.state.bots.some(b => b.id === agentId),
+    renderUi: (agentId, view) => {
+      const run = this.runs.get(agentId);
+      if (!run) throw new Error('Views can only be shown while you are answering the user.');
+      const ui = validateUi(view);
+      run.breakText?.();
+      this.putMessage({ id: randomUUID(), botId: agentId, role: 'ui', text: ui.title, ui, createdAt: Date.now(), runId: run.id });
+      return `Showing "${ui.title}" to the user now. Don't describe the view again; continue only if you have something to add.`;
+    },
+  };
+
+  /**
+   * An agent without a chosen folder works in its own empty workspace (%APPDATA%\Relay\relay\workspaces\<id>),
+   * never in the process's working directory, which is Relay's own install/source folder.
+   */
+  private workingFolder(bot: Bot): string {
+    if (bot.cwd) return bot.cwd;
+    const dir = path.join(app.getPath('userData'), 'relay', 'workspaces', bot.id);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** Looks up a stored view for the relay-ui: scheme, with the agent's accent as a hex color. */
+  findUiView(messageId: string) {
+    for (const [botId, list] of Object.entries(this.state.messages)) {
+      const m = list.find(x => x.id === messageId && x.role === 'ui' && x.ui);
+      if (m) {
+        const color = this.state.bots.find(b => b.id === botId)?.avatar.color;
+        return { ui: m.ui!, accent: color ? accentHex(color) : undefined };
+      }
+    }
+    return undefined;
+  }
+
   onEvent(l: (e: AppEvent) => void) { this.listeners.add(l); return () => this.listeners.delete(l); }
 
   /** Runs a single prompt through the agent's runtime, outside its chat session (no tools, no session). */
   async oneShot(bot: Bot, prompt: string): Promise<string> {
-    const probe: Bot = { ...bot, sessionRef: undefined, instructions: 'You help configure an AI agent. Answer exactly in the format requested.' };
+    const probe: Bot = { ...bot, cwd: this.workingFolder(bot), sessionRef: undefined, instructions: 'You help configure an AI agent. Answer exactly in the format requested.' };
     // Use the chat flavor of the agent's runtime so a one-off question can't touch files.
     const adapter = bot.runtime === 'claude-code' ? claudeChatAdapter : bot.runtime === 'codex' ? codexChatAdapter : this.adapterFor(bot);
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
@@ -389,11 +433,15 @@ export class Coordinator {
       }
     };
 
+    run.breakText = () => handle({ type: 'text-break' });
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
-    const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? { mcpUrl: this.mcp.urlFor(bot.id), instructions: [this.skills.instructionsFor(bot), this.connections.instructions(bot.id)].filter(Boolean).join('\n\n') } : undefined;
+    const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
+      mcpUrl: this.mcp.urlFor(bot.id),
+      instructions: [this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.state.settings.intelligentUi ? UI_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
+    } : undefined;
     try {
       await adapter.run({
-        bot: { ...bot, instructions: [effectiveInstructions(bot), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt: text, signal: run.abort.signal, emit: handle, relay,
+        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt: text, signal: run.abort.signal, emit: handle, relay,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
         requestApproval: ({ title, detail }) => new Promise<boolean>((resolve, reject) => {

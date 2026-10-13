@@ -513,3 +513,13 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .mcp-tool pre { white-space: pre-wrap; font-size: 12px; }
 .mcp-tool p { color: var(--sand-text-secondary); }
 .mcp-status { margin: 16px 0; font-size: 13px; overflow-wrap: anywhere; }
+
+/* ---------- Intelligent UI (interactive views) ---------- */
+.msg--wide { display: block; }
+.ui-view { width: min(720px, 100%); border-radius: 18px; overflow: hidden; background: #161616; box-shadow: inset 0 0 0 0.909px var(--hairline-strong); }
+.ui-view__head { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font-size: 12px; color: var(--sand-text-secondary); border-bottom: 0.5px solid var(--hairline); }
+.ui-view__head .icon { color: var(--sand-icon-tertiary); }
+.ui-view__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-view__frame { display: block; width: 100%; border: 0; background: #161616; transition: height 0.18s var(--ease); }
+.ui-view__error { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: 12px; line-height: 16px; color: var(--sand-text-danger-primary); background: var(--sand-bg-danger-secondary); }
+.ui-view__note { padding: 6px 12px; font-size: 12px; color: var(--sand-text-tertiary); }

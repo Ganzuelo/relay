@@ -27,7 +27,7 @@ export function defaultState(): AppState {
     accounts: { openai: { signedIn: false, detail: 'Checking…' }, anthropic: { signedIn: false, detail: 'Checking…' } },
     skills: [],
     skillSources: [],
-    settings: { skillAutonomy: 'suggest', accent: 'bot', spellcheck: true, userName: '' },
+    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '' },
   };
 }
 

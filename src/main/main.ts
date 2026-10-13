@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Coordinator } from './coordinator';
 import { saveState } from './store';
 import { RelayMcp } from './mcp';
+import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
 
 let win: BrowserWindow | undefined;
 let coordinator: Coordinator;
@@ -28,6 +29,7 @@ function migrateFromGrokClone() {
   }
 }
 migrateFromGrokClone();
+registerUiScheme(); // must happen before 'ready'
 
 function createWindow() {
   nativeTheme.themeSource = 'dark';
@@ -47,6 +49,7 @@ function createWindow() {
   // Links in messages open in the system browser, never inside the app window.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (url !== win!.webContents.getURL()) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
+  guardWidgetFrames(win.webContents);
   if (process.env.VITE_DEV_URL) win.loadURL(process.env.VITE_DEV_URL);
   else win.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
@@ -110,7 +113,8 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   coordinator = new Coordinator();
-  const mcp = new RelayMcp(coordinator.skills, coordinator.connections);
+  handleUiScheme(id => coordinator.findUiView(id));
+  const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui);
   await mcp.start();
   coordinator.setMcp(mcp);
   if (!coordinator.state.settings.userName) coordinator.updateSettings({ userName: os.userInfo().username.replace(/^\w/, c => c.toUpperCase()) });

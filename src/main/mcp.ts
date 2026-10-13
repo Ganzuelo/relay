@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ConnectionService } from './connections';
+import { RENDER_UI_DESCRIPTION } from './intelligentUi';
 import { z } from 'zod';
 
 export interface RelayToolHost {
@@ -17,12 +18,18 @@ export interface RelayToolHost {
   updateSkill(agentId: string, p: { name: string; description?: string; instructions: string; reason: string }): string;
 }
 
+/** Intelligent UI: shows an interactive view in the calling agent's chat. */
+export interface UiToolHost {
+  enabled(agentId: string): boolean;
+  renderUi(agentId: string, view: { title: string; html: string; css?: string; js?: string; height?: number }): string;
+}
+
 export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: (e as Error).message || String(e) }], isError: true });
 
-function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService) {
+function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService, ui?: UiToolHost) {
   const server = new McpServer({ name: 'relay', version: '0.1.0' });
 
   server.registerTool('list_skills', {
@@ -74,6 +81,18 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: { connectionId: z.string(), tool: z.string(), arguments: z.record(z.string(), z.unknown()) } },
       async ({ connectionId, tool, arguments: args }) => { try { return await connections.callTool(agentId, connectionId, tool, args); } catch (e) { return fail(e); } });
   }
+  if (ui?.enabled(agentId)) {
+    server.registerTool('render_ui', {
+      description: RENDER_UI_DESCRIPTION,
+      inputSchema: {
+        title: z.string().describe('Short title for the view, e.g. "Mortgage calculator"'),
+        html: z.string().describe('Body HTML (no <html>/<head>). Put library <script src="relay-ui://lib/..."> tags here if needed.'),
+        css: z.string().optional().describe('Extra CSS'),
+        js: z.string().optional().describe('JavaScript that runs after the html is in the page'),
+        height: z.number().optional().describe('Initial height in px (80-900)'),
+      },
+    }, async (view) => { try { return text(ui.renderUi(agentId, view)); } catch (e) { return fail(e); } });
+  }
   return server;
 }
 
@@ -82,7 +101,7 @@ export class RelayMcp {
   private port = 0;
   private tokens = new Map<string, string>(); // token -> agentId
 
-  constructor(private host: RelayToolHost, private connections?: ConnectionService) {}
+  constructor(private host: RelayToolHost, private connections?: ConnectionService, private ui?: UiToolHost) {}
 
   async start() {
     this.server = http.createServer((req, res) => this.handle(req, res).catch(err => {
@@ -112,7 +131,7 @@ export class RelayMcp {
     for await (const c of req) { size += c.length; if (size > 1024 * 1024) { res.writeHead(413); res.end(); return; } chunks.push(c as Buffer); }
     let body: unknown;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400); res.end('Invalid JSON'); return; }
-    const server = buildServer(this.host, agentId, this.connections);
+    const server = buildServer(this.host, agentId, this.connections, this.ui);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { transport.close(); server.close(); });
     await server.connect(transport);

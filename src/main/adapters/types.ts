@@ -32,7 +32,7 @@ export interface RunContext {
 }
 
 /** Relay MCP tool names as each runtime exposes them. */
-export const RELAY_TOOLS = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool'];
+export const RELAY_TOOLS = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'render_ui'];
 
 export const withRelayInstructions = (base: string | undefined, ctx: RunContext) =>
   [base, ctx.relay?.instructions].filter(Boolean).join('\n\n') || undefined;

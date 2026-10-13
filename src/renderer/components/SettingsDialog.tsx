@@ -65,6 +65,15 @@ function General({ state }: { state: AppState }) {
         </div>
       </section>
       <section className="settings-section">
+        <h3 className="settings-section__title">Interactive answers</h3>
+        <div className="settings-card">
+          <div className="settings-row">
+            <span className="settings-row__stack"><span>Let agents answer with interactive views</span><span className="text-secondary">Charts, calculators and explorable diagrams when they work better than text. Views run in a sandbox with no internet access.</span></span>
+            <Toggle ariaLabel="Interactive answers" checked={s.intelligentUi !== false} onChange={intelligentUi => api().updateSettings({ intelligentUi })} />
+          </div>
+        </div>
+      </section>
+      <section className="settings-section">
         <h3 className="settings-section__title">Appearance</h3>
         <div className="settings-card">
           <div className="settings-row"><span>Theme</span><Select ariaLabel="Theme" value="dark" options={[{ value: 'dark', label: 'Dark' }]} onChange={() => {}} /></div>
