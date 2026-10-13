@@ -1,0 +1,49 @@
+{
+  "name": "relay",
+  "version": "0.1.0",
+  "description": "",
+  "main": "dist/main/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:main": "node scripts/build-main.mjs",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc -p .",
+    "test:roles": "node scripts/test-roles.mjs && node scripts/test-role-permissions.mjs",
+    "test:roles-ui": "node scripts/test-roles-ui.cjs",
+    "test:sessions": "node scripts/test-sessions.mjs && node scripts/test-session-adapters.mjs",
+    "test:sessions-ui": "node scripts/test-sessions-ui.cjs",
+    "test:mcp": "node scripts/test-mcp.mjs",
+    "test:mcp-ui": "node scripts/test-mcp-ui.cjs"
+  },
+  "keywords": [],
+  "type": "module",
+  "productName": "Relay",
+  "private": "true",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.296",
+    "@anthropic-ai/sdk": "^0.133.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "openai": "^7.32.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "concurrently": "^10.0.6",
+    "electron": "^44.7.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4",
+    "wait-on": "^9.5.1"
+  },
+  "allowScripts": {
+    "electron@44.7.0": true,
+    "esbuild@0.28.2": true
+  }
+}

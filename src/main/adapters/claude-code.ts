@@ -1,0 +1,143 @@
+// Claude Code runtime adapter: the Claude Agent SDK runs the Claude Code harness locally with the user's sign-in.
+import { spawn } from 'node:child_process';
+import { RELAY_TOOLS, withRelayInstructions, type Adapter, type RunContext } from './types';
+import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
+
+// The SDK is ESM-only; load it lazily from the CommonJS main bundle.
+const loadSdk = () => import('@anthropic-ai/claude-agent-sdk');
+
+export async function detectClaudeCode(): Promise<RuntimeAvailability> {
+  return new Promise(resolve => {
+    const p = spawn('claude', ['--version'], { shell: process.platform === 'win32', windowsHide: true });
+    let out = '';
+    p.stdout.on('data', d => (out += d));
+    p.on('error', () => resolve({ available: false, detail: 'claude CLI not found on PATH' }));
+    p.on('exit', code => resolve(code === 0 ? { available: true, version: out.trim() } : { available: false, detail: `claude --version exited ${code}` }));
+  });
+}
+
+function summarizeToolInput(name: string, input: Record<string, unknown>): string {
+  const pick = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.query ?? input.description;
+  return typeof pick === 'string' ? pick : JSON.stringify(input).slice(0, 300);
+}
+
+/** Reads the Claude subscription sign-in that Claude Code uses, without sending a message. */
+export async function readClaudeAccount(): Promise<AccountStatus> {
+  try {
+    const { query } = await loadSdk();
+    // A prompt stream that never yields: the session starts (so account info is available) but no turn runs.
+    let release!: () => void;
+    const idle = new Promise<void>(r => (release = r));
+    const q = query({ prompt: (async function* () { await idle; })(), options: { tools: [], settingSources: [] } });
+    try {
+      const info = await Promise.race([q.accountInfo(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timed out')), 20000))]);
+      if (info.apiProvider && info.apiProvider !== 'firstParty') return { signedIn: true, detail: `Claude Code uses ${info.apiProvider}` };
+      if (info.email || info.subscriptionType) return { signedIn: true, email: info.email, plan: info.subscriptionType };
+      if (info.apiKeySource && info.apiKeySource !== 'none') return { signedIn: false, detail: 'Claude Code is using an API key, not a Claude account' };
+      return { signedIn: false, detail: 'Not signed in. Run `claude` in a terminal and sign in.' };
+    } finally {
+      release();
+      q.close();
+    }
+  } catch (e) {
+    return { signedIn: false, detail: `Claude Code unavailable: ${(e as Error).message}` };
+  }
+}
+
+/**
+ * 'agent' is the Claude Code runtime (full tools, approvals). 'chat' backs the Claude provider when signed in
+ * with a Claude account: no tools, no project settings, plain conversational system prompt.
+ */
+function makeClaudeAdapter(mode: 'agent' | 'chat'): Adapter {
+  return { run: ctx => runClaude(ctx, mode) };
+}
+
+async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
+  const { query } = await loadSdk();
+  const { bot } = ctx;
+  const abortController = new AbortController();
+  ctx.signal.addEventListener('abort', () => abortController.abort(), { once: true });
+
+  const instructions = withRelayInstructions(bot.instructions, ctx);
+  // Relay's tools: reading skills is harmless, and proposals become drafts the user reviews, so none need a prompt.
+  const relayTools = ctx.relay ? RELAY_TOOLS.map(t => `mcp__relay__${t}`) : [];
+  const q = query({
+    prompt: !bot.sessionRef && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${ctx.prompt}` : ctx.prompt,
+    options: {
+      abortController,
+      cwd: bot.cwd || undefined,
+      model: bot.model || ctx.provider?.defaultModel || undefined,
+      resume: ctx.ephemeral ? undefined : bot.sessionRef || undefined,
+      persistSession: !ctx.ephemeral,
+      includePartialMessages: true,
+      ...(ctx.relay ? { mcpServers: { relay: { type: 'http' as const, url: ctx.relay.mcpUrl } }, allowedTools: relayTools } : {}),
+      ...(mode === 'chat'
+        ? { tools: [], settingSources: [], systemPrompt: instructions || 'You are a helpful assistant in a chat app.' }
+        : { systemPrompt: instructions
+            ? { type: 'preset' as const, preset: 'claude_code' as const, append: instructions }
+            : { type: 'preset' as const, preset: 'claude_code' as const } }),
+      permissionMode: 'default',
+      ...(mode === 'agent' && bot.permissions === 'read-only' ? { tools: ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'], settingSources: [] } : {}),
+      canUseTool: async (toolName, input) => {
+        if (bot.permissions === 'read-only' && !['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', ...relayTools].includes(toolName)) {
+          return { behavior: 'deny', message: 'This agent has read-only permissions.' };
+        }
+        const ok = await ctx.requestApproval({
+          title: `Claude Code wants to use ${toolName}`,
+          detail: summarizeToolInput(toolName, input),
+        }).catch(() => false);
+        return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user declined this action.' };
+      },
+    },
+  });
+
+  const toolNames = new Map<string, { name: string; detail: string }>();
+  let streamedText = false;
+  for await (const msg of q) {
+    switch (msg.type) {
+      case 'system':
+        if (msg.subtype === 'compact_boundary') ctx.emit({ type: 'context', compacted: true, inputTokens: msg.compact_metadata.post_tokens });
+        if (msg.subtype === 'init' && !ctx.ephemeral) ctx.emit({ type: 'session', ref: msg.session_id });
+        break;
+      case 'stream_event': {
+        const ev = msg.event;
+        if (msg.parent_tool_use_id) break; // subagent output stays inside its tool card
+        if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') { ctx.emit({ type: 'text-delta', text: ev.delta.text }); streamedText = true; }
+        break;
+      }
+      case 'assistant': {
+        if (msg.parent_tool_use_id) break;
+        for (const block of msg.message.content) {
+          if (block.type === 'text' && !streamedText) ctx.emit({ type: 'text-delta', text: block.text });
+          if (block.type === 'tool_use') {
+            const detail = summarizeToolInput(block.name, block.input as Record<string, unknown>);
+            toolNames.set(block.id, { name: block.name, detail });
+            ctx.emit({ type: 'text-break' });
+            ctx.emit({ type: 'tool', id: block.id, name: block.name, detail, status: 'running' });
+          }
+        }
+        streamedText = false;
+        break;
+      }
+      case 'user': {
+        const content = msg.message.content;
+        if (!Array.isArray(content)) break;
+        for (const block of content) {
+          if (block.type !== 'tool_result') continue;
+          const t = toolNames.get(block.tool_use_id);
+          if (!t) continue;
+          const out = typeof block.content === 'string' ? block.content
+            : Array.isArray(block.content) ? block.content.map(c => (c.type === 'text' ? c.text : '')).join('\n') : '';
+          ctx.emit({ type: 'tool', id: block.tool_use_id, ...t, status: block.is_error ? 'error' : 'done', output: out.slice(0, 4000) });
+        }
+        break;
+      }
+      case 'result':
+        if (msg.subtype !== 'success') throw new Error(`Claude Code stopped: ${msg.subtype.replace(/_/g, ' ')}`);
+        break;
+    }
+  }
+}
+
+export const claudeCodeAdapter = makeClaudeAdapter('agent');
+export const claudeChatAdapter = makeClaudeAdapter('chat');

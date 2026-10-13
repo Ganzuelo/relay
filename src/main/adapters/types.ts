@@ -1,0 +1,48 @@
+import type { Bot, Message, ProviderConfig, ProviderKind, ProviderTestResult } from '../../shared/types';
+
+/** Normalized events an adapter emits while a run is in progress. */
+export type RunEvent =
+  | { type: 'text-delta'; text: string }
+  /** Ends the current assistant message so the next text starts a new bubble. */
+  | { type: 'text-break' }
+  | { type: 'tool'; id: string; name: string; detail: string; status: 'running' | 'done' | 'error'; output?: string }
+  | { type: 'session'; ref: string }
+  | { type: 'context'; compacted?: boolean; inputTokens?: number; contextWindow?: number }
+  | { type: 'notice'; text: string };
+
+export interface ApprovalRequest { title: string; detail: string }
+
+export interface RunContext {
+  bot: Bot;
+  /** Prior user/assistant messages, oldest first, excluding the new prompt. */
+  history: Message[];
+  prompt: string;
+  /** Bounded checkpoint and excerpts for a missing or unavailable vendor session. */
+  recoveryContext?: string;
+  signal: AbortSignal;
+  emit(event: RunEvent): void;
+  /** Resolves true when the user approves. Rejects if the run is aborted. */
+  requestApproval(request: ApprovalRequest): Promise<boolean>;
+  provider?: ProviderConfig;
+  apiKey?: string;
+  /** Relay's own tools (skills, later handoffs), for runtimes that can connect to an MCP server. */
+  relay?: { mcpUrl: string; instructions: string };
+  /** A one-off call (e.g. skill selection): don't create or resume a vendor session. */
+  ephemeral?: boolean;
+}
+
+/** Relay MCP tool names as each runtime exposes them. */
+export const RELAY_TOOLS = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool'];
+
+export const withRelayInstructions = (base: string | undefined, ctx: RunContext) =>
+  [base, ctx.relay?.instructions].filter(Boolean).join('\n\n') || undefined;
+
+export interface Adapter {
+  run(ctx: RunContext): Promise<void>;
+}
+
+export interface ProviderAdapter extends Adapter {
+  test(config: ProviderConfig, apiKey: string | undefined): Promise<ProviderTestResult>;
+}
+
+export type ProviderAdapters = Record<ProviderKind, ProviderAdapter>;

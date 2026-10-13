@@ -1,0 +1,67 @@
+﻿// Exercise the actual adapters with fake vendor transports: no sign-in or model calls.
+import { build } from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+const dir=fs.mkdtempSync(path.resolve('scratch','sessions-adapters-'));
+globalThis.__permissionOptions=[];
+globalThis.__permissionThreads=[];
+globalThis.__permissionDecisions=[];
+globalThis.__turnInputs=[];
+globalThis.__resumeFail=false;
+globalThis.__fakeSpawn=()=>{
+  const p=new EventEmitter();p.stdout=new PassThrough();p.stderr=new PassThrough();
+  let threadId='';let count=0;
+  const receive=msg=>setImmediate(()=>p.stdout.write(JSON.stringify(msg)+'\n'));
+  p.stdin={write(line){
+    const m=JSON.parse(line);
+    if(m.method==='initialize')receive({id:m.id,result:{}});
+    if(m.method==='thread/resume') {threadId=m.params.threadId;receive(globalThis.__resumeFail?{id:m.id,error:{message:'Missing thread'}}:{id:m.id,result:{}});}
+    if(m.method==='thread/start') { threadId='test-'+ ++count;globalThis.__permissionThreads.push(m.params);receive({id:m.id,result:{thread:{id:threadId}}}); }
+    if(m.method==='turn/start') {
+      globalThis.__turnInputs.push(m.params);
+      receive({method:'thread/tokenUsage/updated',params:{threadId:'other-thread',tokenUsage:{last:{inputTokens:999}}}});
+      receive({method:'thread/tokenUsage/updated',params:{threadId,tokenUsage:{last:{inputTokens:1200},modelContextWindow:100000}}});
+      receive({method:'item/completed',params:{threadId,item:{type:'contextCompaction',id:'compact'}}});
+      receive({id:m.id,result:{}});
+      receive({method:'item/commandExecution/requestApproval',id:900,params:{threadId,command:'write a test file'}});
+    }
+    if(m.id===900 && m.result) {
+      globalThis.__permissionDecisions.push(m.result.decision);
+      receive({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
+    }
+  }};
+  return p;
+};
+await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[{name:'fake-transports',setup(b){
+  b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
+  b.onResolve({filter:/^@anthropic-ai\/claude-agent-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
+  b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options,prompt}) { globalThis.__permissionOptions.push({options,prompt});return (async function*(){yield {type:"system",subtype:"compact_boundary",compact_metadata:{post_tokens:500}};yield {type:"result",subtype:"success"}})(); }',loader:'js'}));
+}}]});
+const require=createRequire(import.meta.url);
+const {codexAdapter,claudeCodeAdapter}=require(path.join(dir,'adapters.cjs'));
+
+const events=[];
+const ctx=()=>({bot:{id:'fixture',runtime:'codex',permissions:'standard'},history:[],prompt:'CURRENT',recoveryContext:'CHECKPOINT',signal:new AbortController().signal,emit:e=>events.push(e),requestApproval:async()=>false});
+await codexAdapter.run(ctx());
+assert.match(globalThis.__turnInputs.at(-1).input[0].text,/CHECKPOINT/);
+assert.equal(events.filter(e=>e.type==='context'&&e.compacted).length,1);
+assert.equal(events.find(e=>e.type==='context'&&e.inputTokens).inputTokens,1200);
+assert.ok(!events.some(e=>e.inputTokens===999));
+const resumed=ctx();resumed.bot.sessionRef='existing';
+await codexAdapter.run(resumed);
+assert.equal(globalThis.__turnInputs.at(-1).input[0].text,'CURRENT');
+globalThis.__resumeFail=true;
+await codexAdapter.run(resumed);
+assert.match(globalThis.__turnInputs.at(-1).input[0].text,/CHECKPOINT/);
+assert.ok(events.some(e=>e.type==='notice'&&e.text.includes("Couldn't resume")));
+await claudeCodeAdapter.run(ctx());
+assert.match(globalThis.__permissionOptions.at(-1).prompt,/CHECKPOINT/);
+assert.ok(events.some(e=>e.compacted&&e.inputTokens===500));
+await claudeCodeAdapter.run(resumed);
+assert.equal(globalThis.__permissionOptions.at(-1).options.resume,'existing');
+assert.equal(globalThis.__permissionOptions.at(-1).prompt,'CURRENT');
+console.log('PASS: actual adapters bootstrap new sessions, resume without replay, Codex fallback carries checkpoint, context events stay thread-scoped, Claude compaction normalized. Vendor transports mocked.');

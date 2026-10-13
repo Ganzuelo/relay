@@ -1,0 +1,95 @@
+// Local persistence: app state as JSON in userData; API keys encrypted with the OS keychain via safeStorage.
+import { app, safeStorage } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AppState, ProviderKind } from '../shared/types';
+import { starterRoles, roleTitleKey } from '../shared/roles';
+import { initializeSessions } from './sessions';
+import { randomUUID } from 'node:crypto';
+
+const dir = () => path.join(app.getPath('userData'), 'relay');
+const statePath = () => path.join(dir(), 'state.json');
+const secretsPath = () => path.join(dir(), 'secrets.json');
+
+export function defaultState(): AppState {
+  return {
+    mcpConnections: [],
+    roles: starterRoles(),
+    bots: [],
+    messages: {},
+    providers: {
+      anthropic: { kind: 'anthropic', hasKey: false, status: 'unconfigured', defaultModel: 'claude-opus-5-5' },
+      openai: { kind: 'openai', hasKey: false, status: 'unconfigured' },
+      xai: { kind: 'xai', hasKey: false, status: 'unconfigured', baseUrl: 'https://api.x.ai/v1' },
+      muse: { kind: 'muse', hasKey: false, status: 'unconfigured' },
+    },
+    runtimes: { codex: { available: false }, claudeCode: { available: false } },
+    accounts: { openai: { signedIn: false, detail: 'Checking…' }, anthropic: { signedIn: false, detail: 'Checking…' } },
+    skills: [],
+    skillSources: [],
+    settings: { skillAutonomy: 'suggest', accent: 'bot', spellcheck: true, userName: '' },
+  };
+}
+
+export function loadState(): AppState {
+  const base = defaultState();
+  try {
+    const saved = JSON.parse(fs.readFileSync(statePath(), 'utf8')) as Partial<AppState>;
+    // Runtime detection and account status are always read live, never trusted from disk.
+    const state: AppState = { ...base, ...saved, runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
+    // Legacy labels become ad-hoc templates without changing runtime, instructions, skills or permissions.
+    for (const bot of state.bots) if (bot.label.trim() && !bot.role) {
+      let role = state.roles.find(r => roleTitleKey(r.title) === roleTitleKey(bot.label));
+      if (!role) {
+        role = { id: randomUUID(), title: bot.label.trim(), instructions: '', defaultSkills: [], permissions: 'standard', handoffTargets: [], adHoc: true };
+        state.roles.push(role);
+      }
+      bot.role = { ...role, instructions: '', defaultSkills: [], permissions: bot.permissions ?? 'standard' };
+      bot.roleSkillIds = [];
+    }
+    for (const connection of state.mcpConnections) { connection.status = connection.enabled ? 'untested' : 'disabled'; connection.detail = undefined; }
+    initializeSessions(state);
+    // A restart ends every in-flight run; never show a stale "working" state.
+    for (const bot of state.bots) if (bot.status === 'working' || bot.status === 'waiting') bot.status = 'idle';
+    for (const list of Object.values(state.messages)) for (const m of list) {
+      if (m.streaming) m.streaming = false;
+      if (m.tool?.status === 'running') m.tool.status = 'error';
+      if (m.approval?.status === 'pending') m.approval.status = 'expired';
+    }
+    return state;
+  } catch {
+    return base;
+  }
+}
+
+let saveTimer: NodeJS.Timeout | undefined;
+export function saveState(state: AppState, immediate = false) {
+  const write = () => {
+    fs.mkdirSync(dir(), { recursive: true });
+    const tmp = statePath() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.renameSync(tmp, statePath());
+  };
+  clearTimeout(saveTimer);
+  if (immediate) write(); else saveTimer = setTimeout(write, 400);
+}
+
+function readSecrets(): Record<string, string> {
+  try { return JSON.parse(fs.readFileSync(secretsPath(), 'utf8')); } catch { return {}; }
+}
+
+export function getKey(kind: string): string | undefined {
+  const enc = readSecrets()[kind];
+  if (!enc) return undefined;
+  try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch { return undefined; }
+}
+
+export function setKey(kind: string, key: string | null) {
+  const secrets = readSecrets();
+  if (key) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store the key in plain text.');
+    secrets[kind] = safeStorage.encryptString(key).toString('base64');
+  } else delete secrets[kind];
+  fs.mkdirSync(dir(), { recursive: true });
+  fs.writeFileSync(secretsPath(), JSON.stringify(secrets));
+}

@@ -1,0 +1,31 @@
+import { useState } from 'react';
+import { Icon } from '../lib/ui';
+import { Menu } from './Menu';
+
+/** Grok Bot's settings combobox: a compact button that opens a menu of options. */
+export function Select<T extends string>({ value, options, onChange, disabled, ariaLabel }: {
+  value: T; options: { value: T; label: string; disabled?: boolean; hint?: string }[]; onChange(v: T): void; disabled?: boolean; ariaLabel: string;
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const current = options.find(o => o.value === value);
+  return (
+    <>
+      <button type="button" className="combo" role="combobox" aria-label={ariaLabel} aria-expanded={!!anchor} disabled={disabled} onClick={e => setAnchor(e.currentTarget)}>
+        <span className="combo__value">{current?.label ?? value}</span>
+        <Icon name="chevron-down" size={12} />
+      </button>
+      {anchor && (
+        <Menu anchor={anchor} placement="below-end" onClose={() => setAnchor(null)}
+          items={options.map(o => ({ label: o.label, disabled: o.disabled, trailing: o.value === value ? '✓' : o.hint, onSelect: () => onChange(o.value) }))} />
+      )}
+    </>
+  );
+}
+
+export function Toggle({ checked, onChange, ariaLabel }: { checked: boolean; onChange(v: boolean): void; ariaLabel: string }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={ariaLabel} className={'switch' + (checked ? ' is-on' : '')} onClick={() => onChange(!checked)}>
+      <span className="switch__thumb" />
+    </button>
+  );
+}
