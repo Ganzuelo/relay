@@ -124,7 +124,7 @@ export function App() {
           { icon: 'plug', label: 'Providers', onSelect: () => setOverlay({ kind: 'connect', view: 'providers' }) },
           { icon: 'link', label: 'Connectors', onSelect: () => setOverlay({ kind: 'connect', view: 'connectors' }) },
           { icon: 'cube', label: 'Skills', onSelect: () => setSkillBrowser({}) },
-          { icon: 'book', label: 'Memory', onSelect: () => setOverlay({ kind: 'settings', section: 'memory' }) },
+          { icon: 'brain', label: 'Memory', onSelect: () => setOverlay({ kind: 'settings', section: 'memory' }) },
           { icon: 'settings-gear', label: 'Settings', onSelect: () => setOverlay({ kind: 'settings' }) },
           { separator: true },
           { icon: 'person-add', label: 'New agent', onSelect: () => setNewChat(true) },

@@ -122,7 +122,7 @@ function AgentSetup({ state, kind }: { state: AppState; kind: 'codex' | 'claude-
       <div className="settings-card">
         <div className="settings-row">
           <span className="settings-row__stack"><span>{r.available ? 'Detected on this computer' : 'Not found'}</span><span className="text-secondary">{r.version ?? r.detail ?? ''}</span></span>
-          <button className="pill-button pill-button--small" disabled={checking} onClick={async () => { setChecking(true); try { await api().detectRuntimes(); } finally { setChecking(false); } }}>{checking ? 'Checking…' : 'Check again'}</button>
+          <button className="pill-button pill-button--small" disabled={checking} onClick={async () => { setChecking(true); try { await api().detectRuntimes(); } finally { setChecking(false); } }}><Icon name="refresh-cw" size={14} /> {checking ? 'Checking…' : 'Check again'}</button>
         </div>
       </div>
       <div className="detail-group-title">How it connects</div>
@@ -222,7 +222,7 @@ function KeySetup({ state, kind }: { state: AppState; kind: ProviderKind }) {
       <div className="settings-card">
         <div className="settings-row">
           <span className="settings-row__stack"><span>API key</span><span className="text-secondary">{p.hasKey ? 'Saved securely on this computer' : kind === 'anthropic' ? 'Optional if ANTHROPIC_API_KEY or `ant auth login` is set up' : 'Required'}</span></span>
-          {p.hasKey ? <button className="pill-button pill-button--small" onClick={() => api().setProviderKey(kind, null)}>Remove</button> : null}
+          {p.hasKey ? <button className="icon-button icon-button--ghost icon-button--sm" aria-label="Remove API key" title="Remove API key" onClick={() => api().setProviderKey(kind, null)}><Icon name="trash" size={14} /></button> : null}
         </div>
         {!p.hasKey && (
           <div className="settings-row">

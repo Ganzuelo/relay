@@ -80,7 +80,7 @@ export function UiViewCard({ message, bot }: { message: Message; bot: Bot }) {
           <div className="ui-view__error">
             <span>This view hit an error: {error}</span>
             <button type="button" className="pill-button pill-button--small" disabled={busy}
-              onClick={() => api().sendPrompt(bot.id, `The interactive view "${ui.title}" showed this error: ${error}\nPlease fix it.`)}>Ask to fix</button>
+              onClick={() => api().sendPrompt(bot.id, `The interactive view "${ui.title}" showed this error: ${error}\nPlease fix it.`)}><Icon name="sparkles" size={14} /> Ask to fix</button>
           </div>
         )}
         {note && <div className="ui-view__note">{note}</div>}

@@ -60,9 +60,9 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     const busy = bot.status === 'working' || bot.status === 'waiting';
     const retry = m.role === 'assistant' && retryable && retryable.answerIds.has(m.id);
     return [
-      { label: selection ? 'Copy' : 'Copy message', onSelect: () => { navigator.clipboard.writeText(selection || m.text); } },
-      ...(state.settings.memory !== false ? [{ label: 'Remember this…', onSelect: () => setRemember(selection || m.text) }] : []),
-      ...(retry ? [{ separator: true } as const, { label: 'Retry', disabled: busy, hint: busy ? `${bot.name} is still working.` : 'Send your last message again',
+      { icon: 'copy' as const, label: selection ? 'Copy' : 'Copy message', onSelect: () => { navigator.clipboard.writeText(selection || m.text); } },
+      ...(state.settings.memory !== false ? [{ icon: 'brain' as const, label: 'Remember this…', onSelect: () => setRemember(selection || m.text) }] : []),
+      ...(retry ? [{ separator: true } as const, { icon: 'rotate-ccw' as const, label: 'Retry', disabled: busy, hint: busy ? `${bot.name} is still working.` : 'Send your last message again',
         onSelect: () => { api().sendPrompt(bot.id, retryable!.prompt.text, retryable!.prompt.mentions?.map(a => a.id)); } }] : []),
     ];
   };
@@ -397,7 +397,7 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
       {menu && (
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
           { icon: 'paperclip', label: 'Attach files', disabled: true, hint: 'Not available yet' },
-          { icon: 'arrow-bracket-from-up', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
+          { icon: 'pencil-square', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
         ]} />
       )}
     </div>

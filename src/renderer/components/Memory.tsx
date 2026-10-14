@@ -38,7 +38,7 @@ export function MemoryCard({ message: m, bot, onReview }: { message: Message; bo
               <span className="memory-card__chip">{CATEGORY_LABELS[note.category] ?? note.category}</span>
               {note.private && <span className="memory-card__chip" title={`Only ${bot.name} sees this memory`}>Private to {bot.name}</span>}
               <span className="memory-card__actions">
-                {!note.undone && <button className="pill-button pill-button--small" disabled={busy} onClick={undo}>Undo</button>}
+                {!note.undone && <button className="pill-button pill-button--small" disabled={busy} onClick={undo}><Icon name="undo-2" size={14} /> Undo</button>}
                 <button className="pill-button pill-button--small" onClick={onReview}>Review memories</button>
               </span>
             </div>

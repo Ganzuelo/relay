@@ -58,22 +58,22 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
   const items = (bot: Bot): MenuItem[] => {
     const isPrimary = bot.id === primary;
     const busy = bot.status === 'working' || bot.status === 'waiting';
-    const pin: MenuItem[] = isPrimary ? [] : [{ label: bot.pinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateBot(bot.id, { pinned: !bot.pinned }); } }];
-    const makePrimary: MenuItem[] = isPrimary ? [] : [{ label: 'Make primary agent', onSelect: () => { api().setPrimaryAgent(bot.id); } }];
+    const pin: MenuItem[] = isPrimary ? [] : [{ icon: bot.pinned ? 'pin-off' : 'pin', label: bot.pinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateBot(bot.id, { pinned: !bot.pinned }); } }];
+    const makePrimary: MenuItem[] = isPrimary ? [] : [{ icon: 'star', label: 'Make primary agent', onSelect: () => { api().setPrimaryAgent(bot.id); } }];
     return [
       ...pin,
       bot.unread
-        ? { label: 'Mark as read', onSelect: () => { api().markRead(bot.id); } }
-        : { label: 'Mark as unread', onSelect: () => onMarkUnread(bot.id) },
+        ? { icon: 'mail-open', label: 'Mark as read', onSelect: () => { api().markRead(bot.id); } }
+        : { icon: 'envelope', label: 'Mark as unread', onSelect: () => onMarkUnread(bot.id) },
       { separator: true },
-      { label: 'Rename', onSelect: () => setRenaming(bot.id) },
-      { label: 'New task', disabled: busy, hint: busy ? `${bot.name} is working. Stop it first.` : undefined,
+      { icon: 'pencil', label: 'Rename', onSelect: () => setRenaming(bot.id) },
+      { icon: 'pencil-square', label: 'New task', disabled: busy, hint: busy ? `${bot.name} is working. Stop it first.` : undefined,
         onSelect: () => { onSelect(bot.id); api().startTask(bot.id, false); } },
       ...makePrimary,
       { separator: true },
       isPrimary
-        ? { label: 'Replace with a different agent', onSelect: () => onChoosePrimary('choose') }
-        : { label: 'Delete agent…', danger: true, onSelect: () => setDeleting(bot) },
+        ? { icon: 'arrow-left-right', label: 'Replace with a different agent', onSelect: () => onChoosePrimary('choose') }
+        : { icon: 'trash', label: 'Delete agent…', danger: true, onSelect: () => setDeleting(bot) },
     ];
   };
   const menuBot = menu && state.bots.find(b => b.id === menu.botId);

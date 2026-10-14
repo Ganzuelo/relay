@@ -40,7 +40,7 @@ export function RoutinesTab({ state, bot }: { state: AppState; bot: Bot }) {
         {credentials ? <>
           <label className="routine-field">URL<input readOnly value={credentials.url} onFocus={e => e.target.select()} /></label>
           <label className="routine-field">Authorization header<input readOnly value={`Bearer ${credentials.key}`} onFocus={e => e.target.select()} /></label>
-        </> : <button className="pill-button pill-button--small" disabled={pending} onClick={() => action(async () => setCredentials(await api().getRoutineWebhook(routine.id)))}>Show webhook credentials</button>}
+        </> : <button className="pill-button pill-button--small" disabled={pending} onClick={() => action(async () => setCredentials(await api().getRoutineWebhook(routine.id)))}><Icon name="webhook" size={14} /> Show webhook credentials</button>}
       </section>}
       <section className="routine-section"><h4>Runs</h4>
         {!routine.runs.length && <p className="text-tertiary">No runs yet.</p>}
@@ -52,15 +52,15 @@ export function RoutinesTab({ state, bot }: { state: AppState; bot: Bot }) {
         </div>)}
       </section>
       <div className="routine-actions">
-        <button className="pill-button pill-button--small" disabled={pending} onClick={() => action(() => api().setRoutineEnabled(routine.id, !routine.enabled))}>{routine.enabled ? 'Pause' : 'Resume'}</button>
-        <button className="pill-button pill-button--small" disabled={pending || busy} onClick={() => action(() => api().runRoutine(routine.id))}>{routine.runs[0]?.status === 'running' ? 'Running…' : 'Test run'}</button>
-        <button className="pill-button pill-button--small" disabled={pending} onClick={() => seed(bot.id, `Edit your routine: ${routine.name} (id: ${routine.id})`)}>Edit in chat</button>
-        <button className="icon-button" aria-label="Edit routine" disabled={pending || routine.runs.some(r => r.status === 'running')} onClick={() => setEditor(routine)}><Icon name="pencil" /></button>
-        <button className="icon-button" aria-label="Delete routine" disabled={pending} onClick={() => setConfirm(true)}><Icon name="trash" /></button>
+        <button className="icon-button" aria-label={routine.enabled ? 'Pause routine' : 'Resume routine'} title={routine.enabled ? 'Pause' : 'Resume'} disabled={pending} onClick={() => action(() => api().setRoutineEnabled(routine.id, !routine.enabled))}><Icon name={routine.enabled ? 'pause' : 'play'} /></button>
+        <button className="icon-button" aria-label="Test run" title={routine.runs[0]?.status === 'running' ? 'Running…' : 'Test run'} disabled={pending || busy} onClick={() => action(() => api().runRoutine(routine.id))}>{routine.runs[0]?.status === 'running' ? <span className="spinner" /> : <Icon name="flask-conical" />}</button>
+        <button className="icon-button" aria-label="Edit in chat" title="Edit in chat" disabled={pending} onClick={() => seed(bot.id, `Edit your routine: ${routine.name} (id: ${routine.id})`)}><Icon name="message-square" /></button>
+        <button className="icon-button" aria-label="Edit routine" title="Edit" disabled={pending || routine.runs.some(r => r.status === 'running')} onClick={() => setEditor(routine)}><Icon name="pencil" /></button>
+        <button className="icon-button" aria-label="Delete routine" title="Delete" disabled={pending} onClick={() => setConfirm(true)}><Icon name="trash" /></button>
       </div>
     </> : <>
-      <div className="routine-list-heading"><h3 className="settings-section__title">Routines</h3><button className="icon-button" aria-label="New routine" onClick={() => setEditor('new')}><Icon name="plus" /></button></div>
-      {!routines.length && <div className="routine-empty"><p>Routines are recurring tasks this agent runs on a schedule. Ask it in chat to set one up.</p><button className="pill-button pill-button--small" onClick={() => seed(bot.id, 'Set up a routine to ')}>Ask in chat to set a routine</button></div>}
+      <div className="routine-list-heading"><h3 className="settings-section__title">Routines</h3><button className="icon-button" aria-label="New routine" title="New routine" onClick={() => setEditor('new')}><Icon name="plus" /></button></div>
+      {!routines.length && <div className="routine-empty"><p>Routines are recurring tasks this agent runs on a schedule. Ask it in chat to set one up.</p><button className="pill-button pill-button--small" onClick={() => seed(bot.id, 'Set up a routine to ')}><Icon name="message-square" size={14} /> Ask in chat to set a routine</button></div>}
       {routines.map(r => <button key={r.id} className="routine-row" onClick={() => setSelected(r.id)}>
         <span><strong>{r.name}</strong><small>{triggerLabel(r.trigger)}</small><small>{r.runs[0]?.status === 'running' ? 'Running…' : r.enabled ? 'Active' : 'Paused'}</small></span><Icon name="chevron-right" />
       </button>)}

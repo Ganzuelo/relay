@@ -60,6 +60,7 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
 .unread-dot { width: 8px; height: 8px; border-radius: 9999px; background: var(--sand-text-accent-primary); flex: none; }
 
 .pill-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 32px; padding: 0 14px; border-radius: 9999px; font-size: 14px; font-weight: 500; line-height: 20px;
   background: var(--sand-bg-elevated); border: 0.909px solid var(--hairline); color: var(--sand-text-primary);
   transition: background-color 0.12s ease-out; white-space: nowrap;
@@ -71,7 +72,7 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
 .pill-button--primary:hover:not(:disabled) { background: #ffffff; }
 .pill-button--danger { background: var(--sand-bg-danger-primary); border-color: transparent; }
 .pill-button--danger:hover:not(:disabled) { background: var(--sand-bg-danger-bright); }
-.text-button { font-size: 13px; color: var(--sand-text-secondary); padding: 4px 6px; border-radius: 6px; }
+.text-button { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--sand-text-secondary); padding: 4px 6px; border-radius: 6px; }
 .text-button:hover { background: var(--sand-bg-hover); }
 .text-button--danger { color: var(--sand-text-danger-primary); }
 

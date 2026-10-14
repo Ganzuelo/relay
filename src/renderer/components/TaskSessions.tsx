@@ -37,7 +37,7 @@ function TaskDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
     <div className="role-dialog__head"><h2>Task sessions</h2><button className="icon-button icon-button--ghost" aria-label="Close task sessions" onClick={onClose}><Icon name="close" /></button></div>
     <p className="role-dialog__note">Each task has its own conversation. Continue carries your checkpoint and recent excerpts into a fresh session.</p>
     <div className="task-dialog__actions">
-      <button className="pill-button" disabled={busy} onClick={() => void act(async () => { await save(); await api().startTask(bot.id, false); })}>New task</button>
+      <button className="pill-button" disabled={busy} onClick={() => void act(async () => { await save(); await api().startTask(bot.id, false); })}><Icon name="pencil-square" size={14} /> New task</button>
       <button className="pill-button" disabled={busy} onClick={() => void act(async () => { await save(); await api().startTask(bot.id, true); })}>Continue with checkpoint</button>
     </div>
     <div className="task-dialog__body">

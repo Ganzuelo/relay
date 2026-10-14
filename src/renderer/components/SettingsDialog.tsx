@@ -13,7 +13,7 @@ type Section = SettingsSection;
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'general', label: 'General', icon: 'gear' },
   { id: 'roles', label: 'Roles', icon: 'person-add' },
-  { id: 'memory', label: 'Memory', icon: 'book' },
+  { id: 'memory', label: 'Memory', icon: 'brain' },
   { id: 'computer', label: 'Computer', icon: 'display' },
   { id: 'updates', label: 'Updates', icon: 'cloud-download' },
 ];
@@ -154,7 +154,7 @@ function Computer({ state }: { state: AppState }) {
         </div>
         <p className="settings-section__note">Agents run on this computer with your own sign-in. Agents ask you before running commands or editing files.</p>
       </section>
-      <div><button className="pill-button" disabled={checking} onClick={recheck}>{checking ? 'Checking…' : 'Check again'}</button></div>
+      <div><button className="pill-button" disabled={checking} onClick={recheck}><Icon name="refresh-cw" size={14} /> {checking ? 'Checking…' : 'Check again'}</button></div>
     </div>
   );
 }

@@ -25,11 +25,11 @@ export function McpCards({ state, query, onOpen }: { state: AppState; query: str
   const suggested = MCP_PRESETS.filter(p => !added.has(p.id) && (!q || `${p.name} ${p.description} MCP connectors services`.toLowerCase().includes(q)));
   return <>
     <section className="connect__section">
-      <div className="mcp-section-head"><h3 className="connect__section-title">Your connectors</h3><button className="pill-button pill-button--small" onClick={() => onOpen('new')}>Add custom connector</button></div>
+      <div className="mcp-section-head"><h3 className="connect__section-title">Your connectors</h3><button className="pill-button pill-button--small" onClick={() => onOpen('new')}><Icon name="plus" size={14} /> Add custom connector</button></div>
       <div className="connect__grid">{connections.map(c => <div className="app-card" key={c.id}>
         <button className="app-card__main" aria-label={`Open ${c.name}`} onClick={() => onOpen(c.id)}>
           <PresetMark preset={presetFor(c.presetId)} /><span className="app-card__text"><span className="app-card__name">{c.name}</span><span className="app-card__desc">{statusText(c)}</span></span>
-        </button><button className="pill-button pill-button--small" onClick={() => onOpen(c.id)}>Manage</button>
+        </button><button className="icon-button icon-button--ghost icon-button--sm" aria-label={`Manage ${c.name}`} title="Manage" onClick={() => onOpen(c.id)}><Icon name="gear" size={14} /></button>
       </div>)}</div>
       {!state.mcpConnections.length && <p className="settings-section__note">Connect a suggested service below, or add any MCP server as a custom connector.</p>}
     </section>
@@ -189,7 +189,7 @@ function ConnectionAccess({ state, connection, busy, perform }: { state: AppStat
         <label className="role-skill"><input aria-label={`Allow ${bot.name}`} type="checkbox" checked={!!bot.mcpConnectionIds?.includes(connection.id)} disabled={busy || bot.status === 'working' || bot.status === 'waiting' || !supported} onChange={e => void perform(() => api().setAgentMcpConnection(bot.id, connection.id, e.target.checked))} /><span>{bot.name}{!supported && <small className="skill-row__desc">Requires Codex or Claude account runtime</small>}</span></label>
         {grants.length > 0 && <div className="mcp-agent__grants">
           <span className="text-secondary">Always allowed: {grants.join(', ')}</span>
-          <button type="button" className="text-button" disabled={busy} onClick={() => void perform(() => api().resetAppGrants(bot.id, connection.id))}>Reset</button>
+          <button type="button" className="text-button" disabled={busy} onClick={() => void perform(() => api().resetAppGrants(bot.id, connection.id))}><Icon name="rotate-ccw" size={12} /> Reset</button>
         </div>}
       </div>;
     })}{!state.bots.length && <p className="role-dialog__note">Create an agent to give it access.</p>}</div>

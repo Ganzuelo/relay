@@ -38,9 +38,9 @@ export function SkillsTab({ state, bot, onBrowse, onView }: { state: AppState; b
         <span className="skills-tab__actions">
           <button className="pill-button pill-button--small" disabled={!hasRole || scouting} title={hasRole ? `Find skills for ${bot.label}` : 'Give this agent a label (its role) first'}
             onClick={() => run('scout', () => api().scoutSkills(bot.id))}>
-            {scouting ? <><span className="spinner" /> Finding…</> : 'Find skills'}
+            {scouting ? <><span className="spinner" /> Finding…</> : <><Icon name="sparkles" size={14} /> Find skills</>}
           </button>
-          <button className="pill-button pill-button--small" onClick={onBrowse}>Add</button>
+          <button className="pill-button pill-button--small" onClick={onBrowse}><Icon name="plus" size={14} /> Add</button>
         </span>
       </div>
       {(error || bot.skillScout?.state === 'error') && <p className="skills-tab__error">{error || bot.skillScout?.detail}</p>}
@@ -262,7 +262,7 @@ export function SkillBrowser({ state, botId, onClose, onView }: { state: AppStat
           )
         )}
         {tab === 'catalog' && catalog && (
-          <div className="skill-browser__foot"><button className="text-button" disabled={busy === 'catalog'} onClick={() => load(true)}>{busy === 'catalog' ? 'Refreshing…' : 'Check sources for updates'}</button></div>
+          <div className="skill-browser__foot"><button className="text-button" disabled={busy === 'catalog'} onClick={() => load(true)}><Icon name="refresh-cw" size={14} /> {busy === 'catalog' ? 'Refreshing…' : 'Check sources for updates'}</button></div>
         )}
 
         {tab === 'installed' && (
@@ -341,13 +341,13 @@ function Sources({ state, botId }: { state: AppState; botId?: string }) {
                 <span>{s.label} {s.trusted && <span className="chip chip--inline">Trusted</span>}</span>
                 <span className="text-secondary">{s.repo}/{s.path}{s.commit ? ` @ ${s.commit.slice(0, 7)}` : ''}{s.error ? ` · ${s.error}` : ''}</span>
               </span>
-              {!s.builtIn && <button className="pill-button pill-button--small" onClick={() => run(s.id, () => api().removeSkillSource(s.id))}>Remove</button>}
+              {!s.builtIn && <button className="icon-button icon-button--ghost icon-button--sm" aria-label={`Remove ${s.label}`} title="Remove source" onClick={() => run(s.id, () => api().removeSkillSource(s.id))}><Icon name="trash" size={14} /></button>}
             </div>
           ))}
           <div className="settings-row">
             <input className="field" placeholder="GitHub owner/repo or Git URL" value={repo} onChange={e => setRepo(e.target.value)} />
             <input className="field field--compact" placeholder="skills" aria-label="Folder with skills" value={sub} onChange={e => setSub(e.target.value)} />
-            <button className="pill-button pill-button--small" disabled={!repo.trim() || busy === 'add'} onClick={() => run('add', async () => { await api().addSkillSource(repo.trim(), sub.trim() || 'skills'); setRepo(''); })}>{busy === 'add' ? 'Adding…' : 'Add source'}</button>
+            <button className="pill-button pill-button--small" disabled={!repo.trim() || busy === 'add'} onClick={() => run('add', async () => { await api().addSkillSource(repo.trim(), sub.trim() || 'skills'); setRepo(''); })}>{busy === 'add' ? 'Adding…' : <><Icon name="plus" size={14} /> Add source</>}</button>
           </div>
         </div>
         <p className="settings-section__note">Added sources are not trusted: agents can suggest their skills, but they're never added automatically.</p>
@@ -357,11 +357,11 @@ function Sources({ state, botId }: { state: AppState; botId?: string }) {
         <div className="settings-card">
           <div className="settings-row">
             <span className="settings-row__stack"><span>Import your Claude Code and Codex skills</span><span className="text-secondary">Copies skills from ~/.claude/skills, ~/.codex/skills and ~/.agents/skills into Relay. The originals aren't changed.</span></span>
-            <button className="pill-button pill-button--small" disabled={busy === 'import'} onClick={() => run('import', async () => { const n = (await api().importLocalSkills()).length; setNote(n ? `Imported ${n} skill${n === 1 ? '' : 's'}.` : 'Nothing new to import.'); })}>Import</button>
+            <button className="pill-button pill-button--small" disabled={busy === 'import'} onClick={() => run('import', async () => { const n = (await api().importLocalSkills()).length; setNote(n ? `Imported ${n} skill${n === 1 ? '' : 's'}.` : 'Nothing new to import.'); })}><Icon name="download" size={14} /> Import</button>
           </div>
           <div className="settings-row">
             <span className="settings-row__stack"><span>Install a skill folder</span><span className="text-secondary">Any folder containing a SKILL.md.</span></span>
-            <button className="pill-button pill-button--small" disabled={busy === 'folder'} onClick={() => run('folder', () => api().installSkillFromFolder(botId))}>Choose folder…</button>
+            <button className="pill-button pill-button--small" disabled={busy === 'folder'} onClick={() => run('folder', () => api().installSkillFromFolder(botId))}><Icon name="folder-open" size={14} /> Choose folder…</button>
           </div>
         </div>
         {(note || error) && <p className={error ? 'skills-tab__error' : 'settings-section__note'}>{error || note}</p>}

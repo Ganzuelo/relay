@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { Settings } from '../../shared/types';
-import { api } from '../lib/ui';
+import { api, Icon } from '../lib/ui';
 
 export const USER_AVATAR_COLORS = ['#3a3a3a', '#d97757', '#e5a03a', '#3fae6a', '#2f8fdd', '#6366f1', '#905afb', '#e0518c'];
 const MAX_SIDE = 160;
@@ -55,7 +55,7 @@ export function UserAvatarEditor({ settings }: { settings: Settings }) {
       </div>
       <div className="user-avatar-editor__actions">
         <button className="pill-button pill-button--small" onClick={() => input.current?.click()}>{a.image ? 'Change photo' : 'Upload photo'}</button>
-        {a.image && <button className="pill-button pill-button--small" onClick={() => api().updateSettings({ userAvatar: { color: a.color } })}>Remove</button>}
+        {a.image && <button className="icon-button icon-button--ghost icon-button--sm" aria-label="Remove photo" title="Remove photo" onClick={() => api().updateSettings({ userAvatar: { color: a.color } })}><Icon name="trash" size={14} /></button>}
         {error && <span className="text-danger">{error}</span>}
       </div>
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden

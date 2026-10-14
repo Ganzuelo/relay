@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ModelListResult, RuntimeKind } from '../../shared/types';
-import { api } from '../lib/ui';
+import { api, Icon } from '../lib/ui';
 import { Select } from './controls';
 
 /** The parent keys this by agent and connection, so old requests cannot populate a new runtime. */
@@ -34,7 +34,7 @@ export function ModelSelect({ runtime, model, disabled, onChange }: {
     {!result && <div className="settings-row settings-row--note" role="status"><span className="text-tertiary">Loading models…</span></div>}
     {result && (!result.ok || !result.models.length) && <div className="settings-row settings-row--note" role="status">
       <span className="text-tertiary">{result.detail || 'No models available.'}</span>
-      <button className="pill-button pill-button--small" onClick={() => setAttempt(v => v + 1)}>Retry</button>
+      <button className="pill-button pill-button--small" onClick={() => setAttempt(v => v + 1)}><Icon name="rotate-ccw" size={14} /> Retry</button>
     </div>}
   </>;
 }

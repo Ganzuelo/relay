@@ -25,7 +25,7 @@ async function main(){
  let send;
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||'Evaluation failed');return r.result.value;};
  const click=s=>evaluate(`document.querySelector(${JSON.stringify(s)}).click()`);
- const button=text=>evaluate(`(()=>{const b=[...document.querySelectorAll('.routines-tab button')].find(b=>b.textContent.trim()===${JSON.stringify(text)});if(!b)throw Error('Missing button');b.click()})()`);
+ const button=text=>evaluate(`(()=>{const b=[...document.querySelectorAll('.routines-tab button')].find(b=>(b.textContent.trim()===${JSON.stringify(text)}||b.getAttribute('aria-label')===${JSON.stringify(text)}));if(!b)throw Error('Missing button');b.click()})()`);
  const input=(s,v)=>evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(s)});const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(el,${JSON.stringify(v)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
  async function launch(){
   const portFile=path.join(profile,'DevToolsActivePort');if(fs.existsSync(portFile))fs.unlinkSync(portFile);
@@ -52,13 +52,13 @@ async function main(){
  await input('[aria-label="Routine schedule"]','0 9 * * *');await click('.routine-editor form button:not([type])');
  await wait(()=>evaluate('!document.querySelector(".routine-editor")&&document.querySelector(".routine-title")?.textContent==="Morning briefing"'),'saved routine');
  assert.match(await evaluate('document.querySelector(".routines-tab").textContent'),/Daily at 09:00/);
- await button('Pause');await wait(()=>evaluate('document.querySelector(".routines-tab .chip").textContent==="Paused"'),'pause');
+ await button('Pause routine');await wait(()=>evaluate('document.querySelector(".routines-tab .chip").textContent==="Paused"'),'pause');
  await button('Test run');await wait(()=>evaluate('document.querySelector(".routines-tab").textContent.includes("Completed")'),'completed run');
  assert.equal(requests,1);await shot('routines-02-detail');
  assert.equal((await evaluate('window.relay.getState()')).routines[0].enabled,false);
  assert.ok((await evaluate('window.relay.getState()')).messages['routines-test'].some(m=>m.text==='ROUTINE_OK'));
  await button('Edit in chat');assert.match(await evaluate('document.querySelector("[aria-label=Prompt]").value'),/^Edit your routine: Morning briefing/);
- await button('Resume');await wait(()=>evaluate('document.querySelector(".routines-tab .chip").textContent==="Active"'),'resume');
+ await button('Resume routine');await wait(()=>evaluate('document.querySelector(".routines-tab .chip").textContent==="Active"'),'resume');
  await close();await launch();await open();await click('.routine-row');
  assert.equal((await evaluate('window.relay.getState()')).routines[0].runs[0].status,'done');
  await click('[aria-label="Edit routine"]');await input('[aria-label="Routine name"]','Updated briefing');await click('.routine-editor form button:not([type])');

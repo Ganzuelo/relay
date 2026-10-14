@@ -20,7 +20,7 @@ export function DetailsPanel({ state, bot, messages, onClose, onOpenConnect, onB
   return (
     <aside className="details">
       <div className="details__top">
-        <button className="icon-button" aria-label="Share" title="Copy conversation" onClick={() => navigator.clipboard.writeText(messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => `${m.role === 'user' ? 'You' : bot.name}: ${m.text}`).join('\n\n'))}><Icon name="arrow-bracket-from-up" /></button>
+        <button className="icon-button" aria-label="Copy conversation" title="Copy conversation" onClick={() => navigator.clipboard.writeText(messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => `${m.role === 'user' ? 'You' : bot.name}: ${m.text}`).join('\n\n'))}><Icon name="copy" /></button>
         <button className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
       </div>
       <div className="details__identity">
@@ -195,7 +195,7 @@ function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: App
         <div className="settings-card">
           <div className="settings-row">
             <span className="text-secondary">{bot.sessionRef ? `${info.title} session ${bot.sessionRef.slice(0, 8)}…` : 'No session yet'}</span>
-            <button className="pill-button pill-button--small" disabled={busy || !bot.sessionRef} onClick={() => api().resetSession(bot.id)}>New session</button>
+            <button className="pill-button pill-button--small" disabled={busy || !bot.sessionRef} onClick={() => api().resetSession(bot.id)}><Icon name="pencil-square" size={14} /> New session</button>
           </div>
         </div>
       </section>
@@ -204,7 +204,7 @@ function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: App
           // Grok Bot: the primary Bot can't be deleted, only replaced.
           <>
             <span className="text-secondary">{bot.name} is your primary agent.</span>
-            <button className="pill-button pill-button--small" onClick={() => onChoosePrimary('choose')}>Replace with a different agent</button>
+            <button className="pill-button pill-button--small" onClick={() => onChoosePrimary('choose')}><Icon name="arrow-left-right" size={14} /> Replace with a different agent</button>
           </>
         ) : confirmDelete ? (
           <>
@@ -214,8 +214,8 @@ function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: App
           </>
         ) : (
           <>
-            <button className="text-button" onClick={() => api().setPrimaryAgent(bot.id)}>Make primary agent</button>
-            <button className="text-button text-button--danger" onClick={() => setConfirmDelete(true)}>Delete agent</button>
+            <button className="text-button" onClick={() => api().setPrimaryAgent(bot.id)}><Icon name="star" size={14} /> Make primary agent</button>
+            <button className="text-button text-button--danger" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={14} /> Delete agent</button>
           </>
         )}
       </div>
@@ -244,7 +244,7 @@ function LibraryTab({ messages }: { messages: Message[] }) {
       <div className="library__heading">Recent</div>
       {files.slice().reverse().map(m => (
         <div key={m.id} className="library__item" title={m.tool!.detail}>
-          <Icon name="book" size={14} />
+          <Icon name="file-text" size={14} />
           <span>{m.tool!.detail.split(/[\\/]/).pop() || m.tool!.detail}</span>
         </div>
       ))}

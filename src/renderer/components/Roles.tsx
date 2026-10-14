@@ -52,7 +52,7 @@ export function RolesSettings({ state }: { state: AppState }) {
     initialTitle="" onCancel={() => setEditing(null)} onSaved={() => setEditing(null)} />;
   return <div className="settings__sections">
     <div className="roles-settings__bar"><p className="role-dialog__note">Manage reusable roles. Changes apply the next time a role is assigned.</p>
-      <button className="pill-button" onClick={() => setEditing('new')}>New</button></div>
+      <button className="pill-button" onClick={() => setEditing('new')}><Icon name="plus" size={14} /> New role</button></div>
     <div className="settings-card">
       {state.roles.map(role => <div className="role-option" key={role.id}>
         <div className="role-option__main"><span className="role-option__title">{role.title}</span><span className="skill-row__desc">{role.instructions || 'No instructions yet.'}</span></div>
