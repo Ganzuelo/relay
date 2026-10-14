@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { RELAY_TOOLS, withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
 import { autoApprovalReason } from '../risk';
+import { SETUP_TOOL_NAMES } from '../setup';
 
 // The SDK is ESM-only; load it lazily from the CommonJS main bundle.
 const loadSdk = () => import('@anthropic-ai/claude-agent-sdk');
@@ -80,7 +81,7 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
 
   const instructions = withRelayInstructions(bot.instructions, ctx);
   // Relay's tools: reading skills is harmless, and proposals become drafts the user reviews, so none need a prompt.
-  const relayTools = ctx.relay ? RELAY_TOOLS.map(t => `mcp__relay__${t}`) : [];
+  const relayTools = ctx.relay ? [...RELAY_TOOLS, ...SETUP_TOOL_NAMES].map(t => `mcp__relay__${t}`) : [];
   const q = query({
     prompt: !bot.sessionRef && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${ctx.prompt}` : ctx.prompt,
     options: {

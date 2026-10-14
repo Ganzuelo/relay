@@ -56,6 +56,8 @@ const api: RelayApi = {
   acceptSkillSuggestion: call('acceptSkillSuggestion') as RelayApi['acceptSkillSuggestion'],
   dismissSkillSuggestion: call('dismissSkillSuggestion') as RelayApi['dismissSkillSuggestion'],
   approveSkillDraft: call('approveSkillDraft') as RelayApi['approveSkillDraft'],
+  applySetup: call('applySetup') as RelayApi['applySetup'],
+  dismissSetup: call('dismissSetup') as RelayApi['dismissSetup'],
   discardSkillDraft: call('discardSkillDraft') as RelayApi['discardSkillDraft'],
   addSkillSource: call('addSkillSource') as RelayApi['addSkillSource'],
   removeSkillSource: call('removeSkillSource') as RelayApi['removeSkillSource'],

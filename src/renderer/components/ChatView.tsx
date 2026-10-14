@@ -10,6 +10,7 @@ import { BotAvatar } from './BotAvatar';
 import { Markdown } from '../lib/markdown';
 import { TaskSessions } from './TaskSessions';
 import { Menu, type MenuItem as MenuItemType } from './Menu';
+import { AskCard, SetupProposalCard } from './SetupCards';
 
 const GAP_FOR_TIMESTAMP = 60 * 60 * 1000;
 
@@ -146,6 +147,8 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       if (/(?:^mcp__relay__|^relay · )message_agents?$/.test(m.tool!.name)) return null;
       // Memory changes are shown as memory cards; only a failed attempt stays visible as a tool card.
       if (/(?:^mcp__relay__|^relay · )(?:remember|update_memory|forget_memory)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
+      // Questions and setup proposals show as their own cards.
+      if (/(?:^mcp__relay__|^relay · )(?:ask_user|propose_setup)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
       return <ToolCard message={m} />;
     case 'approval':
       return <ApprovalCard message={m} bot={bot} />;
@@ -155,6 +158,10 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       return m.ui ? <UiViewCard message={m} bot={bot} /> : null;
     case 'memory':
       return m.memory ? <MemoryCard message={m} bot={bot} onReview={onReviewMemory} /> : null;
+    case 'question':
+      return m.question ? <AskCard message={m} bot={bot} messages={state.messages[bot.id] ?? []} /> : null;
+    case 'setup':
+      return m.setup ? <SetupProposalCard message={m} bot={bot} /> : null;
   }
 }
 
@@ -163,6 +170,7 @@ const RELAY_TOOL_LABELS: Record<string, string> = {
   list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked connectors', list_app_tools: 'Discovered connector tools', call_app_tool: 'Used a connector',
   recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
   list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
+  list_skill_catalog: 'Browsed skills',
 };
 function displayTool(t: NonNullable<Message['tool']>) {
   const relay = t.name.match(/^(?:mcp__relay__|relay · )(\w+)$/);

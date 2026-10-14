@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
-import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MEMORY_CATEGORIES, PERMISSION_MODES, RUNTIME_INFO } from '../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, RUNTIME_INFO } from '../shared/types';
 import { getKey, loadState, saveState, setKey } from './store';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI } from './adapters/codex';
@@ -17,7 +17,8 @@ import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compat
 import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, recentExcerpts } from './sessions';
 import { ConnectionService } from './connections';
 import { SkillService } from './skills/service';
-import type { AgentToolHost, MemoryToolHost, RelayMcp, UiToolHost } from './mcp';
+import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
+import { setupInstructions, setupKickoff } from './setup';
 import { MemoryStore } from './memory';
 import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
@@ -134,6 +135,107 @@ export class Coordinator implements AgentToolHost {
       return `Showing "${ui.title}" to the user now. Don't describe the view again; continue only if you have something to add.`;
     },
   };
+
+  // ---- Guided setup ----
+
+  readonly setupTools: SetupToolHost = {
+    pending: agentId => this.state.bots.find(b => b.id === agentId)?.setup === 'pending',
+    askUser: (agentId, q) => {
+      const run = this.runs.get(agentId);
+      if (!run) throw new Error('Questions can only be asked while you are answering the user.');
+      const options = [...new Set(q.options.map(o => o.trim()).filter(Boolean))].slice(0, 6);
+      if (!q.question.trim() || options.length < 2) throw new Error('Ask one question with at least two different options.');
+      run.breakText?.();
+      this.putMessage({ id: randomUUID(), botId: agentId, role: 'question', text: q.question.trim(), createdAt: Date.now(), runId: run.id,
+        question: { question: q.question.trim(), options, ...(q.multi ? { multi: true } : {}) } });
+      return 'The question is showing with tappable answers. End your turn now; the answer arrives as the user\'s next message.';
+    },
+    listCatalog: async agentId => {
+      const bot = this.bot(agentId);
+      const { installed, catalog } = await this.setupCandidates(bot);
+      const line = (c: { key: string; name: string; description: string }) => `${c.key} | ${c.name} | ${c.description.replace(/\s+/g, ' ').slice(0, 200)}`;
+      return [`You can take up to ${MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)} skills.`, 'Installed in Relay:', ...(installed.length ? installed.map(line) : ['(none)']),
+        'From catalog sources:', ...(catalog.length ? catalog.map(line) : ['(none)'])].join('\n');
+    },
+    proposeSetup: async (agentId, p) => {
+      const bot = this.bot(agentId);
+      if (bot.setup !== 'pending') throw new Error('Your setup is already done. The user can change it in your details.');
+      if (!this.runs.has(agentId)) throw new Error('Propose your setup while you are answering the user.');
+      const { installed, catalog } = await this.setupCandidates(bot);
+      const byKey = new Map([...installed, ...catalog].map(c => [c.key, c]));
+      const unknown = p.skills.filter(s => !byKey.has(s.key)).map(s => s.key);
+      if (unknown.length) throw new Error(`Unknown skill keys: ${unknown.join(', ')}. Use keys from list_skill_catalog.`);
+      const slots = MAX_AGENT_SKILLS - (bot.skills?.length ?? 0);
+      const skills = [...new Map(p.skills.map(s => [s.key, s])).values()].slice(0, slots)
+        .map(s => { const c = byKey.get(s.key)!; return { key: c.key, name: c.name, description: c.description, reason: s.reason.trim() }; });
+      const setup: SetupProposal = { summary: p.summary.trim(), role: p.role.trim().slice(0, 80), instructions: p.instructions.trim().slice(0, 4000), skills, status: 'pending' };
+      // A newer proposal replaces any earlier one that is still open.
+      for (const m of this.state.messages[agentId] ?? []) if (m.role === 'setup' && m.setup?.status === 'pending') { m.setup.status = 'dismissed'; this.putMessage(m); }
+      this.runs.get(agentId)?.breakText?.();
+      this.putMessage({ id: randomUUID(), botId: agentId, role: 'setup', text: setup.summary, setup, createdAt: Date.now(), runId: this.runs.get(agentId)?.id });
+      return 'Your proposed setup is showing in a card. The user can edit it and apply it; nothing changes until they do.';
+    },
+  };
+
+  /** Skills a setup proposal may pick: installed ones the agent can use, and catalog entries not installed yet. */
+  private async setupCandidates(bot: Bot) {
+    const enabled = new Set(bot.skills ?? []);
+    const installed = this.state.skills.filter(s => s.status === 'active' && !enabled.has(s.id) && (!s.ownerAgentId || s.ownerAgentId === bot.id))
+      .map(s => ({ key: s.id, name: s.name, description: s.description }));
+    let catalog: { key: string; name: string; description: string }[] = [];
+    try { catalog = (await this.skills.getCatalog()).filter(c => !c.installedId).map(c => ({ key: c.key, name: c.name, description: c.description })); }
+    catch { /* offline or no sources: installed skills only */ }
+    return { installed, catalog };
+  }
+
+  private setupMessage(botId: string, messageId: string): { bot: Bot; message: Message & { setup: SetupProposal } } {
+    const bot = this.bot(botId);
+    const message = this.state.messages[botId]?.find(m => m.id === messageId);
+    if (!message?.setup) throw new Error('Setup proposal not found');
+    if (message.setup.status !== 'pending') throw new Error('This proposal was already handled.');
+    return { bot, message: message as Message & { setup: SetupProposal } };
+  }
+
+  /** Applies an approved setup in one step: role, instructions and skills, then a fresh task that runs with them. */
+  async applySetup(botId: string, messageId: string, approval: SetupApproval) {
+    const { bot, message } = this.setupMessage(botId, messageId);
+    if (this.runs.has(botId)) throw new Error(`Wait for ${bot.name} to finish its reply, then apply the setup.`);
+    const title = approval.role.trim().slice(0, 80);
+    const keys = [...new Set(approval.skillKeys)].filter(k => message.setup.skills.some(s => s.key === k));
+    if ((bot.skills?.length ?? 0) + keys.length > MAX_AGENT_SKILLS) throw new Error(`An agent can have up to ${MAX_AGENT_SKILLS} skills. Untick some first.`);
+    if (title) {
+      let role = this.state.roles.find(r => roleTitleKey(r.title) === roleTitleKey(title));
+      role ??= this.saveRole({ title, instructions: '', defaultSkills: [], permissions: 'standard', handoffTargets: [] }, undefined, true);
+      // The role is a label here: its runtime/model never apply to an existing agent, and the proposal's instructions are the agent's own.
+      this.applyRole(bot, role, false);
+    }
+    bot.instructions = approval.instructions.trim().slice(0, 4000);
+    const failed: string[] = [];
+    for (const key of keys) {
+      try {
+        if (this.state.skills.some(s => s.id === key)) this.skills.setAgentSkill(botId, key, true);
+        else await this.skills.installCatalog(key, botId);
+      } catch { failed.push(message.setup.skills.find(s => s.key === key)?.name ?? key); }
+    }
+    bot.setup = 'done';
+    this.skills.cancelScout(botId);
+    message.setup.status = 'applied';
+    this.putMessage(message);
+    this.startTask(botId, false, undefined, false); // the setup message below says what happened
+    const added = keys.length - failed.length;
+    this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(),
+      text: `${bot.name} is set up${title ? ` as ${title}` : ''}${added ? ` with ${added} skill${added === 1 ? '' : 's'}` : ''}.${failed.length ? ` Couldn't add: ${failed.join(', ')}.` : ''} Change any of it in the agent's details.` });
+    this.putBot(bot);
+  }
+
+  dismissSetup(botId: string, messageId: string) {
+    const { bot, message } = this.setupMessage(botId, messageId);
+    message.setup.status = 'dismissed';
+    bot.setup = 'done';
+    this.putMessage(message);
+    this.putBot(bot);
+    this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: `Setup skipped. You can give ${bot.name} a role, instructions and skills in its details.` });
+  }
 
   // ---- Relay Memory ----
 
@@ -387,10 +489,18 @@ export class Coordinator implements AgentToolHost {
     }
     // A model picked in the new-agent flow wins over the role's preference.
     if (init.model !== undefined) bot.model = typeof init.model === 'string' && init.model.trim() ? init.model.trim().slice(0, 200) : undefined;
+    // Guided setup needs Relay's tools, which API-key agents don't have yet; they get the normal greeting.
+    const setup = !!init.setup && RELAY_CAPABLE.has(this.adapterFor(bot));
+    if (setup) bot.setup = 'pending';
     this.state.bots.unshift(bot);
     this.state.messages[bot.id] = [];
     initializeSessions(this.state);
     this.putBot(bot);
+    if (setup) {
+      void this.execute(bot.id, setupKickoff(bot, this.state.settings.userName), { kickoff: true }).catch(e =>
+        this.putMessage({ id: randomUUID(), botId: bot.id, role: 'error', text: `Setup couldn't start: ${(e as Error).message}`, createdAt: Date.now() }));
+      return bot;
+    }
     // Grok Bot opens a new Bot with a short greeting from the Bot itself.
     const who = this.state.settings.userName ? `Hey ${this.state.settings.userName}, ` : 'Hey, ';
     const as = role ? `, your new ${role.title}` : '';
@@ -541,7 +651,7 @@ export class Coordinator implements AgentToolHost {
 
   resetSession(botId: string) { this.startTask(botId, false); }
 
-  startTask(botId: string, carryContext: boolean, reason?: string) {
+  startTask(botId: string, carryContext: boolean, reason?: string, announce = true) {
     const bot = this.idle(botId);
     const previous = activeSession(bot);
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === previous.id);
@@ -557,7 +667,7 @@ export class Coordinator implements AgentToolHost {
     bot.sessions!.push(session); bot.activeSessionId = session.id; bot.sessionRef = undefined;
     session.configuration = configuration(bot, this.state);
     this.putBot(bot);
-    this.putMessage({ id: randomUUID(), botId, role: 'event', text: engineChanged
+    if (announce) this.putMessage({ id: randomUUID(), botId, role: 'event', text: engineChanged
       ? `Now on ${engineLabel(bot)}. Continued in a new session from the task checkpoint; the earlier conversation stays in Task sessions and isn't carried over.`
       : reason ? `${reason}. Continued in a new session with a checkpoint and recent excerpts.`
       : carryContext ? 'Continued in a new session with a checkpoint and recent excerpts.' : 'New task started. Earlier task conversations are not included.', createdAt: Date.now() });
@@ -630,7 +740,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
-  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller } = {}): Promise<RunOutcome> {
+  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller; kickoff?: boolean } = {}): Promise<RunOutcome> {
     const bot = this.bot(botId);
     // Foundation only: don't launch project work before writer scheduling and adapter
     // boundary enforcement are implemented and verified. Cwd/worktrees alone are insufficient.
@@ -651,8 +761,8 @@ export class Coordinator implements AgentToolHost {
     this.connections.assertReady(botId);
     const session = activeSession(bot);
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
-    if (!session.checkpoint.objective) session.checkpoint.objective = text.slice(0, 2000);
-    if (session.title === 'New task' || session.title === 'Current task') session.title = text.replace(/\s+/g, ' ').slice(0, 70);
+    if (!session.checkpoint.objective && !opts.kickoff) session.checkpoint.objective = text.slice(0, 2000);
+    if (session.title === 'New task' || session.title === 'Current task') session.title = opts.kickoff ? 'Setup' : text.replace(/\s+/g, ' ').slice(0, 70);
     const packet = [contextPacket(bot, session), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
     const recoveryContext = contextPacket(bot, session, history);
     const adapter = this.adapterFor(bot);
@@ -664,7 +774,8 @@ export class Coordinator implements AgentToolHost {
     }
     session.historyLimited = !stateful && bounded.limited;
     const now = Date.now();
-    this.putMessage({ id: randomUUID(), botId, role: 'user', text, createdAt: now,
+    if (opts.kickoff) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${bot.name} will ask a few questions to set itself up.`, createdAt: now });
+    else this.putMessage({ id: randomUUID(), botId, role: 'user', text, createdAt: now,
       ...(mentions.length ? { mentions } : {}), ...(caller ? { fromAgent: caller.agent } : {}) });
 
     const run: ActiveRun = { id: randomUUID(), abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
@@ -721,7 +832,7 @@ export class Coordinator implements AgentToolHost {
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
       mcpUrl: this.mcp.urlFor(bot.id),
-      instructions: [this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
+      instructions: [bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
     } : undefined;
     let prompt = caller
       ? `${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${this.state.settings.userName || 'the user'}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat. ${this.state.settings.userName || 'The user'} can read this chat in Relay; to get their attention, use the Relay tool notify_user.\n\n${text}`

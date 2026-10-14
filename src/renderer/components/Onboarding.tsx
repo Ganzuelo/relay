@@ -64,7 +64,7 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
     setCreating(true); setError('');
     try {
       const bot = await api().createBot({ name: name.trim(), avatar, runtime: chosenRuntime, roleId: roleId ?? undefined,
-        cwd: RUNTIME_INFO[chosenRuntime].kind === 'agent' ? cwd ?? undefined : undefined, ...(newAgent ? { model } : {}) });
+        cwd: RUNTIME_INFO[chosenRuntime].kind === 'agent' ? cwd ?? undefined : undefined, ...(newAgent ? { model, setup: true } : {}) });
       if (!newAgent) await api().updateSettings({ onboarded: true });
       onDone(bot.id);
     } catch (e) {
@@ -111,7 +111,7 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
           <div key={step} className="onboarding__step">
             {step === 'identity' && <>
               <h1>Create a new agent</h1>
-              <p className="onboarding__lead">Give it a name and a look. Once it's created, it will ask what you need and suggest how to set itself up.</p>
+              <p className="onboarding__lead">Give it a name and a look. Once it's created, it asks you a few questions and proposes how to set itself up.</p>
               <NameField value={name} onChange={v => { setName(v); setTyping(true); }} />
               <LookPicker avatar={avatar} onChange={setAvatar} />
             </>}

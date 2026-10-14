@@ -217,14 +217,34 @@ export interface Bot {
   unread: boolean;
   /** Pinned agents stay at the top of the sidebar, under the primary agent. */
   pinned?: boolean;
+  /** Guided setup after creation: 'pending' while the agent interviews the user and proposes its setup. */
+  setup?: 'pending' | 'done';
   createdAt: number;
   lastActivityAt: number;
 }
 
 /** What a new agent starts with. A role is applied up front, so the first session already carries it. */
-export type NewAgentInit = Partial<Pick<Bot, 'name' | 'runtime' | 'model' | 'avatar' | 'cwd'>> & { roleId?: string };
+export type NewAgentInit = Partial<Pick<Bot, 'name' | 'runtime' | 'model' | 'avatar' | 'cwd'>> & {
+  roleId?: string;
+  /** Start guided setup: the agent's first turn interviews the user (uses plan usage; Relay-tool runtimes only). */
+  setup?: boolean;
+};
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'agent' | 'memory';
+/** role 'question': a multiple-choice question from the agent; tapping an option sends it as the user's reply. */
+export interface QuestionCard { question: string; options: string[]; multi?: boolean }
+
+/** role 'setup': the agent's proposed setup for itself, applied in one step when the user approves it. */
+export interface SetupProposal {
+  summary: string;
+  role: string;
+  instructions: string;
+  skills: { key: string; name: string; description: string; reason: string }[];
+  status: 'pending' | 'applied' | 'dismissed';
+}
+/** What the user approved, after editing the proposal card. */
+export interface SetupApproval { role: string; instructions: string; skillKeys: string[] }
+
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'agent' | 'memory' | 'question' | 'setup';
 
 // ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
 
@@ -324,6 +344,8 @@ export interface Message {
   exchange?: AgentExchange;
   /** role 'memory': the agent saved, changed or forgot a memory. */
   memory?: MemoryNote;
+  question?: QuestionCard;
+  setup?: SetupProposal;
 }
 
 export type MuseProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
@@ -527,6 +549,8 @@ export interface RelayApi {
   acceptSkillSuggestion(botId: string, key: string): Promise<void>;
   dismissSkillSuggestion(botId: string, key: string): Promise<void>;
   approveSkillDraft(skillId: string): Promise<void>;
+  applySetup(botId: string, messageId: string, approval: SetupApproval): Promise<void>;
+  dismissSetup(botId: string, messageId: string): Promise<void>;
   discardSkillDraft(skillId: string): Promise<void>;
   addSkillSource(repo: string, path?: string): Promise<SkillSource>;
   removeSkillSource(sourceId: string): Promise<void>;

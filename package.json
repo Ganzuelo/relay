@@ -7,6 +7,7 @@
     "test:projects": "node scripts/test-projects.mjs",
     "test:routines": "node scripts/test-routines.mjs",
     "test:routines-ui": "node scripts/test-routines-ui.cjs",
+    "test:setup": "node scripts/test-setup.mjs",
     "dev": "node scripts/dev.mjs",
     "build:main": "node scripts/build-main.mjs",
     "build:renderer": "vite build",

@@ -7,6 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ConnectionService } from './connections';
 import { RENDER_UI_DESCRIPTION } from './intelligentUi';
+import { ASK_USER_DESCRIPTION } from './setup';
 import { z } from 'zod';
 import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine } from '../shared/types';
 
@@ -45,6 +46,14 @@ export interface MemoryToolHost {
   rateMemory(agentId: string, p: { id: number; helpful: boolean }): string;
 }
 
+/** Guided setup: questions with tappable answers, and the agent proposing its own setup. */
+export interface SetupToolHost {
+  pending(agentId: string): boolean;
+  askUser(agentId: string, q: { question: string; options: string[]; multi?: boolean }): string;
+  listCatalog(agentId: string): Promise<string>;
+  proposeSetup(agentId: string, p: { summary: string; role: string; instructions: string; skills: { key: string; reason: string }[] }): Promise<string>;
+}
+
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
 const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'manage_routine']);
 
@@ -53,7 +62,7 @@ export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file',
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: (e as Error).message || String(e) }], isError: true });
 
-function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService, ui?: UiToolHost, agents?: AgentToolHost, memory?: MemoryToolHost) {
+function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService, ui?: UiToolHost, agents?: AgentToolHost, memory?: MemoryToolHost, setup?: SetupToolHost) {
   const server = new McpServer({ name: 'relay', version: '0.1.0' });
   if (agents?.routines && agents.manageRoutine) {
     server.registerTool('list_routines', {
@@ -181,6 +190,31 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: { id: z.number().int(), helpful: z.boolean() },
     }, async p => run(() => memory.rateMemory(agentId, p)));
   }
+  if (setup) {
+    server.registerTool('ask_user', {
+      description: ASK_USER_DESCRIPTION,
+      inputSchema: {
+        question: z.string().max(300).describe('One short question'),
+        options: z.array(z.string().max(80)).min(2).max(6).describe('Likely answers, a few words each'),
+        multi: z.boolean().optional().describe('The user may pick several options'),
+      },
+    }, async q => { try { return text(setup.askUser(agentId, q)); } catch (e) { return fail(e); } });
+    if (setup.pending(agentId)) {
+      server.registerTool('list_skill_catalog', {
+        description: 'List the skills you could take on during setup: ones already installed in Relay and ones from the catalog sources (key | name | description).',
+        inputSchema: {}, annotations: { readOnlyHint: true },
+      }, async () => { try { return text(await setup.listCatalog(agentId)); } catch (e) { return fail(e); } });
+      server.registerTool('propose_setup', {
+        description: 'Propose your own setup after interviewing the user: role, instructions and skills. Relay shows it as one card; the user edits and applies it. Nothing changes until they apply it.',
+        inputSchema: {
+          summary: z.string().max(400).describe('One or two sentences: what you will do for the user'),
+          role: z.string().min(1).max(80).describe('Short role title, e.g. "Product Designer"'),
+          instructions: z.string().min(1).max(4000).describe('Your instructions, written to yourself in the second person'),
+          skills: z.array(z.object({ key: z.string().describe('Key from list_skill_catalog'), reason: z.string().max(200).describe('Why it fits') })).max(12),
+        },
+      }, async p => { try { return text(await setup.proposeSetup(agentId, p)); } catch (e) { return fail(e); } });
+    }
+  }
   if (ui?.enabled(agentId)) {
     server.registerTool('render_ui', {
       description: RENDER_UI_DESCRIPTION,
@@ -201,7 +235,7 @@ export class RelayMcp {
   private port = 0;
   private tokens = new Map<string, string>(); // token -> agentId
 
-  constructor(private host: RelayToolHost, private connections?: ConnectionService, private ui?: UiToolHost, private agents?: AgentToolHost, private memory?: MemoryToolHost) {}
+  constructor(private host: RelayToolHost, private connections?: ConnectionService, private ui?: UiToolHost, private agents?: AgentToolHost, private memory?: MemoryToolHost, private setup?: SetupToolHost) {}
 
   async start() {
     this.server = http.createServer((req, res) => this.handle(req, res).catch(err => {
@@ -231,7 +265,7 @@ export class RelayMcp {
     for await (const c of req) { size += c.length; if (size > 1024 * 1024) { res.writeHead(413); res.end(); return; } chunks.push(c as Buffer); }
     let body: unknown;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400); res.end('Invalid JSON'); return; }
-    const server = buildServer(this.host, agentId, this.connections, this.ui, this.agents, this.memory);
+    const server = buildServer(this.host, agentId, this.connections, this.ui, this.agents, this.memory, this.setup);
     const call = body as { method?: unknown; params?: { name?: unknown } } | null;
     const longRunning = call?.method === 'tools/call' && LONG_RUNNING_TOOLS.has(String(call.params?.name));
     // Streamed responses send headers at once and keep-alive comments every 15 s, so HTTP clients don't time out.

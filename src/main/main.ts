@@ -140,6 +140,8 @@ function registerIpc() {
   handle('acceptSkillSuggestion', (botId, key) => skills.acceptSuggestion(botId, key));
   handle('dismissSkillSuggestion', (botId, key) => skills.dismissSuggestion(botId, key));
   handle('approveSkillDraft', id => skills.approveDraft(id));
+  handle('applySetup', (botId, messageId, approval) => coordinator.applySetup(botId, messageId, approval));
+  handle('dismissSetup', (botId, messageId) => coordinator.dismissSetup(botId, messageId));
   handle('discardSkillDraft', id => skills.discardDraft(id));
   handle('addSkillSource', (repo, sub) => skills.addSource(repo, sub));
   handle('removeSkillSource', id => skills.removeSource(id));
@@ -177,7 +179,7 @@ function notify(botId: string, title: string, body: string) {
 app.whenReady().then(async () => {
   coordinator = new Coordinator();
   handleUiScheme(id => coordinator.findUiView(id));
-  const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui, coordinator, coordinator.memoryTools);
+  const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui, coordinator, coordinator.memoryTools, coordinator.setupTools);
   await mcp.start();
   coordinator.setMcp(mcp);
   await coordinator.routines.start();

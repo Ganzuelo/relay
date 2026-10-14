@@ -811,3 +811,26 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .remember-dialog { width: min(520px, calc(100vw - 32px)); }
 .remember-dialog .memory-editor__text { min-height: 96px; }
 .change-model { width: min(460px, calc(100vw - 32px)); }
+
+/* Guided setup cards (SetupCards.tsx) */
+.ask-card { gap: 10px; }
+.ask-card__question { font-size: 14px; line-height: 20px; color: var(--sand-text-primary); }
+.ask-card__options { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-card__option {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 5px 12px; border-radius: 9999px; font-size: 13px; line-height: 18px; text-align: left;
+  background: var(--sand-bg-elevated); box-shadow: inset 0 0 0 0.909px var(--hairline-strong); transition: background-color 0.12s ease-out;
+}
+.ask-card__option:hover:not(:disabled) { background: var(--sand-bg-elevated-hover); }
+.ask-card__option.is-chosen { background: var(--sand-bg-luminous); color: var(--sand-text-inverted); box-shadow: none; }
+.ask-card__option:disabled:not(.is-chosen) { opacity: 0.45; }
+.ask-card__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.setup-card { gap: 10px; }
+.setup-card__field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--sand-text-tertiary); }
+.setup-card__field .field { width: 100%; color: var(--sand-text-primary); }
+.setup-card__instructions { min-height: 120px; resize: vertical; padding: 8px 10px; line-height: 18px; font-size: 13px; height: auto; }
+.setup-card__skills { display: flex; flex-direction: column; gap: 6px; }
+.setup-card__skill { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--sand-text-primary); cursor: pointer; }
+.setup-card__skill input { margin-top: 3px; }
+.setup-card__skill span { display: flex; flex-direction: column; }
+.setup-card__skill small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; }
+.setup-card__field input.field { height: 32px; padding: 0 10px; font-size: 13px; }
