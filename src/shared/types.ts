@@ -158,6 +158,8 @@ export interface TaskSession {
   workspace?: ProjectWorkspace;
   /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
   folders?: string[];
+  /** The agent that handed over this task and is owed a report, with its "Checking with…" card. Cleared once the report is sent. */
+  requestedBy?: AgentRef & { exchangeId?: string };
 }
 
 export type InstructionFilePolicy = 'allow' | 'ask' | 'never';

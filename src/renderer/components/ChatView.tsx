@@ -235,7 +235,9 @@ function AgentExchangeCard({ message: m, state, onOpenBot }: { message: Message;
   const [open, setOpen] = useState(false);
   const peer = state.bots.find(b => b.id === x.agent.id);
   const name = peer?.name ?? x.agent.name;
-  const title = x.status === 'running' ? `Checking with ${name}` : x.status === 'done' ? `${name} replied` : `Couldn't get an answer from ${name}`;
+  // A handed-over task can outlive the asking run: while the other agent is idle, its report is still owed.
+  const working = x.status === 'running' && (peer?.status === 'working' || peer?.status === 'waiting');
+  const title = x.status === 'running' ? (working ? `Checking with ${name}` : `Waiting for ${name}'s report`) : x.status === 'done' ? `${name} replied` : `Couldn't get an answer from ${name}`;
   const needsYou = x.status === 'running' && peer?.status === 'waiting';
   return (
     <div className="msg msg--bot">
@@ -243,7 +245,7 @@ function AgentExchangeCard({ message: m, state, onOpenBot }: { message: Message;
         <div className="agent-card__head">
           <button className="agent-card__toggle" aria-expanded={open} onClick={() => setOpen(o => !o)}>
             <PeerAvatar state={state} agent={x.agent} size={18} />
-            <span className={'agent-card__title' + (x.status === 'running' ? ' is-working' : '')}>{title}</span>
+            <span className={'agent-card__title' + (working ? ' is-working' : '')}>{title}</span>
             {needsYou && <span className="agent-card__note">needs your approval</span>}
             <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} className="agent-card__chevron" />
           </button>

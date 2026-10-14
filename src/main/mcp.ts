@@ -35,6 +35,7 @@ export interface AgentToolHost {
   messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
   notifyUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
+  sendReport(agentId: string, report: string): string;
 }
 
 /** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
@@ -157,6 +158,10 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Ping the user: a desktop notification from you that opens your chat in Relay. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
+    server.registerTool('send_report', {
+      description: "Send your finished report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
+      inputSchema: { report: z.string().describe('What you did, what is left, and any questions for that agent') },
+    }, async ({ report }) => { try { return text(agents.sendReport(agentId, report)); } catch (e) { return fail(e); } });
     server.registerTool('use_folder', {
       description: "Ask to work in a folder outside your working folder for the rest of this task. The user approves once; then in Auto your file changes there don't ask each time. Call it before editing files in a repository or project folder you were pointed to. A folder inside a Git repository is widened to the repository root.",
       inputSchema: {

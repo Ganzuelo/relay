@@ -177,7 +177,7 @@ try {
     while (!bSignal) await new Promise(r => setTimeout(r, 10));
     c.interrupt(A.id); await run;
     assert.equal(bSignal.aborted, true);
-    const r = await got; assert.equal(r.isError, true); assert.match(textOf(r), /stopped without replying/);
+    const r = await got; assert.equal(r.isError, true); assert.match(textOf(r), /stopped before replying/);
     assert.equal(last(B.id, 'event').text, 'Stopped');
     assert.equal(c.state.bots.find(b => b.id === B.id).status, 'idle');
   });
@@ -301,6 +301,76 @@ try {
     await c.sendPrompt(D.id, 'x');
     assert.match(out[0], /read-only/);
     c.updateBot(D.id, { permissions: 'standard' });
+  });
+
+  await check('handoffs: a timed-out ask keeps the other agent working and its reply comes back later', async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    const aPrompts = []; let bSignal, timedOut;
+    models.set(A.id, async ctx => {
+      aPrompts.push(ctx.prompt);
+      if (aPrompts.length > 1) return;
+      // The runtime's tool timeout gives up long before Bea is done and drops the connection.
+      const runtime = new Client({ name: 'impatient-runtime', version: '1.0.0' });
+      await runtime.connect(new StreamableHTTPClientTransport(new URL(mcp.urlFor(A.id))));
+      setTimeout(() => runtime.close(), 150);
+      timedOut = await runtime.callTool({ name: 'message_agent', arguments: { agent: 'Bea', message: 'Build the sidebar' } }).catch(e => e);
+    });
+    models.set(B.id, async ctx => { bSignal = ctx.signal; await new Promise(r => setTimeout(r, 600)); ctx.emit({ type: 'text-delta', text: 'Built it. Two questions for Ada.' }); });
+    approvals = [];
+    await c.sendPrompt(A.id, '@Bea build the sidebar', [B.id]);
+    assert.ok(timedOut instanceof Error, "the dropped call failed on the runtime side");
+    await until(() => aPrompts.length === 2);
+    assert.equal(bSignal.aborted, false, "Bea wasn't stopped when Ada's tool call gave up");
+    assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Built it\. Two questions for Ada\.$/);
+    const card = msgs(A.id).filter(m => m.exchange?.agent.id === B.id).at(-1).exchange;
+    assert.equal(card.status, 'done'); assert.equal(card.reply, 'Built it. Two questions for Ada.');
+    assert.deepEqual(msgs(A.id).filter(m => m.role === 'user').at(-1).fromAgent, { id: B.id, name: 'Bea' });
+    assert.equal(last(B.id, 'event').text, 'Sent the report to Ada.');
+    const bBot = c.state.bots.find(b => b.id === B.id);
+    assert.equal(bBot.sessions.find(s => s.id === bBot.activeSessionId).requestedBy, undefined, 'nothing owed after delivery');
+    await until(() => c.state.bots.find(b => b.id === A.id).status !== 'working');
+  });
+
+  await check('handoffs: after a stop, the user resumes the asked agent and send_report reaches the asker', async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    // Bea's run dies mid-handoff (here: a runtime error), so her task still owes Ada a report.
+    models.set(A.id, async () => { await ask(A.id, 'Bea', 'Build the page'); });
+    models.set(B.id, async () => { throw new Error('connection closed'); });
+    await c.sendPrompt(A.id, '@Bea build the page', [B.id]);
+    const card = () => msgs(A.id).filter(m => m.exchange?.agent.id === B.id).at(-1);
+    assert.equal(card().exchange.status, 'error');
+    // While Ada waits on a reply, send_report is refused (the reply already goes back).
+    let refused;
+    models.set(A.id, async () => { await ask(A.id, 'Bea', 'Quick question'); });
+    models.set(B.id, async ctx => { refused = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'x' } })); ctx.emit({ type: 'text-delta', text: 'ok' }); });
+    await c.sendPrompt(A.id, '@Bea quick', [B.id]);
+    assert.match(refused, /waiting on this reply/);
+    // That answered ask cleared the debt; hand the page over again and let it fail.
+    models.set(A.id, async () => { await ask(A.id, 'Bea', 'Build the page'); });
+    models.set(B.id, async () => { throw new Error('connection closed'); });
+    await c.sendPrompt(A.id, '@Bea build the page', [B.id]);
+    // Ada is busy when the report arrives, so it waits until she's free.
+    let releaseA; const aPrompts = [];
+    models.set(A.id, async ctx => { aPrompts.push(ctx.prompt); if (aPrompts.length === 1) await new Promise(r => { releaseA = r; }); });
+    const aBusy = c.sendPrompt(A.id, 'something else');
+    await until(() => releaseA);
+    let sent, instructions;
+    models.set(B.id, async ctx => { instructions = ctx.relay.instructions; sent = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'Page built.' } })); ctx.emit({ type: 'text-delta', text: 'Done, Josh. Report sent to Ada.' }); });
+    await c.sendPrompt(B.id, 'You can continue now.');
+    assert.match(instructions, /Ada handed you this task and is waiting for your report.*send_report/);
+    assert.match(sent, /^Delivered to Ada/);
+    assert.equal(card().exchange.status, 'done'); assert.equal(card().exchange.reply, 'Page built.');
+    assert.equal(last(B.id, 'assistant').text, 'Done, Josh. Report sent to Ada.', "the reply to the user stays in Bea's chat");
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(aPrompts.length, 1, 'the report waits while Ada is busy');
+    releaseA(); await aBusy;
+    await until(() => aPrompts.length === 2);
+    assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Page built\.$/);
+    await until(() => c.state.bots.find(b => b.id === A.id).status !== 'working');
+    // Nothing is owed now, so the next run gets no report instructions.
+    models.set(B.id, async ctx => { instructions = ctx.relay.instructions; });
+    await c.sendPrompt(B.id, 'thanks');
+    assert.doesNotMatch(instructions, /waiting for your report/);
   });
 
   await check('runtime without Relay tools: Relay forwards the mention and passes the reply in', async () => {
