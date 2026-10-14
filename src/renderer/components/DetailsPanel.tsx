@@ -12,17 +12,14 @@ import { RoutinesTab } from './Routines';
 
 type Tab = 'details' | 'routines' | 'skills' | 'library' | 'computer';
 
-interface Props { state: AppState; bot: Bot; messages: Message[]; onClose(): void; onOpenConnect(): void; onBrowseSkills(): void; onViewSkill(id: string): void; onChoosePrimary(mode: 'intro' | 'choose'): void }
+interface Props { state: AppState; bot: Bot; messages: Message[]; onOpenConnect(): void; onBrowseSkills(): void; onViewSkill(id: string): void; onChoosePrimary(mode: 'intro' | 'choose'): void }
 
-export function DetailsPanel({ state, bot, messages, onClose, onOpenConnect, onBrowseSkills, onViewSkill, onChoosePrimary }: Props) {
+export function DetailsPanel({ state, bot, messages, onOpenConnect, onBrowseSkills, onViewSkill, onChoosePrimary }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [editingAvatar, setEditingAvatar] = useState(false);
   return (
     <aside className="details">
-      <div className="details__top">
-        <button className="icon-button" aria-label="Copy conversation" title="Copy conversation" onClick={() => navigator.clipboard.writeText(messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => `${m.role === 'user' ? 'You' : bot.name}: ${m.text}`).join('\n\n'))}><Icon name="copy" /></button>
-        <button className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
-      </div>
+      <div className="details__top" />
       <div className="details__identity">
         <button className={'details__avatar' + (editingAvatar ? ' is-editing' : '')} aria-label="Edit agent avatar" onClick={() => setEditingAvatar(v => !v)}>
           <BotAvatar bot={bot} messages={messages} size={64} followPointer={!editingAvatar} />

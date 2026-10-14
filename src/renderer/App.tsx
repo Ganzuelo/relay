@@ -113,7 +113,7 @@ export function App() {
         )}
       </main>
       {detailsOpen && bot && !newChat && (
-        <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []} onClose={() => setDetailsOpen(false)}
+        <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []}
           onChoosePrimary={setPrimaryDialog}
           onOpenConnect={() => setOverlay({ kind: 'connect', view: 'providers', initial: bot.runtime })}
           onBrowseSkills={() => setSkillBrowser({ botId: bot.id })} onViewSkill={id => setSkillView({ id, botId: bot.id })} />
