@@ -157,6 +157,13 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
   background: var(--sand-bg-elevated); border: 0.909px solid var(--hairline); transition: background-color 0.12s ease-out;
 }
 .header-pill:hover, .header-pill.is-open { background: var(--sand-bg-elevated-hover); }
+/* Chevron slides in on hover to hint that the pill opens the agent's details. The negative margin cancels the
+   flex gap while it's collapsed, so the resting pill keeps its size. */
+.header-pill__chevron {
+  display: flex; width: 0; margin-left: -8px; overflow: hidden; opacity: 0; color: var(--sand-icon-secondary);
+  transition: width 0.18s var(--ease), margin-left 0.18s var(--ease), opacity 0.12s ease-out;
+}
+.header-pill:hover .header-pill__chevron, .header-pill:focus-visible .header-pill__chevron { width: 14px; margin-left: -4px; opacity: 1; }
 .header-pill__name { font-size: 14px; font-weight: 500; line-height: 20px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transcript {
   flex: 1; overflow: hidden auto; padding: 0 16px;

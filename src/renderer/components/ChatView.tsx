@@ -94,6 +94,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       <button className={'header-pill' + (detailsOpen ? ' is-open' : '')} aria-label="View conversation details" onClick={onToggleDetails}>
         <BotAvatar bot={bot} messages={messages} size={24} />
         <span className="header-pill__name">{bot.name}</span>
+        <span className="header-pill__chevron" aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
       </button>
       <TaskSessions key={bot.id} bot={bot} />
       <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller}
