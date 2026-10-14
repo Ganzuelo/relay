@@ -8,17 +8,6 @@ import { Select, Toggle } from './controls';
 const CATEGORY_LABELS: Record<MemoryCategory, string> = { preference: 'Preference', project: 'Project', decision: 'Decision', person: 'Person', general: 'General' };
 const CATEGORY_OPTIONS = MEMORY_CATEGORIES.map(value => ({ value, label: CATEGORY_LABELS[value] }));
 
-/** A brain outline (the cursor-icons font has no brain glyph). Inherits the text color. */
-export function BrainIcon({ size = 14, className }: { size?: number; className?: string }) {
-  return (
-    <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M12 5.5a3 3 0 0 0-5.6-1.5A3 3 0 0 0 3.6 8a3.2 3.2 0 0 0 .2 5.5A3.2 3.2 0 0 0 7 18.5a3 3 0 0 0 5 1.2V5.5Z" />
-      <path d="M12 5.5a3 3 0 0 1 5.6-1.5A3 3 0 0 1 20.4 8a3.2 3.2 0 0 1-.2 5.5 3.2 3.2 0 0 1-3.2 5 3 3 0 0 1-5 1.2" />
-      <path d="M8.5 9.5c1.2 0 2 .8 2 2M15.5 9.5c-1.2 0-2 .8-2 2M8 14.5c1 .3 1.8 1 2 2M16 14.5c-1 .3-1.8 1-2 2" />
-    </svg>
-  );
-}
-
 /** One line ("Memory saved"); expands to what was saved, with Undo and Review. */
 export function MemoryCard({ message: m, bot, onReview }: { message: Message; bot: Bot; onReview(): void }) {
   const note = m.memory!;
@@ -36,7 +25,7 @@ export function MemoryCard({ message: m, bot, onReview }: { message: Message; bo
     <div className="msg msg--bot">
       <div className={'memory-card' + (note.undone ? ' is-undone' : '') + (open ? ' is-open' : '')}>
         <button className="memory-card__head" aria-expanded={open} onClick={() => setOpen(o => !o)}>
-          <BrainIcon size={14} className="memory-card__icon" />
+          <Icon name="brain" size={14} className="memory-card__icon" />
           <span className="memory-card__title">{title}</span>
           <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} className="memory-card__chevron" />
         </button>
@@ -112,7 +101,7 @@ function MemoryRow({ fact, state }: { fact: MemoryFact; state: AppState }) {
       <div className="memory-row__actions">
         <button className={'icon-button icon-button--ghost' + (fact.pinned ? ' is-active' : '')} aria-pressed={fact.pinned} title={fact.pinned ? 'Unpin' : 'Pin: give it to every agent, every turn'}
           aria-label={fact.pinned ? 'Unpin memory' : 'Pin memory'}
-          onClick={() => run(api().saveMemory({ content: fact.content, category: fact.category, private: fact.private, pinned: !fact.pinned }, fact.id))}><Icon name="star" size={14} /></button>
+          onClick={() => run(api().saveMemory({ content: fact.content, category: fact.category, private: fact.private, pinned: !fact.pinned }, fact.id))}><Icon name="star" size={14} filled={fact.pinned} /></button>
         <button className="icon-button icon-button--ghost" title="Edit" aria-label="Edit memory" onClick={() => setEditing(true)}><Icon name="pencil" size={14} /></button>
         <button className="icon-button icon-button--ghost" title="Delete" aria-label="Delete memory" onClick={() => run(api().deleteMemory(fact.id))}><Icon name="trash" size={14} /></button>
       </div>

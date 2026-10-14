@@ -1,19 +1,14 @@
-// Small shared UI primitives: the cursor-icons glyph font, Bot avatars, colors, and time formatting.
+// Small shared UI primitives: icons, Bot avatars, colors, and time formatting.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { attach, rigSvg, type MotionState } from './avatarMotion';
-import iconMap from '../assets/icon-map.json';
 import type { AvatarColor, AvatarShape, AvatarSpec, HexColor, RelayApi } from '../../shared/types';
 import { isHexColor } from '../../shared/types';
 
 declare global { interface Window { relay: RelayApi } }
 export const api = () => window.relay;
 
-// ---- Icons (glyphs recovered from Grok Bot's rendered DOM) ----
-export type IconName = keyof typeof iconMap;
-export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
-  const cp = (iconMap as Record<string, string>)[name];
-  return <i className={'icon ' + (className ?? '')} aria-hidden="true" style={{ fontSize: size, width: size, height: size }}>{String.fromCodePoint(parseInt(cp, 16))}</i>;
-}
+// ---- Icons (Lucide, see icons.tsx) ----
+export { Icon, type IconName } from './icons';
 
 // ---- Avatars ----
 const svgs = import.meta.glob('../assets/avatars/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;

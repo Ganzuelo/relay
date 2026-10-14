@@ -1,12 +1,11 @@
 import { useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AppState, Bot } from '../../shared/types';
-import { api } from '../lib/ui';
+import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { PrimaryStar } from './PrimaryAgent';
 import { UserAvatar } from './UserAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
-import { Lucide } from '../lib/lucide';
 import appIcon from '../../../assets/icon.svg?url';
 
 function preview(state: AppState, bot: Bot) {
@@ -86,8 +85,8 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
           <img className="sidebar__logo" src={appIcon} alt="" width={24} height={24} draggable={false} />
           <span className="sidebar__wordmark">Relay</span>
         </div>
-        <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Lucide name="search" /></button>
-        <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Lucide name="plus" size={20} /></button>
+        <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
+        <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" size={20} /></button>
       </div>
       <nav className="sidebar__list" aria-label="Agents">
         {bots.map((bot, i) => {

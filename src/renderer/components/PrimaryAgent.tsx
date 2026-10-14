@@ -8,7 +8,7 @@ import { Modal } from './Modal';
 
 /** The primary agent's star, on the corner of its avatar (Grok Bot: "Main Bot"). */
 export function PrimaryStar({ size = 14 }: { size?: number }) {
-  return <span className="primary-star" role="img" aria-label="Primary agent" style={{ width: size, height: size }}><Icon name="star" size={Math.round(size * 0.6)} /></span>;
+  return <span className="primary-star" role="img" aria-label="Primary agent" style={{ width: size, height: size }}><Icon name="star" size={Math.round(size * 0.6)} filled /></span>;
 }
 
 /**
