@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AppState, Bot } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
@@ -7,6 +7,7 @@ import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { ProjectsSection } from './Projects';
 import { agentProject, type ProjectTask } from '../../shared/projectActivity';
+import { useReorderAnimation } from '../lib/useReorderAnimation';
 import appIcon from '../../../assets/icon.svg?url';
 
 function preview(state: AppState, bot: Bot) {
@@ -49,6 +50,9 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Bot | null>(null);
+  // Agents slide to their new place when recent activity reorders them.
+  const listRef = useRef<HTMLElement>(null);
+  useReorderAnimation(listRef);
 
   // Right-click, Shift+F10 or the Menu key opens the agent's menu (Grok Bot's sidebar context menu).
   const openMenu = (bot: Bot, e: MouseEvent<HTMLElement>) => {
@@ -95,7 +99,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
         <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" size={20} /></button>
       </div>
       <div className="sidebar__list">
-        <nav className="sidebar__group" aria-label="Agents">
+        <nav className="sidebar__group" aria-label="Agents" ref={listRef}>
           {bots.map((bot, i) => {
             const avatar = (
               <span className="bot-row__avatar">
@@ -106,7 +110,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
             const divider = i === lastPinned && i < bots.length - 1 ? <div className="sidebar__divider" role="separator" /> : null;
             const project = agentProject(state, bot);
             if (renaming === bot.id) return (
-              <div key={bot.id}>
+              <div key={bot.id} data-reorder-key={bot.id}>
                 <div className={'bot-row is-renaming' + (bot.id === selectedId ? ' is-selected' : '')}>
                   {avatar}
                   <RenameField bot={bot} onDone={() => setRenaming(null)} />
@@ -115,7 +119,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
               </div>
             );
             return (
-              <div key={bot.id}>
+              <div key={bot.id} data-reorder-key={bot.id}>
                 <button className={'bot-row' + (bot.id === selectedId ? ' is-selected' : '') + (menu?.botId === bot.id ? ' is-menu-open' : '')} onClick={() => onSelect(bot.id)}
                   onContextMenu={e => openMenu(bot, e)} onKeyDown={e => menuKey(bot, e)} aria-haspopup="menu"
                   aria-label={bot.name + (bot.id === primary ? ', Primary agent' : bot.pinned ? ', Pinned' : '') + (project ? `, in ${project.name}` : '') + (bot.unread ? ', Unread activity' : '')}>
