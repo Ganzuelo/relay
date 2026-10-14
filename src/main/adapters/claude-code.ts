@@ -108,7 +108,7 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
         const risk = bot.permissions === 'auto' ? autoApprovalReason(toolName, input, bot.cwd) : undefined;
         if (bot.permissions === 'auto' && !risk) return { behavior: 'allow', updatedInput: input };
         const ok = await ctx.requestApproval({
-          title: `Claude Code wants to use ${toolName}`,
+          title: `${bot.name} wants to use ${toolName}`,
           detail: summarizeToolInput(toolName, input) + (risk ? `\n\nAsking because this ${risk}.` : ''),
         }).catch(() => false);
         return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user declined this action.' };

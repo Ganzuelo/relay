@@ -35,7 +35,7 @@ Relay:
 
 ## Rules
 
-- @mentioned by the user: no extra approval. An agent messaging someone the user didn't mention: approval card in the asking chat ("Message X"), matching the spec's "agent-initiated handoffs, approval each time".
+- @mentioned by the user: no extra approval. An agent messaging someone the user didn't mention: approval card in the asking chat ("Ada wants to message X"), matching the spec's "agent-initiated handoffs, approval each time".
 - Busy agents are refused ("X is busy"), which also stops A → B → A cycles. Depth: user → A → B → C; C can't ask further.
 - Stopping the asking agent stops the agent it's waiting on. Up to 5 mentions per message; replies returned to the asker are capped at 24,000 characters.
 - `message_agent` calls are answered as an SSE stream (headers immediately, keep-alive every 15 s) so long runs don't hit HTTP client timeouts; Codex threads get `mcp_servers.relay.tool_timeout_sec = 3600` (default 60 s).

@@ -105,7 +105,7 @@ export class Coordinator implements AgentToolHost {
     changed: () => { this.emit({ type: 'mcp-connections', connections: this.state.mcpConnections }); this.persist(); },
     assertIdle: ids => { for (const id of ids) this.idle(id); },
     accessChanged: id => this.startTask(id, true, 'Connectors changed'),
-    authorize: (id, title, detail, remember) => this.authorize(id, `Use connector: ${title}`, detail, remember),
+    authorize: (id, title, detail, remember) => this.authorize(id, `${this.bot(id).name} wants to use ${title}`, detail, remember),
     botChanged: bot => this.putBot(bot),
     runSignal: id => {
       const run = this.runs.get(id);
@@ -873,7 +873,7 @@ export class Coordinator implements AgentToolHost {
     if (run.depth >= MAX_AGENT_DEPTH) throw new Error('This request already came through other agents. Answer it yourself.');
     const initiatedBy = run.mentioned.has(to.id) ? 'user'
       : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary' : 'agent';
-    if (initiatedBy === 'agent') await this.authorize(fromId, `Message ${to.name}`, text);
+    if (initiatedBy === 'agent') await this.authorize(fromId, `${this.bot(fromId).name} wants to message ${to.name}`, text);
     run.breakText?.();
     const m: Message = { id: randomUUID(), botId: fromId, role: 'agent', text: '', createdAt: Date.now(), runId: run.id,
       exchange: { agent: { id: to.id, name: to.name }, request: text, status: 'running', initiatedBy } };

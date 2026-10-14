@@ -130,7 +130,7 @@ try {
     approve = false; approvals = [];
     const before = msgs(B.id).length;
     await c.sendPrompt(A.id, 'do something');
-    assert.equal(approvals.length, 1); assert.equal(approvals[0].approval.title, 'Message Bea');
+    assert.equal(approvals.length, 1); assert.equal(approvals[0].approval.title, 'Ada wants to message Bea');
     assert.equal(got.isError, true); assert.match(textOf(got), /declined/);
     assert.equal(bRan, false); assert.equal(msgs(B.id).length, before, 'nothing reaches the other agent');
     approve = true; approvals = [];

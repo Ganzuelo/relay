@@ -241,7 +241,7 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
             break;
           }
           const ok = await ctx.requestApproval({
-            title: isCmd ? 'Codex wants to run a command' : 'Codex wants to change files',
+            title: isCmd ? `${bot.name} wants to run a command` : `${bot.name} wants to change files`,
             detail: ([params.command, params.reason, params.grantRoot].filter(Boolean).join('\n') || 'Details were not provided by Codex.') + (risk ? `\n\nAsking because this ${risk}.` : ''),
           }).catch(() => false);
           if (id !== undefined) server.respond(id, { decision: ok ? 'accept' : 'decline' });
