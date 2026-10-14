@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { AppState, Project, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
 import { PROJECT_TINT_COUNT } from '../shared/types';
+import { comparablePath, realFolderPath } from './paths';
 
 /** Fills sidebar fields that projects saved before them don't have. */
 export function withProjectDefaults(project: Project): Project {
@@ -19,7 +20,7 @@ const isFolder = (folder: string) => { try { return fs.statSync(folder).isDirect
 
 export function canonicalFolder(input: string): string {
   if (typeof input !== 'string' || !path.isAbsolute(input)) throw new Error('Choose an absolute project folder.');
-  const real = fs.realpathSync.native(input);
+  const real = realFolderPath(input);
   if (!fs.statSync(real).isDirectory()) throw new Error('Choose a project folder, not a file.');
   return path.normalize(real);
 }
@@ -37,9 +38,9 @@ function futureFolder(input: string): string {
   return path.join(canonicalFolder(ancestor), ...missing);
 }
 
-const identity = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
+const identity = comparablePath;
 function folderContains(root: string, child: string): boolean {
-  const rel = path.relative(identity(path.resolve(root)), identity(path.resolve(child)));
+  const rel = path.relative(identity(root), identity(child));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 export function foldersOverlap(a: string, b: string): boolean {
@@ -52,10 +53,26 @@ async function git(cwd: string, args: string[]): Promise<string> {
     for (const key of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG)/i.test(key)) delete env[key];
     // Preparing a workspace must not execute repository/global checkout hooks.
     execFile('git', ['-c', `core.hooksPath=${os.devNull}`, '-C', cwd, ...args], { env, windowsHide: true, timeout: 30000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (/detected dubious ownership/i.test(stderr)) { reject(new Error(UNTRUSTED_REPOSITORY)); return; }
       if (error) { reject(Object.assign(new Error(stderr.trim() || error.message), { code: error.code })); return; }
       resolve(stdout.trim());
     });
   });
+}
+
+/** Git refuses repositories another account owns, which includes most on network drives, until the user trusts them. */
+export const UNTRUSTED_REPOSITORY = 'Git doesn’t trust this repository folder because another account owns it, which is usual on a network drive.';
+
+/** Adds the repository at `folder` to the user's global safe.directory list, using the exact entry Git asks for. */
+export async function trustRepository(folder: string): Promise<void> {
+  const stderr = await new Promise<string>(resolve =>
+    execFile('git', ['-C', canonicalFolder(folder), 'rev-parse', '--show-toplevel'], { windowsHide: true, timeout: 30000, encoding: 'utf8' }, (_error, _stdout, err) => resolve(err)));
+  if (!/detected dubious ownership/i.test(stderr)) return;
+  const entry = /safe\.directory '([^']+)'/.exec(stderr)?.[1];
+  if (!entry) throw new Error('Git didn’t say which folder to trust. Run the git config command it suggests yourself.');
+  await new Promise<void>((resolve, reject) =>
+    execFile('git', ['config', '--global', '--add', 'safe.directory', entry], { windowsHide: true, timeout: 30000, encoding: 'utf8' }, (error, _stdout, err) =>
+      error ? reject(new Error(err.trim() || error.message)) : resolve()));
 }
 
 export interface ProjectLocation { folder: string; repositoryRoot?: string; resourceKey: string }

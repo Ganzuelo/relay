@@ -279,6 +279,8 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const [nameEdited, setNameEdited] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'instructions' | 'form', string>>>({});
   const [saving, setSaving] = useState(false);
+  // Git refused the folder's repository because another account owns it; the user can trust it and retry.
+  const [trustable, setTrustable] = useState(false);
   const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
 
   const choose = async () => {
@@ -286,15 +288,22 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
     if (!folder) return;
     set({ path: folder, ...(nameEdited ? {} : { name: folderName(folder).slice(0, 40) }) });
     setErrors(e => ({ ...e, path: undefined, ...(nameEdited ? {} : { name: undefined }) }));
+    setTrustable(false);
+  };
+  const trust = () => {
+    setSaving(true);
+    api().trustRepository(form.path).then(create, e => { setSaving(false); setErrors({ path: cleanError(e) }); });
   };
   const nameProblem = (name: string) => name.includes('@') ? 'Project names can’t contain @.' : '';
   const create = () => {
+    setTrustable(false);
     const local = { path: form.path ? undefined : 'Choose a folder.', name: form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.' };
     if (local.path || local.name) { setErrors(local); return; }
     setSaving(true);
     api().createProject({ ...form, name: form.name.trim() }).then(p => onCreated(p.id), e => {
       setSaving(false);
       const message = cleanError(e);
+      setTrustable(/doesn’t trust this repository/.test(message));
       setErrors({ [errorField(message)]: /ENOENT|no such file/i.test(message) ? 'This folder doesn’t exist.' : message });
     });
   };
@@ -312,6 +321,12 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
           <button type="button" className="pill-button pill-button--small" onClick={choose} autoFocus aria-label={form.path ? `Folder: ${form.path}. Choose another` : 'Choose folder'}>Choose…</button>
         </span>
         {errors.path && <span className="project-field__error" role="alert">{errors.path}</span>}
+        {trustable && (
+          <span className="project-field__row">
+            <span className="text-tertiary">Trusting it adds the folder to Git’s safe.directory list for your account.</span>
+            <button type="button" className="pill-button pill-button--small" disabled={saving} onClick={trust}>Trust folder</button>
+          </span>
+        )}
       </div>
       <label className="project-field">
         <span className="project-field__label">Name</span>

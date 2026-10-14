@@ -24,6 +24,7 @@ import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
 import { ProjectService } from './projects';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
+import { realFolderPath } from './paths';
 import { triggerLabel, validateRoutine } from '../shared/routines';
 import type { RoutineInput } from '../shared/types';
 
@@ -407,7 +408,7 @@ export class Coordinator implements AgentToolHost {
     if (bot.permissions === 'read-only') throw new Error("You have read-only permissions, so you can't change files in any folder.");
     if (typeof requested !== 'string' || !path.isAbsolute(requested)) throw new Error('Give the absolute path of the folder.');
     let folder: string;
-    try { folder = fs.realpathSync.native(requested); } catch { throw new Error(`${requested} doesn't exist.`); }
+    try { folder = realFolderPath(requested); } catch { throw new Error(`${requested} doesn't exist.`); }
     if (!fs.statSync(folder).isDirectory()) throw new Error(`${requested} is a file. Give the folder that holds the work, usually the repository root.`);
     folder = suggestedFolder(folder);
     if (tooBroad(folder)) throw new Error(`${folder} is too broad to allow. Ask for the specific project or repository folder.`);

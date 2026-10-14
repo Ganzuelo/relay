@@ -557,6 +557,8 @@ export interface RelayApi {
   listProjects(): Promise<ProjectInfo[]>;
   createProject(input: ProjectInput): Promise<Project>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;
+  /** Adds the repository at `folder` to Git's global safe.directory list, for repositories another account owns (usual on network drives). */
+  trustRepository(folder: string): Promise<void>;
   /** Forgets the project in Relay; never touches its folder, branches or worktrees. */
   removeProject(id: string): Promise<void>;
   openProjectFolder(id: string): Promise<void>;

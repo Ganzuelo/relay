@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { comparablePath } from './paths';
 
 const RISKY: [RegExp, string][] = [
   [/\brm\s+(-\w*\s+)*-\w*[rf]/i, 'deletes files recursively or forcibly'],
@@ -78,6 +79,6 @@ export function tooBroad(folder: string): boolean {
 export function insideFolder(folder: string | undefined, file: string): boolean {
   if (!folder) return false;
   const root = path.resolve(folder), target = path.resolve(root, file);
-  const rel = path.relative(process.platform === 'win32' ? root.toLowerCase() : root, process.platform === 'win32' ? target.toLowerCase() : target);
+  const rel = path.relative(comparablePath(root), comparablePath(target));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }

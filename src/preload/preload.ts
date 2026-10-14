@@ -47,6 +47,7 @@ const api: RelayApi = {
   listProjects: call('listProjects') as RelayApi['listProjects'],
   createProject: call('createProject') as RelayApi['createProject'],
   updateProject: call('updateProject') as RelayApi['updateProject'],
+  trustRepository: call('trustRepository') as RelayApi['trustRepository'],
   removeProject: call('removeProject') as RelayApi['removeProject'],
   openProjectFolder: call('openProjectFolder') as RelayApi['openProjectFolder'],
   getSkillCatalog: call('getSkillCatalog') as RelayApi['getSkillCatalog'],
