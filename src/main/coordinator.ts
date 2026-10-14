@@ -6,7 +6,7 @@ import { app } from 'electron';
 import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, TaskCheckpoint, TaskSession } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
-import { AVATAR_COLORS, isHexColor, MEMORY_CATEGORIES, RUNTIME_INFO } from '../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MEMORY_CATEGORIES, RUNTIME_INFO } from '../shared/types';
 import { getKey, loadState, saveState, setKey } from './store';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI } from './adapters/codex';
@@ -365,11 +365,12 @@ export class Coordinator implements AgentToolHost {
     const order: AvatarColor[] = ['blue', 'orange', 'green', 'violet', 'cyan', 'red', 'magenta', 'yellow', 'brown'];
     const color = order.find(c => !used.has(c)) ?? 'blue';
     if (init.avatar && !(AVATAR_COLORS as readonly string[]).includes(init.avatar.color) && !isHexColor(init.avatar.color)) throw new Error('Invalid avatar color');
+    if (init.avatar && !(AVATAR_SHAPES as readonly string[]).includes(init.avatar.shape)) throw new Error('Invalid avatar shape');
     const role = init.roleId ? this.state.roles.find(r => r.id === init.roleId) : undefined;
     if (init.roleId && !role) throw new Error('Role not found');
     const runtime = init.runtime ?? role?.preferredRuntime ?? (this.state.runtimes.claudeCode.available ? 'claude-code' : this.state.runtimes.codex.available ? 'codex' : 'anthropic');
     const bot: Bot = {
-      id: randomUUID(), name: init.name?.trim().slice(0, 40) || 'New Agent', label: '', avatar: init.avatar ?? { shape: 'hex', color },
+      id: randomUUID(), name: init.name?.trim().slice(0, 40) || 'New Agent', label: '', avatar: init.avatar ?? { shape: DEFAULT_AVATAR_SHAPE, color },
       runtime, cwd: init.cwd || undefined, status: 'idle', unread: false, createdAt: now, lastActivityAt: now,
     };
     // Applied before the first session exists, so a new agent starts with its role instead of a "Role changed" continuation.
@@ -409,6 +410,7 @@ export class Coordinator implements AgentToolHost {
     if (patch.avatar && !(AVATAR_COLORS as readonly string[]).includes(patch.avatar.color) && !isHexColor(patch.avatar.color)) {
       throw new Error('Invalid avatar color');
     }
+    if (patch.avatar && !(AVATAR_SHAPES as readonly string[]).includes(patch.avatar.shape)) throw new Error('Invalid avatar shape');
     const runtimeChanged = patch.runtime && patch.runtime !== bot.runtime;
     const renamed = patch.name !== undefined && patch.name !== bot.name;
     const relabeled = patch.label !== undefined && patch.label.trim() !== '' && patch.label.trim() !== bot.label.trim();
@@ -495,7 +497,7 @@ export class Coordinator implements AgentToolHost {
     const taken = new Set(this.state.bots.map(b => b.name.trim().toLowerCase()));
     let name = 'Relay Agent';
     for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Relay Agent ${n}`;
-    const bot = this.createBot({ name, avatar: { shape: 'blob', color: 'black' } });
+    const bot = this.createBot({ name, avatar: { shape: DEFAULT_AVATAR_SHAPE, color: 'black' } });
     this.setPrimaryAgent(bot.id);
     return bot;
   }

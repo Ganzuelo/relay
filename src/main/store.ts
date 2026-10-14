@@ -2,7 +2,8 @@
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppState, ProviderKind } from '../shared/types';
+import type { AppState, AvatarShape, ProviderKind } from '../shared/types';
+import { AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, LEGACY_AVATAR_SHAPES } from '../shared/types';
 import { starterRoles, roleTitleKey } from '../shared/roles';
 import { initializeSessions } from './sessions';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +54,10 @@ export function loadState(): AppState {
     }
     for (const connection of state.mcpConnections) { connection.status = connection.enabled ? 'untested' : 'disabled'; connection.detail = undefined; }
     initializeSessions(state);
+    // Avatars saved with a shape from the older set take the closest current shape.
+    for (const bot of state.bots) if (!(AVATAR_SHAPES as readonly string[]).includes(bot.avatar?.shape)) {
+      bot.avatar = { ...bot.avatar, shape: (LEGACY_AVATAR_SHAPES[bot.avatar?.shape] ?? DEFAULT_AVATAR_SHAPE) as AvatarShape };
+    }
     state.routines = (state.routines ?? []).filter(r => state.bots.some(b => b.id === r.botId));
     for (const routine of state.routines) for (const run of routine.runs) if (run.status === 'running') {
       run.status = 'stopped'; run.finishedAt = Date.now(); run.detail = 'Relay closed during this run.';

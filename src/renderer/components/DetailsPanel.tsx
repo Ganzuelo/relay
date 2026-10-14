@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState, Bot, HexColor, Message, RuntimeKind } from '../../shared/types';
-import { AVATAR_COLORS, AVATAR_SHAPES, isHexColor, normalizeHex, RUNTIME_INFO } from '../../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, normalizeHex, RUNTIME_INFO } from '../../shared/types';
 import { api, Avatar, Icon, inkColor } from '../lib/ui';
 import { Select } from './controls';
 import { usesAccount } from '../lib/providers';
@@ -83,12 +83,12 @@ function AvatarEditor({ bot, onClose }: { bot: Bot; onClose(): void }) {
     <div className="avatar-editor">
       <div className="avatar-editor__tabs">
         <span className="tab is-selected">Agent</span>
-        <button className="avatar-editor__reset" onClick={() => set({ shape: 'blob' })}>Reset</button>
+        <button className="avatar-editor__reset" onClick={() => set({ shape: DEFAULT_AVATAR_SHAPE })}>Reset</button>
       </div>
       <div className="avatar-editor__shapes">
         {AVATAR_SHAPES.map(shape => (
           <button key={shape} aria-label={`${shape} character shape`} className={'shape-option' + (bot.avatar.shape === shape ? ' is-selected' : '')} onClick={() => set({ shape })}>
-            <Avatar avatar={{ shape, color: bot.avatar.color }} size={40} />
+            <Avatar avatar={{ shape, color: bot.avatar.color }} size={34} />
           </button>
         ))}
       </div>

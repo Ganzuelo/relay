@@ -248,7 +248,7 @@ try {
 
   await check('creating a primary agent', async () => {
     const created = c.createPrimaryAgent();
-    assert.equal(created.name, 'Relay Agent'); assert.deepEqual(created.avatar, { shape: 'blob', color: 'black' });
+    assert.equal(created.name, 'Relay Agent'); assert.deepEqual(created.avatar, { shape: 'circle', color: 'black' });
     assert.equal(c.state.settings.primaryAgentId, created.id);
     assert.equal(c.createPrimaryAgent().name, 'Relay Agent 2');
     c.setPrimaryAgent(A.id);

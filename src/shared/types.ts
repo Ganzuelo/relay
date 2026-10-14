@@ -1,7 +1,13 @@
 // Types shared by the main process (coordinator, adapters, store) and the renderer.
 
-export const AVATAR_SHAPES = ['blob', 'cloud', 'square', 'sparkle', 'clover', 'heart', 'flower', 'teardrop', 'tablet', 'wedge', 'house', 'star', 'hex'] as const;
+export const AVATAR_SHAPES = ['circle', 'square', 'triangle', 'diamond', 'rectangle', 'oval'] as const;
 export type AvatarShape = (typeof AVATAR_SHAPES)[number];
+export const DEFAULT_AVATAR_SHAPE: AvatarShape = 'circle';
+/** Shapes from the earlier 13-shape set, mapped to the closest current shape (saved agents migrate on load). */
+export const LEGACY_AVATAR_SHAPES: Record<string, AvatarShape> = {
+  blob: 'circle', clover: 'circle', flower: 'circle', heart: 'circle', cloud: 'oval', teardrop: 'oval',
+  tablet: 'rectangle', wedge: 'triangle', house: 'triangle', sparkle: 'diamond', star: 'diamond', hex: 'square',
+};
 
 // Order and names match Grok Bot's avatar editor swatches.
 export const AVATAR_COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'] as const;

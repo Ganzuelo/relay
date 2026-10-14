@@ -40,7 +40,7 @@ export function PrimaryAgentDialog({ state, mode, onClose, onOpenBot }: { state:
       {step === 'intro' ? (
         <div className="primary-dialog__intro">
           <span className="primary-dialog__avatar">
-            <Avatar avatar={{ shape: 'blob', color: 'black' }} size={64} seed="primary-intro" />
+            <Avatar avatar={{ shape: 'circle', color: 'black' }} size={64} seed="primary-intro" />
             <PrimaryStar size={22} />
           </span>
           <h2 className="primary-dialog__title">Introducing your primary agent</h2>

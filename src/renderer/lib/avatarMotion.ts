@@ -10,7 +10,7 @@ export interface Rig {
   /** Center of the body in its own SVG units. */
   cx: number;
   cy: number;
-  /** SVG units per "body width": 144 for masked shapes, 33 for the blob circle. */
+  /** SVG units per "body width" (the shapes are drawn on a 144-unit grid). */
   unit: number;
 }
 
@@ -23,6 +23,8 @@ interface Actor {
   stateSince: number;
   visible: boolean;
   followPointer: boolean;
+  /** The pointer is over this avatar: its eyes track the cursor closely. */
+  hovered: boolean;
   compact: boolean;
   lastDraw: number;
   // Gaze (fractions of unit), eased toward a target.
@@ -64,7 +66,7 @@ export function attach(rig: Rig, el: Element, opts: { seed: string; compact: boo
   const now = performance.now() / 1000;
   const a: Actor = {
     rig, el, rand, phase: rand() * 100, state: opts.state, stateSince: now, visible: true,
-    followPointer: opts.followPointer, compact: opts.compact, lastDraw: 0,
+    followPointer: opts.followPointer, hovered: false, compact: opts.compact, lastDraw: 0,
     gx: 0, gy: 0, tx: 0, ty: 0, nextGlance: now + 0.5 + rand() * 2,
     nextBlink: now + 1 + rand() * 4, blinkStart: -1, spinStart: -1,
   };
@@ -74,6 +76,7 @@ export function attach(rig: Rig, el: Element, opts: { seed: string; compact: boo
   return {
     setState(s: MotionState) { if (s !== a.state) { a.state = s; a.stateSince = performance.now() / 1000; a.nextGlance = 0; } },
     setFollowPointer(v: boolean) { a.followPointer = v; },
+    setHovered(v: boolean) { a.hovered = v; if (!v) a.nextGlance = 0; start(); },
     poke(kind: 'spin' | 'blink') { const t = performance.now() / 1000; if (kind === 'spin') a.spinStart = t; else a.blinkStart = t; start(); },
     detach() { actors.delete(a); io?.unobserve(el); },
   };
@@ -139,7 +142,13 @@ function draw(a: Actor, now: number, still: boolean) {
   }
 
   // ---- Gaze ----
-  if (a.followPointer && pointer && !still) {
+  if (a.hovered && pointer && !still) {
+    // Under the cursor: look right at it, reaching full range at the avatar's edge.
+    const r = a.el.getBoundingClientRect();
+    const vx = pointer.x - (r.left + r.width / 2), vy = pointer.y - (r.top + r.height / 2);
+    const reach = Math.max(1e-6, r.width / 2);
+    a.tx = Math.max(-1, Math.min(1, vx / reach)) * p.gaze * 2; a.ty = Math.max(-1, Math.min(1, vy / reach)) * p.gaze * 1.3;
+  } else if (a.followPointer && pointer && !still) {
     const r = a.el.getBoundingClientRect();
     const vx = pointer.x - (r.left + r.width / 2), vy = pointer.y - (r.top + r.height / 2);
     const d = Math.hypot(vx, vy) || 1;
@@ -147,12 +156,14 @@ function draw(a: Actor, now: number, still: boolean) {
     a.tx = (vx / d) * p.gaze * 1.4 * reach; a.ty = (vy / d) * p.gaze * 1.4 * reach;
   } else if (now >= a.nextGlance && !still) {
     // Look somewhere new; sometimes return to center.
+    // Mostly clear looks to the left or right, sometimes back to center; little vertical drift.
     const center = a.rand() < 0.3;
-    a.tx = center ? 0 : (a.rand() * 2 - 1) * p.gaze;
-    a.ty = center ? 0 : (a.rand() * 2 - 1) * p.gaze * 0.6;
+    const side = a.rand() < 0.5 ? -1 : 1;
+    a.tx = center ? 0 : side * (0.9 + a.rand() * 0.9) * p.gaze;
+    a.ty = center ? 0 : (a.rand() * 2 - 1) * p.gaze * 0.35;
     a.nextGlance = now + p.glance[0] + a.rand() * (p.glance[1] - p.glance[0]);
   }
-  const k = still ? 1 : a.state === 'working' ? 0.35 : 0.12; // saccade speed
+  const k = still ? 1 : a.hovered || a.state === 'working' ? 0.35 : 0.12; // saccade speed
   a.gx += (a.tx - a.gx) * k; a.gy += (a.ty + p.lookUp - a.gy) * k;
 
   // ---- Blink (and expression squint) ----
@@ -180,20 +191,11 @@ function draw(a: Actor, now: number, still: boolean) {
 
 /**
  * Rewrites a static avatar SVG into an animatable one: the body in <g data-body> and the eye holes in a
- * mask group <g data-eyes>. Handles both the masked shapes and the single evenodd-path blob.
+ * mask group <g data-eyes>.
  */
-export function rigSvg(svg: string, uid: string): { html: string; cx: number; cy: number; unit: number } {
-  if (svg.includes('<mask')) {
-    const html = svg
-      .replace(/(<use [^>]*><\/use>)/, '<g data-body>$1</g>')
-      .replace(/(<rect width="144" height="144" fill="#fff"><\/rect>)([\s\S]*?)(<\/mask>)/, '$1<g data-eyes>$2</g>$3');
-    return { html, cx: 72, cy: 72, unit: 144 };
-  }
-  // Blob: first subpath is the body circle, the rest are the eyes.
-  const d = (svg.match(/ d="([^"]+)"/) ?? [])[1] ?? '';
-  const cut = d.indexOf('Z') + 1;
-  const bodyD = d.slice(0, cut), eyesD = d.slice(cut);
-  const id = `av-blob-holes-${uid}`;
-  const html = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 55.2 55.2" overflow="visible"><defs><mask id="${id}" maskUnits="userSpaceOnUse" x="-10" y="-10" width="75.2" height="75.2"><rect x="-10" y="-10" width="75.2" height="75.2" fill="#fff"></rect><g data-eyes><path d="${eyesD}" fill="#000"></path></g></mask></defs><g data-body><path d="${bodyD}" fill="var(--grok-bot-ink)" mask="url(#${id})"></path></g></svg>`;
-  return { html, cx: 27.6, cy: 27.6, unit: 33.12 };
+export function rigSvg(svg: string): { html: string; cx: number; cy: number; unit: number } {
+  const html = svg
+    .replace(/(<use [^>]*><\/use>)/, '<g data-body>$1</g>')
+    .replace(/(<rect width="144" height="144" fill="#fff"><\/rect>)([\s\S]*?)(<\/mask>)/, '$1<g data-eyes>$2</g>$3');
+  return { html, cx: 72, cy: 72, unit: 144 };
 }

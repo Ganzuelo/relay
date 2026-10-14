@@ -17,7 +17,7 @@ export function Icon({ name, size = 16, className }: { name: IconName; size?: nu
 
 // ---- Avatars ----
 const svgs = import.meta.glob('../assets/avatars/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-const shapeSvg = (shape: AvatarShape) => svgs[`../assets/avatars/${shape}.svg`] ?? svgs['../assets/avatars/blob.svg'];
+const shapeSvg = (shape: AvatarShape) => svgs[`../assets/avatars/${shape}.svg`] ?? svgs['../assets/avatars/circle.svg'];
 
 const BRIGHT: Record<AvatarColor, string> = {
   black: '#FFFFFF', gray: '#777777', brown: 'var(--sand-bg-brown-bright)', red: 'var(--sand-bg-red-bright)',
@@ -67,7 +67,7 @@ interface AvatarProps {
 export function Avatar({ avatar, size = 36, motion, seed, followPointer = false }: AvatarProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   // Make the SVG's internal ids unique per instance so masks never resolve to another (hidden) copy.
-  const rigged = useMemo(() => rigSvg(shapeSvg(avatar.shape).replace(/av-([a-z]+)/g, `av-$1-${uid}`), uid), [avatar.shape, uid]);
+  const rigged = useMemo(() => rigSvg(shapeSvg(avatar.shape).replace(/av-([a-z]+)/g, `av-$1-${uid}`)), [avatar.shape, uid]);
   const ref = useRef<HTMLSpanElement>(null);
   const handle = useRef<ReturnType<typeof attach> | null>(null);
   const animated = motion !== undefined;
@@ -107,7 +107,9 @@ export function Avatar({ avatar, size = 36, motion, seed, followPointer = false 
   const lastLook = useRef(look);
   useEffect(() => { if (lastLook.current !== look) { lastLook.current = look; handle.current?.poke('spin'); } }, [look]);
 
-  return <span ref={ref} className="avatar" style={{ width: size, height: size, ['--grok-bot-ink' as string]: inkColor(avatar.color) }} dangerouslySetInnerHTML={{ __html: rigged.html }} />;
+  // Hovering an animated avatar makes it watch the cursor.
+  const hover = (v: boolean) => () => handle.current?.setHovered(v);
+  return <span ref={ref} className="avatar" onPointerEnter={animated ? hover(true) : undefined} onPointerLeave={animated ? hover(false) : undefined} style={{ width: size, height: size, ['--grok-bot-ink' as string]: inkColor(avatar.color) }} dangerouslySetInnerHTML={{ __html: rigged.html }} />;
 }
 
 // ---- Time ----

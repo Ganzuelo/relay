@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState, AvatarSpec, RuntimeKind } from '../../shared/types';
-import { AVATAR_COLORS, AVATAR_SHAPES, RUNTIME_INFO } from '../../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, RUNTIME_INFO } from '../../shared/types';
 import type { MotionState } from '../lib/avatarMotion';
 import { api, Avatar, Icon, inkColor } from '../lib/ui';
 import { runtimeReady } from './DetailsPanel';
@@ -20,7 +20,7 @@ interface Props { state: AppState; onDone(botId: string | null): void; onSetUp(r
 export function Onboarding({ state, onDone, onSetUp }: Props) {
   const [step, setStep] = useState<Step>('name');
   const [name, setName] = useState('');
-  const [avatar, setAvatar] = useState<AvatarSpec>({ shape: 'hex', color: 'blue' });
+  const [avatar, setAvatar] = useState<AvatarSpec>({ shape: DEFAULT_AVATAR_SHAPE, color: 'blue' });
   const [roleId, setRoleId] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<RuntimeKind | null>(null);
   const [cwd, setCwd] = useState<string | null>(null);
