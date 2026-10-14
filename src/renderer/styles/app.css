@@ -810,3 +810,4 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .confirm-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .remember-dialog { width: min(520px, calc(100vw - 32px)); }
 .remember-dialog .memory-editor__text { min-height: 96px; }
+.change-model { width: min(460px, calc(100vw - 32px)); }

@@ -71,7 +71,7 @@ async function main() {
   await launch();
 
   const state=()=>evaluate('window.relay.getState()');
-  const button=text=>evaluate('[...document.querySelectorAll(".connect button")].find(x=>x.textContent==='+JSON.stringify(text)+').click()');
+  const button=text=>evaluate('[...document.querySelectorAll(".connect button")].find(x=>x.textContent.trim()==='+JSON.stringify(text)+').click()');
   // Connectors opens from the account menu (the footer "Connect Apps" button was removed).
   const openApps=async()=>{await evaluate('document.querySelector("[aria-label=\\"Open account menu\\"]").click()');await wait(()=>evaluate('Boolean([...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Connectors"))'),'account menu');await evaluate('[...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Connectors").click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Connectors');};
   await openApps();await button('Add custom connector');

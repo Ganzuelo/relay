@@ -9,6 +9,7 @@ import { SkillsTab } from './Skills';
 import { RolePicker } from './Roles';
 import { ModelSelect } from './ModelSelect';
 import { RoutinesTab } from './Routines';
+import { Modal } from './Modal';
 
 type Tab = 'details' | 'routines' | 'skills' | 'library' | 'computer';
 
@@ -141,25 +142,21 @@ function CustomColor({ value, onCommit }: { value: HexColor | null; onCommit(c: 
 function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: AppState; bot: Bot; onOpenConnect(): void; onChoosePrimary(mode: 'intro' | 'choose'): void }) {
   const [instructions, setInstructions] = useState(bot.instructions ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  useEffect(() => { setInstructions(bot.instructions ?? ''); setConfirmDelete(false); }, [bot.id]);
+  const [changingModel, setChangingModel] = useState(false);
+  useEffect(() => { setInstructions(bot.instructions ?? ''); setConfirmDelete(false); setChangingModel(false); }, [bot.id]);
   const info = RUNTIME_INFO[bot.runtime];
   const busy = bot.status === 'working' || bot.status === 'waiting';
   const ready = runtimeReady(state, bot.runtime);
-  const provider = state.providers[bot.runtime as keyof typeof state.providers];
-  const account = state.accounts[bot.runtime as keyof typeof state.accounts];
-  const modelConnection = JSON.stringify([bot.id, bot.runtime, provider?.authMode, provider?.baseUrl, provider?.protocol,
-    provider?.hasKey, provider?.status, account?.signedIn, account?.email]);
 
   return (
     <div className="details-tab">
       <section className="settings-section">
         <h3 className="settings-section__title">Agent</h3>
         <div className="settings-card">
+          {/* Runtime and model change only through the dialog: a switch starts a fresh task (see ChangeModelDialog). */}
           <div className="settings-row">
-            <span>Runtime</span>
-            <Select value={bot.runtime} disabled={busy} ariaLabel="Runtime"
-              options={(Object.keys(RUNTIME_INFO) as RuntimeKind[]).map(k => ({ value: k, label: RUNTIME_INFO[k].title, disabled: RUNTIME_INFO[k].comingSoon, hint: RUNTIME_INFO[k].comingSoon ? 'Coming soon' : undefined }))}
-              onChange={runtime => api().updateBot(bot.id, { runtime })} />
+            <span className="settings-row__stack"><span>Model</span><span className="text-secondary">{info.title} · {bot.model ?? 'Default'}</span></span>
+            <button className="pill-button pill-button--small" disabled={busy} title={busy ? `${bot.name} is working. Stop it first.` : undefined} onClick={() => setChangingModel(true)}>Change…</button>
           </div>
           {!ready.ok && (
             <div className="settings-row settings-row--note">
@@ -167,8 +164,6 @@ function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: App
               <button className="pill-button pill-button--small" onClick={onOpenConnect}>Set up</button>
             </div>
           )}
-          <ModelSelect key={modelConnection} runtime={bot.runtime} model={bot.model} disabled={busy}
-            onChange={model => api().updateBot(bot.id, { model })} />
           <div className="settings-row"><span>Permissions</span><Select ariaLabel="Agent permissions" disabled={busy} value={bot.permissions ?? 'standard'} options={[{ value: 'standard', label: 'Standard approvals' }, { value: 'read-only', label: 'Read only' }]} onChange={permissions => api().updateBot(bot.id, { permissions })} /></div>
           {info.kind === 'agent' && (
             <div className="settings-row">
@@ -216,7 +211,43 @@ function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: App
           </>
         )}
       </div>
+      {changingModel && <ChangeModelDialog state={state} bot={bot} onClose={() => setChangingModel(false)} />}
     </div>
+  );
+}
+
+/** Switching runtime/model keeps the agent's setup but starts a fresh task: the old model's conversation isn't carried over. */
+function ChangeModelDialog({ state, bot, onClose }: { state: AppState; bot: Bot; onClose(): void }) {
+  const [runtime, setRuntime] = useState<RuntimeKind>(bot.runtime);
+  const [model, setModel] = useState<string | undefined>(runtime === bot.runtime ? bot.model : undefined);
+  const [error, setError] = useState('');
+  const ready = runtimeReady(state, runtime);
+  const provider = state.providers[runtime as keyof typeof state.providers];
+  const account = state.accounts[runtime as keyof typeof state.accounts];
+  // Keyed by connection so a model list for one runtime never fills in another's.
+  const connection = JSON.stringify([bot.id, runtime, provider?.authMode, provider?.baseUrl, provider?.protocol, provider?.hasKey, provider?.status, account?.signedIn, account?.email]);
+  const unchanged = runtime === bot.runtime && model === bot.model;
+  const save = () => api().updateBot(bot.id, { runtime, model }).then(onClose, e => setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')));
+  return (
+    <Modal className="confirm-dialog change-model" onClose={onClose} ariaLabel={`Change ${bot.name}'s model`}>
+      <h2 className="confirm-dialog__title">Change {bot.name}'s model</h2>
+      <p className="confirm-dialog__text">{bot.name} keeps its role, instructions, skills, memories and connectors. Switching starts a new task from the current checkpoint; the conversation so far stays in Task sessions but isn't carried over.</p>
+      <div className="settings-card">
+        <div className="settings-row">
+          <span>Runtime</span>
+          <Select value={runtime} ariaLabel="Runtime"
+            options={(Object.keys(RUNTIME_INFO) as RuntimeKind[]).map(k => ({ value: k, label: RUNTIME_INFO[k].title, disabled: RUNTIME_INFO[k].comingSoon, hint: RUNTIME_INFO[k].comingSoon ? 'Coming soon' : undefined }))}
+            onChange={next => { setRuntime(next); setModel(next === bot.runtime ? bot.model : undefined); }} />
+        </div>
+        {!ready.ok && <div className="settings-row settings-row--note"><span className="text-tertiary">{ready.detail}</span></div>}
+        <ModelSelect key={connection} runtime={runtime} model={model} disabled={false} onChange={setModel} />
+      </div>
+      {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+      <div className="confirm-dialog__actions">
+        <button className="pill-button" onClick={onClose}>Cancel</button>
+        <button className="pill-button pill-button--primary" disabled={unchanged} onClick={save}>Switch</button>
+      </div>
+    </Modal>
   );
 }
 

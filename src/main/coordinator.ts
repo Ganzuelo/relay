@@ -14,7 +14,7 @@ import { claudeChatAdapter, claudeCodeAdapter, detectClaudeCode, readClaudeAccou
 import { anthropicAdapter } from './adapters/anthropic';
 import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compatible';
 
-import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, HISTORY_CHARS, initializeSessions, recentExcerpts } from './sessions';
+import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, recentExcerpts } from './sessions';
 import { ConnectionService } from './connections';
 import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, UiToolHost } from './mcp';
@@ -382,7 +382,7 @@ export class Coordinator implements AgentToolHost {
     };
     // Applied before the first session exists, so a new agent starts with its role instead of a "Role changed" continuation.
     if (role) {
-      this.applyRole(bot, role);
+      this.applyRole(bot, role, true);
       if (init.runtime) bot.runtime = init.runtime;
     }
     this.state.bots.unshift(bot);
@@ -429,7 +429,6 @@ export class Coordinator implements AgentToolHost {
     if (renamed) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Renamed to ${bot.name}`, createdAt: Date.now() });
     // A new role means the agent should look for skills that fit it.
     if (relabeled || (instructionsChanged && bot.label.trim())) this.skills.scheduleScout(botId);
-    if (runtimeChanged) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Switched to ${patch.runtime === 'claude-code' ? 'Claude Code' : patch.runtime === 'codex' ? 'Codex' : patch.runtime}`, createdAt: Date.now() });
     return bot;
   }
 
@@ -465,8 +464,12 @@ export class Coordinator implements AgentToolHost {
     if (this.runs.has(botId)) throw new Error('Stop this agent before changing its role.');
     const role = roleId ? this.state.roles.find(r => r.id === roleId) : undefined;
     if (roleId && !role) throw new Error('Role not found');
-    this.applyRole(bot, role);
+    this.applyRole(bot, role, false);
     this.startTask(botId, true, 'Role changed');
+    if (role?.preferredRuntime && (role.preferredRuntime !== bot.runtime || role.preferredModel !== bot.model)) {
+      const suggested = engineLabel({ runtime: role.preferredRuntime, model: role.preferredModel });
+      this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${role.title} suggests ${suggested}. ${bot.name} stays on ${engineLabel(bot)}; use Change model in the agent's details to switch.`, createdAt: Date.now() });
+    }
     bot.skillSuggestions = [];
     bot.skillScout = undefined;
     this.skills.cancelScout(botId);
@@ -475,16 +478,17 @@ export class Coordinator implements AgentToolHost {
     return bot;
   }
 
-  /** Copies a role's snapshot, skills, permissions and runtime defaults onto an agent (no session or scout side effects). */
-  private applyRole(bot: Bot, role: RoleTemplate | undefined) {
+  /** Copies a role's snapshot, skills and permissions onto an agent (no session or scout side effects). Its runtime/model
+   * defaults apply only to a new agent (`engine`); switching an existing agent's model is the user's explicit choice. */
+  private applyRole(bot: Bot, role: RoleTemplate | undefined, engine: boolean) {
     const skills = this.skills.skillsForRole(bot, role?.defaultSkills ?? []);
     bot.role = role ? structuredClone(role) : undefined;
     bot.label = role?.title ?? '';
     bot.skills = skills.skills;
     bot.roleSkillIds = skills.inherited;
     bot.permissions = role?.permissions ?? 'standard';
-    if (role?.preferredRuntime) bot.runtime = role.preferredRuntime;
-    if (role) bot.model = role.preferredModel;
+    if (engine && role?.preferredRuntime) bot.runtime = role.preferredRuntime;
+    if (engine && role) bot.model = role.preferredModel;
   }
 
   /** The primary agent's id, if it still exists. */
@@ -541,15 +545,19 @@ export class Coordinator implements AgentToolHost {
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === previous.id);
     const checkpoint = carryContext ? structuredClone(previous.checkpoint) : emptyCheckpoint();
     if (carryContext && !checkpoint.objective) checkpoint.objective = history.find(m => m.role === 'user')?.text.slice(0, 2000) ?? '';
+    // A different runtime/model starts from the checkpoint alone: the old model's words (e.g. "I'm Codex") would read as
+    // the new model's own. The setup (role, instructions, skills, memories, connectors, project workspace) still carries.
+    const engineChanged = carryContext && engineOf(previous.configuration) !== engineOf(configuration(bot, this.state));
     const session: TaskSession = { id: randomUUID(), title: carryContext ? previous.title : 'New task', createdAt: Date.now(),
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
       projectId: previous.projectId, workspace: carryContext ? previous.workspace : undefined,
-      carryover: carryContext ? recentExcerpts(history) || previous.carryover : '' };
+      carryover: carryContext && !engineChanged ? recentExcerpts(history, bot.name) || previous.carryover : '' };
     bot.sessions!.push(session); bot.activeSessionId = session.id; bot.sessionRef = undefined;
     session.configuration = configuration(bot, this.state);
     this.putBot(bot);
-    this.putMessage({ id: randomUUID(), botId, role: 'event', text: reason
-      ? `${reason}. Continued in a new session with a checkpoint and recent excerpts.`
+    this.putMessage({ id: randomUUID(), botId, role: 'event', text: engineChanged
+      ? `Now on ${engineLabel(bot)}. Continued in a new session from the task checkpoint; the earlier conversation stays in Task sessions and isn't carried over.`
+      : reason ? `${reason}. Continued in a new session with a checkpoint and recent excerpts.`
       : carryContext ? 'Continued in a new session with a checkpoint and recent excerpts.' : 'New task started. Earlier task conversations are not included.', createdAt: Date.now() });
   }
 
@@ -630,7 +638,7 @@ export class Coordinator implements AgentToolHost {
     caller?.signal.throwIfAborted();
     if (this.runs.has(botId)) throw new Error(caller ? `${bot.name} is busy with another task right now.` : `${bot.name} is still working. Stop it first or wait for it to finish.`);
     if (RUNTIME_INFO[bot.runtime].comingSoon) {
-      const notice = `${RUNTIME_INFO[bot.runtime].title} is coming soon. Choose another runtime in this agent's details.`;
+      const notice = `${RUNTIME_INFO[bot.runtime].title} is coming soon. Use Change model in this agent's details to pick another runtime.`;
       if (caller) throw new Error(`${bot.name} can't answer yet. ${notice}`);
       this.putMessage({ id: randomUUID(), botId, role: 'error', text: notice, createdAt: Date.now() });
       return { outcome: 'error', reply: '', error: notice };
@@ -731,7 +739,7 @@ export class Coordinator implements AgentToolHost {
         prompt += `\n\n[Relay: the user @mentioned other agents, so Relay asked them. Use their replies in your answer.]\n\n${answers.join('\n\n')}`;
       }
       await adapter.run({
-        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
+        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
         requestApproval: ({ title, detail }) => new Promise<boolean>((resolve, reject) => {
@@ -949,4 +957,17 @@ export class Coordinator implements AgentToolHost {
     this.emit({ type: 'settings', settings: this.state.settings });
     this.persist();
   }
+}
+
+/** "Claude Code · opus-5-5", or "Codex (default model)". */
+function engineLabel(bot: Pick<Bot, 'runtime' | 'model'>): string {
+  return `${RUNTIME_INFO[bot.runtime].title}${bot.model ? ` · ${bot.model}` : ' (default model)'}`;
+}
+
+/** Tells the model where it runs, and (after a switch) that earlier claims about its identity no longer hold. */
+function engineInstructions(bot: Bot, state: AppState): string {
+  const current = engineOf(configuration(bot, state));
+  const switched = bot.sessions?.some(s => engineOf(s.configuration) !== current);
+  return [`You are running in Relay on ${engineLabel(bot)}.`,
+    switched ? 'This agent used a different runtime or model in earlier tasks. Anything said there about which model you are no longer applies.' : ''].filter(Boolean).join(' ');
 }

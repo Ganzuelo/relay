@@ -1,6 +1,10 @@
 # Agent model selection
 
-The Details panel's Model dropdown reads the catalog for the selected runtime and connection when opened. Default clears the agent override and uses the existing runtime/provider default. Selecting a model saves immediately. Switching runtimes clears the previous model unless the update explicitly supplies a replacement. Changing the model uses Relay's existing task continuation behavior.
+The Details panel shows the agent's runtime and model as read-only text ("Codex · Default") with a **Change…** button. The Change model dialog holds a draft runtime and model; its Model dropdown reads the catalog for the draft runtime and connection. Default clears the agent override and uses the runtime/provider default. Nothing is saved until **Switch**. Switching runtimes clears the previous model unless the update explicitly supplies a replacement.
+
+**A switch is a clean break for the conversation, not for the agent.** The agent's setup (role, instructions, skills, memories, agent notes, connectors, project workspace) carries over unchanged. The new task starts from the editable checkpoint only: no transcript excerpts, because the old model's words (for example "I'm Codex, based on GPT-6") would otherwise read as the new model's own. "Engine" means runtime, model, provider sign-in mode and, for Default, the provider default model (`engineOf` in `src/main/sessions.ts`); a provider switching between account and API key counts too. Reopening a task that ran on another engine continues it on the current one, again from its checkpoint only. Other configuration changes (instructions, role, permissions, folder, connectors) keep carrying recent excerpts, now labeled by speaker ("User:", the agent's name) instead of "assistant:". Every run's instructions say which engine it is on and, after a switch, that earlier claims about its identity no longer apply.
+
+Roles: a role's preferred runtime/model applies only when creating an agent. Assigning a role to an existing agent leaves its engine alone and posts a chat note suggesting the role's engine, which the user can apply through Change model.
 
 Discovery follows run routing:
 
@@ -16,8 +20,9 @@ Implementation: `ModelSelect.tsx`, `Coordinator.listModels`, adapter `listModels
 Verification:
 
 - `npm run typecheck` and `npm run build`.
+- `npm run test:sessions`: engine switches carry only the checkpoint, excerpts are speaker-labeled, runs get engine instructions, reopening an old-engine task continues fresh.
 - `npm run test:models`: offline routing, duplicate handling, no state mutation, errors, coming-soon/invalid runtime handling, and runtime-switch model clearing.
-- `npm run test:models-ui`: isolated Electron profile with a loopback API catalog; dropdown, saved model, keyboard, persistence, Default, error and retry.
+- `npm run test:models-ui`: isolated Electron profile with a loopback API catalog; model read-only in the panel, Change model dialog (Switch applies), dropdown, saved model, keyboard, persistence, Default, error and retry.
 - `node scripts/test-models-ui.cjs --native`: also reads native Codex/Claude catalogs; metadata only, no vendor prompts.
 - Existing role, session and agent regressions pass. Roles/Sessions Electron test mocks now include the `protocol` export required by existing Intelligent UI code.
 

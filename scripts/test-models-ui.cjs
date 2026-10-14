@@ -46,10 +46,15 @@ async function main() {
   };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const choose = label => evaluate(`(()=>{const item=[...document.querySelectorAll('.model-menu button')].find(b=>b.textContent.trim().replace('✓','').trim()===${JSON.stringify(label)});if(!item)throw Error('Missing option');item.click()})()`);
+  // Runtime/model change through the "Change model" dialog; Switch applies the draft.
+  const openChange = async () => { await evaluate('[...document.querySelectorAll(".details button")].find(b=>b.textContent==="Change…").click()'); await wait(() => evaluate('Boolean(document.querySelector(".change-model"))'), 'change dialog'); };
+  const applySwitch = () => evaluate('[...document.querySelectorAll(".change-model button")].find(b=>b.textContent==="Switch").click()');
   await wait(() => evaluate('Boolean(window.relay && document.querySelector(".header-pill"))'), 'Relay ready');
   assert.equal((await evaluate('window.relay.getState()')).bots[0].id, 'models-test');
   await evaluate('window.relay.setProviderKey("openai","relay-offline-fixture")');
   await click('.header-pill');
+  assert.equal(await evaluate('document.querySelector(".details [aria-label=Model]")'), null, 'Model is read-only in the panel');
+  await openChange();
   await wait(() => evaluate('document.querySelector("[aria-label=Model]") && !document.querySelector("[aria-label=Model]").disabled'), 'models loaded');
   assert.equal(await evaluate('document.querySelector("input[aria-label=Model]")===null'), true);
   await click('[aria-label=Model]');
@@ -61,15 +66,19 @@ async function main() {
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(captures, 'models-dropdown.png'), Buffer.from(shot.data, 'base64'));
   await choose('fixture-model-29');
+  assert.equal((await evaluate('window.relay.getState()')).bots[0].model, 'saved-legacy-model', 'Choosing alone does not switch');
+  await applySwitch();
   await wait(async () => (await evaluate('window.relay.getState()')).bots[0].model === 'fixture-model-29', 'persist model');
-  await click('[aria-label=Model]'); await choose('Default');
+  await wait(() => evaluate('!document.querySelector(".change-model") && document.querySelector(".details").textContent.includes("fixture-model-29")'), 'panel shows model');
+  await openChange(); await wait(() => evaluate('!document.querySelector("[aria-label=Model]").disabled'), 'models reloaded');
+  await click('[aria-label=Model]'); await choose('Default'); await applySwitch();
   await wait(async () => !(await evaluate('window.relay.getState()')).bots[0].model, 'clear model');
   fail = true;
-  await click('.header-pill'); await click('.header-pill');
-  await wait(() => evaluate('document.querySelector(".details").textContent.includes("API key was rejected")'), 'error feedback');
+  await openChange();
+  await wait(() => evaluate('document.querySelector(".change-model").textContent.includes("API key was rejected")'), 'error feedback');
   fail = false;
-  await evaluate('[...document.querySelectorAll(".details button")].find(b=>b.textContent==="Retry").click()');
-  await wait(() => evaluate('!document.querySelector("[aria-label=Model]").disabled && !document.querySelector(".details").textContent.includes("API key was rejected")'), 'retry recovery');
+  await evaluate('[...document.querySelectorAll(".change-model button")].find(b=>b.textContent.trim()==="Retry").click()');
+  await wait(() => evaluate('!document.querySelector("[aria-label=Model]").disabled && !document.querySelector(".change-model").textContent.includes("API key was rejected")'), 'retry recovery');
   const native = {};
   if (process.argv.includes('--native')) {
     for (const runtime of ['codex', 'claude-code']) {
@@ -81,7 +90,7 @@ async function main() {
   }
   assert.ok(requests.length >= 3);
   assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'), false);
-  const report = { verified: ['dropdown replaces input', 'full API catalog', 'saved model preserved', 'keyboard focus', 'selection persisted', 'Default clears override', 'failure and retry'], native, profile, requests: requests.length, vendorPrompts: 0 };
+  const report = { verified: ['model read-only in panel', 'change dialog', 'dropdown replaces input', 'full API catalog', 'saved model preserved', 'keyboard focus', 'selection persisted', 'Default clears override', 'failure and retry'], native, profile, requests: requests.length, vendorPrompts: 0 };
   fs.writeFileSync(path.join(captures, 'models-verification.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
   await Promise.race([send('Browser.close').catch(() => {}), delay(1000)]);

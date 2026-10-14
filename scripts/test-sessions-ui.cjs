@@ -73,7 +73,7 @@ async function main() {
   const state=()=>evaluate('window.relay.getState()');
   const agent=async()=> (await state()).bots[0];
   const openTasks=async()=>{await click('[aria-label="Task sessions"]');await wait(()=>evaluate('Boolean(document.querySelector(".task-dialog"))'),'task dialog');};
-  const button=text=>evaluate('[...document.querySelectorAll(".task-dialog button")].find(x=>x.textContent==='+JSON.stringify(text)+').click()');
+  const button=text=>evaluate('[...document.querySelectorAll(".task-dialog button")].find(x=>x.textContent.trim()==='+JSON.stringify(text)+').click()');
   await evaluate('window.relay.sendPrompt("roles-test-agent","ORIGINAL_TASK_MARKER")');
   const original=(await agent()).activeSessionId;
   await openTasks();

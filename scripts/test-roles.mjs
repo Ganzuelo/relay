@@ -50,7 +50,11 @@ assert.throws(()=>c.saveRole({...input,title:'Private',defaultSkills:['private']
 assert.throws(()=>c.saveRole({...input,title:'Draft',defaultSkills:['draft']}),/shared/);
 c.assignRole(a.id,r.id);
 assert.equal(a.label,input.title);
-assert.equal(a.runtime,'claude-code'); assert.equal(a.model,'test-model');
+// An existing agent keeps its runtime/model; the role's preference is only suggested.
+assert.equal(a.runtime,'codex'); assert.equal(a.model,undefined);
+assert.ok(c.state.messages[a.id].some(m=>m.role==='event'&&/Quality Engineer suggests Claude Code · test-model/.test(m.text)));
+const fresh=c.createBot({name:'Fresh',roleId:r.id}); c.skills.cancelScout(fresh.id);
+assert.equal(fresh.runtime,'claude-code'); assert.equal(fresh.model,'test-model');
 assert.equal(a.permissions,'read-only'); assert.equal(a.sessionRef,undefined);
 assert.deepEqual(a.skills,['manual','role-default']); assert.deepEqual(a.roleSkillIds,['role-default']);
 assert.equal(a.instructions,'Agent addition');
@@ -113,7 +117,7 @@ assert.throws(()=>c.assignRole(a.id,r.id),/Stop/);
 finish(); await run;
 saveState(c.state,true);
 const restored=loadState();
-assert.equal(restored.bots[0].role.id,'starter-researcher');
+assert.equal(restored.bots.find(b=>b.id===a.id).role.id,'starter-researcher');
 assert.equal(restored.roles.find(x=>x.id===r.id).instructions,'Updated template');
 
 // Migration preserves old instructions/runtime/skills and performs no scout.
