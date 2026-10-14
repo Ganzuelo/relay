@@ -4,6 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import readline from 'node:readline';
 import { withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
+import { insideFolder, riskyCommand } from '../risk';
 
 type Json = Record<string, any>;
 type Listener = (method: string, params: Json, id?: number | string) => void;
@@ -178,7 +179,9 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
   const threadParams = {
     cwd: bot.cwd || null,
     model: bot.model || ctx.provider?.defaultModel || null,
-    approvalPolicy: mode === 'chat' ? 'untrusted' : 'on-request',
+    // Auto uses 'untrusted' so every non-trivial command reaches Relay, which accepts the safe ones itself;
+    // under 'on-request' commands inside the workspace sandbox run without Relay ever seeing them.
+    approvalPolicy: mode === 'chat' || bot.permissions === 'auto' ? 'untrusted' : 'on-request',
     sandbox: mode === 'chat' || bot.permissions === 'read-only' ? 'read-only' : 'workspace-write',
     developerInstructions: instructions || null,
     // Same dotted keys as `codex -c`; scoped to this thread, nothing is written to the user's config.toml.
@@ -230,9 +233,16 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
             break;
           }
           const isCmd = method.includes('commandExecution');
+          const risk = bot.permissions !== 'auto' ? undefined
+            : isCmd ? (params.command ? riskyCommand(params.command) : "runs a command Codex didn't show")
+            : params.grantRoot && !insideFolder(bot.cwd, params.grantRoot) ? 'changes files outside the working folder' : undefined;
+          if (bot.permissions === 'auto' && !risk) {
+            if (id !== undefined) server.respond(id, { decision: 'accept' });
+            break;
+          }
           const ok = await ctx.requestApproval({
             title: isCmd ? 'Codex wants to run a command' : 'Codex wants to change files',
-            detail: [params.command, params.reason, params.grantRoot].filter(Boolean).join('\n') || 'Details were not provided by Codex.',
+            detail: ([params.command, params.reason, params.grantRoot].filter(Boolean).join('\n') || 'Details were not provided by Codex.') + (risk ? `\n\nAsking because this ${risk}.` : ''),
           }).catch(() => false);
           if (id !== undefined) server.respond(id, { decision: ok ? 'accept' : 'decline' });
           break;

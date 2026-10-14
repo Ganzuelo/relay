@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { RELAY_TOOLS, withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
+import { autoApprovalReason } from '../risk';
 
 // The SDK is ESM-only; load it lazily from the CommonJS main bundle.
 const loadSdk = () => import('@anthropic-ai/claude-agent-sdk');
@@ -103,9 +104,12 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
         if (bot.permissions === 'read-only' && !['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', ...relayTools].includes(toolName)) {
           return { behavior: 'deny', message: 'This agent has read-only permissions.' };
         }
+        // Auto: everything runs except risky commands and writes outside the working folder.
+        const risk = bot.permissions === 'auto' ? autoApprovalReason(toolName, input, bot.cwd) : undefined;
+        if (bot.permissions === 'auto' && !risk) return { behavior: 'allow', updatedInput: input };
         const ok = await ctx.requestApproval({
           title: `Claude Code wants to use ${toolName}`,
-          detail: summarizeToolInput(toolName, input),
+          detail: summarizeToolInput(toolName, input) + (risk ? `\n\nAsking because this ${risk}.` : ''),
         }).catch(() => false);
         return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user declined this action.' };
       },

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState, Bot, HexColor, Message, RuntimeKind } from '../../shared/types';
-import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, normalizeHex, RUNTIME_INFO } from '../../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, normalizeHex, PERMISSION_OPTIONS, RUNTIME_INFO } from '../../shared/types';
 import { api, Avatar, Icon, inkColor } from '../lib/ui';
 import { Select } from './controls';
 import { usesAccount } from '../lib/providers';
@@ -164,7 +164,7 @@ function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: App
               <button className="pill-button pill-button--small" onClick={onOpenConnect}>Set up</button>
             </div>
           )}
-          <div className="settings-row"><span>Permissions</span><Select ariaLabel="Agent permissions" disabled={busy} value={bot.permissions ?? 'standard'} options={[{ value: 'standard', label: 'Standard approvals' }, { value: 'read-only', label: 'Read only' }]} onChange={permissions => api().updateBot(bot.id, { permissions })} /></div>
+          <div className="settings-row"><span>Permissions</span><Select ariaLabel="Agent permissions" disabled={busy} value={bot.permissions ?? 'standard'} options={PERMISSION_OPTIONS} onChange={permissions => api().updateBot(bot.id, { permissions })} /></div>
           {info.kind === 'agent' && (
             <div className="settings-row">
               <span>Folder</span>

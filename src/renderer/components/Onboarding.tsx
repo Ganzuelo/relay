@@ -125,7 +125,7 @@ export function Onboarding({ state, onDone, onSetUp }: Props) {
               <div className="onboarding__options onboarding__options--grid" role="radiogroup" aria-label="Role">
                 {state.roles.filter(r => !r.adHoc).map(r => (
                   <Option key={r.id} selected={roleId === r.id} onSelect={() => setRoleId(r.id)} title={r.title}
-                    detail={r.instructions.split(/(?<=\.)\s/)[0] || 'Custom role'} badge={r.permissions === 'read-only' ? 'Read only' : undefined} />
+                    detail={r.instructions.split(/(?<=\.)\s/)[0] || 'Custom role'} badge={r.permissions === 'read-only' ? 'Read only' : r.permissions === 'auto' ? 'Auto' : undefined} />
                 ))}
                 <Option selected={roleId === null} onSelect={() => setRoleId(null)} title="No role yet" detail="A general-purpose agent. Assign a role later from its details." />
               </div>

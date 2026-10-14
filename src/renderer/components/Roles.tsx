@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { AppState, Bot, RoleInput, RoleTemplate, RuntimeKind } from '../../shared/types';
-import { MAX_AGENT_SKILLS, RUNTIME_INFO } from '../../shared/types';
+import { MAX_AGENT_SKILLS, PERMISSION_OPTIONS, RUNTIME_INFO } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { Modal } from './Modal';
 import { Select } from './controls';
@@ -83,7 +83,7 @@ function RoleEditor({ state, role, initialTitle, onCancel, onSaved }: { state: A
           options={[{ value: '', label: 'Keep agent runtime' }, ...(Object.keys(RUNTIME_INFO) as RuntimeKind[]).filter(k => !RUNTIME_INFO[k].comingSoon).map(k => ({ value: k, label: RUNTIME_INFO[k].title }))]}
           onChange={v => set({ preferredRuntime: v || undefined, preferredModel: undefined })} /></div>
         <label className="settings-row"><span>Preferred model</span><input className="field field--compact" aria-label="Role model" value={draft.preferredModel ?? ''} placeholder="Runtime default" onChange={e => set({ preferredModel: e.target.value })} /></label>
-        <div className="settings-row"><span>Permissions</span><Select ariaLabel="Role permissions" value={draft.permissions} options={[{ value: 'standard', label: 'Standard approvals' }, { value: 'read-only', label: 'Read only' }]} onChange={permissions => set({ permissions })} /></div>
+        <div className="settings-row"><span>Permissions</span><Select ariaLabel="Role permissions" value={draft.permissions} options={PERMISSION_OPTIONS} onChange={permissions => set({ permissions })} /></div>
       </div>
       <section className="settings-section"><h3 className="settings-section__title">Default skills · {draft.defaultSkills.length}/{MAX_AGENT_SKILLS}</h3>
         <p className="settings-section__note">Choose installed, shared skills. Suggestions follow your skill autonomy setting.</p>

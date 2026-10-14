@@ -109,7 +109,14 @@ export interface SkillDetail { info: SkillInfo; content: string; files: string[]
 /** A catalog skill read straight from its source checkout, before it is installed. */
 export interface CatalogSkillDetail { entry: CatalogEntry; content: string; files: string[] }
 
-export type PermissionMode = 'standard' | 'read-only';
+export const PERMISSION_MODES = ['standard', 'auto', 'read-only'] as const;
+export type PermissionMode = typeof PERMISSION_MODES[number];
+/** Picker options for agent and role permissions (Details panel, role editor). */
+export const PERMISSION_OPTIONS: { value: PermissionMode; label: string; hint: string }[] = [
+  { value: 'standard', label: 'Standard approvals', hint: 'Asks before commands and edits' },
+  { value: 'auto', label: 'Auto', hint: 'Asks only before risky actions' },
+  { value: 'read-only', label: 'Read only', hint: 'Never changes anything' },
+];
 export interface RoleTemplate {
   id: string;
   title: string;

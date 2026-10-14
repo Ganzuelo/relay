@@ -6,7 +6,7 @@ import { app } from 'electron';
 import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, TaskCheckpoint, TaskSession } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
-import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MEMORY_CATEGORIES, RUNTIME_INFO } from '../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MEMORY_CATEGORIES, PERMISSION_MODES, RUNTIME_INFO } from '../shared/types';
 import { getKey, loadState, saveState, setKey } from './store';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI } from './adapters/codex';
@@ -402,7 +402,7 @@ export class Coordinator implements AgentToolHost {
     if (patch.name !== undefined) this.projects.assertAgentName(patch.name);
     if (['sessions', 'activeSessionId', 'sessionRef', 'memoryNotes', 'mcpConnectionIds', 'appGrants'].some(k => k in patch)) throw new Error('Use task controls to change context.');
     if ('role' in patch || 'roleSkillIds' in patch) throw new Error('Use the role picker to change roles.');
-    if (patch.permissions !== undefined && !['standard', 'read-only'].includes(patch.permissions)) throw new Error('Invalid permissions');
+    if (patch.permissions !== undefined && !(PERMISSION_MODES as readonly string[]).includes(patch.permissions)) throw new Error('Invalid permissions');
     const instructionsChanged = patch.instructions !== undefined && patch.instructions !== bot.instructions;
     const configChanged = ['label', 'runtime', 'model', 'instructions', 'permissions', 'cwd'].some(k => k in patch && patch[k as keyof typeof patch] !== bot[k as keyof Bot]);
     if (configChanged && this.runs.has(botId)) throw new Error('Stop this agent before changing its configuration.');
@@ -446,7 +446,7 @@ export class Coordinator implements AgentToolHost {
     if (this.state.roles.some(r => r.id !== id && roleTitleKey(r.title) === roleTitleKey(title))) throw new Error('A role with that title already exists.');
     const existing = id ? this.state.roles.find(r => r.id === id) : undefined;
     if (id && !existing) throw new Error('Role not found');
-    if (!['standard', 'read-only'].includes(input.permissions)) throw new Error('Invalid permissions');
+    if (!(PERMISSION_MODES as readonly string[]).includes(input.permissions)) throw new Error('Invalid permissions');
     if (input.preferredRuntime && (!RUNTIME_INFO[input.preferredRuntime] || RUNTIME_INFO[input.preferredRuntime].comingSoon)) throw new Error('Choose an available runtime.');
     const defaultSkills = [...new Set(input.defaultSkills)];
     this.skills.validateRoleSkills(defaultSkills);
