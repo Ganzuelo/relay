@@ -100,6 +100,8 @@ export interface SkillSuggestion {
 export interface SkillScoutStatus { state: 'running' | 'done' | 'error'; at: number; detail?: string }
 
 export interface SkillDetail { info: SkillInfo; content: string; files: string[]; dir: string }
+/** A catalog skill read straight from its source checkout, before it is installed. */
+export interface CatalogSkillDetail { entry: CatalogEntry; content: string; files: string[] }
 
 export type PermissionMode = 'standard' | 'read-only';
 export interface RoleTemplate {
@@ -161,17 +163,87 @@ export interface Bot {
   sessions?: TaskSession[];
   memoryNotes?: string;
   mcpConnectionIds?: string[];
+  /** Read-only app tools the user chose to always allow for this agent: connection id -> tool names. */
+  appGrants?: Record<string, string[]>;
   status: BotStatus;
   /** Enabled skill ids from the library (max MAX_AGENT_SKILLS). */
   skills?: string[];
   skillSuggestions?: SkillSuggestion[];
   skillScout?: SkillScoutStatus;
   unread: boolean;
+  /** Pinned agents stay at the top of the sidebar, under the primary agent. */
+  pinned?: boolean;
   createdAt: number;
   lastActivityAt: number;
 }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui';
+/** What a new agent starts with. A role is applied up front, so the first session already carries it. */
+export type NewAgentInit = Partial<Pick<Bot, 'name' | 'runtime' | 'avatar' | 'cwd'>> & { roleId?: string };
+
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'agent' | 'memory';
+
+// ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
+
+export const MEMORY_CATEGORIES = ['preference', 'project', 'decision', 'person', 'general'] as const;
+export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
+
+export interface MemoryFact {
+  id: number;
+  /** One self-contained statement, e.g. "Josh wants system fonts only". */
+  content: string;
+  category: MemoryCategory;
+  /** 0-1. Agent-saved facts start at 0.5 and move with rate_memory feedback; facts the user writes or edits are 1. */
+  trust: number;
+  /** Times the fact was shown to an agent. */
+  uses: number;
+  helpful: number;
+  unhelpful: number;
+  /** The agent that saved it; absent when the user wrote it. Name is a snapshot for display. */
+  authorId?: string;
+  authorName?: string;
+  /** Only the author agent sees a private fact (the user always does). */
+  private: boolean;
+  /** Pinned facts are given to every agent at the start of every turn. */
+  pinned: boolean;
+  /** The user changed an agent-saved fact's wording; like facts the user wrote, only the user can change it now. */
+  userEdited?: boolean;
+  /** People, projects and tools the fact is about. */
+  about: string[];
+  createdAt: number;
+  updatedAt: number;
+  usedAt?: number;
+}
+export type MemoryInput = Pick<MemoryFact, 'content' | 'category' | 'pinned' | 'private'>;
+
+/** The chat card for an agent saving, changing or forgetting a memory. `before` lets the user undo it. */
+export interface MemoryNote {
+  action: 'saved' | 'updated' | 'forgot';
+  factId: number;
+  content: string;
+  category: MemoryCategory;
+  private?: boolean;
+  /** The fact as it was before an update or forget. */
+  before?: MemoryFact;
+  reason?: string;
+  undone?: boolean;
+}
+
+/** Another agent, as referenced by @mentions and agent-to-agent messages. Name is a snapshot for display. */
+export interface AgentRef { id: string; name: string }
+
+/**
+ * One agent asking another (Grok Bot's "Checking with {name}"). Shown in the asking agent's chat; the
+ * request also lands in the other agent's chat as a message with `fromAgent`.
+ */
+export interface AgentExchange {
+  agent: AgentRef;
+  request: string;
+  reply?: string;
+  status: 'running' | 'done' | 'error';
+  error?: string;
+  /** 'user': the user @mentioned the agent. 'agent': the asking agent chose to (approved by the user). 'primary': the primary agent delegated. */
+  initiatedBy: 'user' | 'agent' | 'primary';
+}
 
 /** An interactive view an agent rendered (Intelligent UI). Shown in a sandboxed iframe served from relay-ui://widget/<message id>. */
 export interface UiView { title: string; html: string; css?: string; js?: string; height?: number }
@@ -180,7 +252,12 @@ export interface UiView { title: string; html: string; css?: string; js?: string
 export interface SkillProposalInfo { skillId: string; name: string; kind: 'new' | 'update'; status: 'pending' | 'approved' | 'discarded' }
 
 export interface ToolInfo { name: string; detail: string; status: 'running' | 'done' | 'error'; output?: string }
-export interface ApprovalInfo { requestId: string; title: string; detail: string; status: 'pending' | 'approved' | 'denied' | 'expired' }
+export interface ApprovalInfo {
+  requestId: string; title: string; detail: string; status: 'pending' | 'approved' | 'denied' | 'expired';
+  /** Offered for read-only app tools: the user may allow this exact tool for this agent from now on. */
+  canRemember?: boolean;
+  remembered?: boolean;
+}
 
 export interface Message {
   id: string;
@@ -195,6 +272,14 @@ export interface Message {
   approval?: ApprovalInfo;
   skill?: SkillProposalInfo;
   ui?: UiView;
+  /** User messages: agents the user @mentioned. */
+  mentions?: AgentRef[];
+  /** A request from another agent (role 'user' in this agent's chat). */
+  fromAgent?: AgentRef;
+  /** role 'agent': this agent asking another one. */
+  exchange?: AgentExchange;
+  /** role 'memory': the agent saved, changed or forgot a memory. */
+  memory?: MemoryNote;
 }
 
 export type MuseProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
@@ -238,7 +323,23 @@ export interface Settings {
   accent: 'bot' | 'blue';
   spellcheck: boolean;
   userName: string;
+  /** Organization or company shown under the name in the sidebar footer. */
+  userOrg: string;
+  userAvatar: UserAvatar;
+  /** First-run onboarding (create your first agent) was finished or skipped. */
+  onboarded: boolean;
+  /** Grok Bot's "primary Bot": the user's main point of contact, which coordinates work with the other agents. */
+  primaryAgentId?: string;
+  /** The primary agent may message other agents without asking each time (others always ask). */
+  primaryDelegation: boolean;
+  /** The "Introducing your primary agent" dialog was shown (or a primary was chosen). */
+  primaryIntroSeen: boolean;
+  /** Relay Memory: agents save facts and are given relevant ones at the start of each turn. Off keeps saved memories but hides them from agents. */
+  memory: boolean;
 }
+
+/** The user's own avatar: an uploaded image (downscaled data URL) or initials on a color. */
+export interface UserAvatar { color: string; image?: string }
 
 export interface McpToolInfo {
   name: string;
@@ -254,6 +355,10 @@ export interface McpConnectionInput {
   args?: string[];
   cwd?: string;
   enabled: boolean;
+  /** Remote servers only: saved headers, or browser sign-in (OAuth) run by Relay. */
+  auth?: 'headers' | 'oauth';
+  /** Suggested-service entry this connection was created from. */
+  presetId?: string;
 }
 export interface McpCredentials {
   headers: Record<string, string>;
@@ -262,12 +367,15 @@ export interface McpCredentials {
 export interface McpConnection extends McpConnectionInput {
   id: string;
   hasCredentials: boolean;
+  /** OAuth connections: Relay holds a session for this service. */
+  signedIn?: boolean;
   status: 'untested' | 'connecting' | 'connected' | 'error' | 'disabled';
   detail?: string;
   tools: McpToolInfo[];
 }
 
 export interface AppState {
+  routines: Routine[];
   mcpConnections: McpConnection[];
   roles: RoleTemplate[];
   bots: Bot[];
@@ -280,9 +388,12 @@ export interface AppState {
   skills: SkillInfo[];
   skillSources: SkillSource[];
   settings: Settings;
+  /** Number of saved memories (the list itself is fetched with listMemories). */
+  memoryCount: number;
 }
 
 export type AppEvent =
+  | { type: 'routines'; routines: Routine[] }
   | { type: 'mcp-connections'; connections: McpConnection[] }
   | { type: 'roles'; roles: RoleTemplate[] }
   | { type: 'bot'; bot: Bot }
@@ -294,31 +405,57 @@ export type AppEvent =
   | { type: 'accounts'; accounts: AppState['accounts'] }
   | { type: 'skills'; skills: SkillInfo[] }
   | { type: 'skill-sources'; sources: SkillSource[] }
-  | { type: 'settings'; settings: Settings };
+  | { type: 'settings'; settings: Settings }
+  /** An agent pinged the user (notify_user): main shows a desktop notification. */
+  | { type: 'notify'; botId: string; title: string; body: string }
+  /** Main asks the window to open an agent's chat (e.g. a notification was clicked). */
+  | { type: 'open-bot'; botId: string }
+  /** Saved memories changed (the review list refetches). */
+  | { type: 'memories'; count: number };
 
 export interface ProviderTestResult { ok: boolean; detail: string; models?: string[] }
 
+export interface RuntimeModel { value: string; label: string; description?: string; aliases?: string[] }
+export interface ModelListResult { ok: boolean; models: RuntimeModel[]; detail?: string }
+
 /** The API exposed to the renderer through the preload bridge. */
 export interface RelayApi {
+  saveRoutine(botId: string, input: RoutineInput, id?: string): Promise<Routine>;
+  setRoutineEnabled(id: string, enabled: boolean): Promise<void>;
+  deleteRoutine(id: string): Promise<void>;
+  runRoutine(id: string): Promise<void>;
+  getRoutineWebhook(id: string): Promise<{ url: string; key: string }>;
+  listModels(runtime: RuntimeKind): Promise<ModelListResult>;
   saveMcpConnection(input: McpConnectionInput, id?: string, credentials?: McpCredentials | null): Promise<McpConnection>;
   testMcpConnection(id: string): Promise<void>;
+  /** Opens the service's sign-in page in the browser and waits (up to 5 minutes) for the redirect. */
+  signInMcpConnection(id: string): Promise<void>;
+  cancelMcpSignIn(id: string): Promise<void>;
+  signOutMcpConnection(id: string): Promise<void>;
   removeMcpConnection(id: string): Promise<void>;
   setAgentMcpConnection(botId: string, id: string, enabled: boolean): Promise<void>;
   deleteRole(roleId: string): Promise<void>;
   saveRole(input: RoleInput, id?: string): Promise<RoleTemplate>;
   assignRole(botId: string, roleId: string | null): Promise<Bot>;
   getState(): Promise<AppState>;
-  createBot(init?: Partial<Pick<Bot, 'name' | 'runtime' | 'avatar'>>): Promise<Bot>;
+  createBot(init?: NewAgentInit): Promise<Bot>;
   updateBot(botId: string, patch: Partial<Omit<Bot, 'id' | 'createdAt'>>): Promise<Bot>;
   deleteBot(botId: string): Promise<void>;
+  /** Makes an existing agent the primary agent. */
+  setPrimaryAgent(botId: string): Promise<void>;
+  /** Creates a new agent and makes it the primary agent. */
+  createPrimaryAgent(): Promise<Bot>;
   markRead(botId: string): Promise<void>;
-  sendPrompt(botId: string, text: string): Promise<void>;
+  /** `mentions`: ids of agents @mentioned in the text; this agent asks them during its answer. */
+  sendPrompt(botId: string, text: string, mentions?: string[]): Promise<void>;
   interrupt(botId: string): Promise<void>;
   resetSession(botId: string): Promise<void>;
   startTask(botId: string, carryContext: boolean): Promise<void>;
   switchTask(botId: string, sessionId: string): Promise<void>;
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string): Promise<void>;
-  respondApproval(botId: string, requestId: string, approve: boolean): Promise<void>;
+  respondApproval(botId: string, requestId: string, approve: boolean, remember?: boolean): Promise<void>;
+  /** Forgets the always-allowed tools of one agent on one connection. */
+  resetAppGrants(botId: string, connectionId: string): Promise<void>;
   updateProvider(kind: ProviderKind, patch: Partial<Pick<ProviderConfig, 'baseUrl' | 'protocol' | 'defaultModel' | 'authMode'>>): Promise<void>;
   refreshAccounts(): Promise<AppState['accounts']>;
   /** Opens the ChatGPT sign-in page in the browser and resolves when sign-in finishes. */
@@ -332,6 +469,8 @@ export interface RelayApi {
   // Skills
   getSkillCatalog(refresh?: boolean): Promise<CatalogEntry[]>;
   readSkill(skillId: string): Promise<SkillDetail>;
+  /** Previews a catalog entry's SKILL.md without installing it. */
+  readCatalogSkill(key: string): Promise<CatalogSkillDetail>;
   /** Installs a catalog entry into the library; optionally enables it for an agent. */
   installSkill(catalogKey: string, enableForBotId?: string): Promise<SkillInfo>;
   installSkillFromFolder(enableForBotId?: string): Promise<SkillInfo | null>;
@@ -345,5 +484,32 @@ export interface RelayApi {
   discardSkillDraft(skillId: string): Promise<void>;
   addSkillSource(repo: string, path?: string): Promise<SkillSource>;
   removeSkillSource(sourceId: string): Promise<void>;
+  // Memory
+  /** Saved memories, newest first; with a query, the best full-text matches. */
+  listMemories(query?: string): Promise<MemoryFact[]>;
+  /** Adds a memory written by the user, or edits one (`id`). */
+  saveMemory(input: MemoryInput, id?: number): Promise<MemoryFact>;
+  deleteMemory(id: number): Promise<void>;
+  clearMemories(): Promise<void>;
+  /** Reverts what a memory card in an agent's chat did (removes a saved fact, restores an updated or forgotten one). */
+  undoMemory(botId: string, messageId: string): Promise<void>;
+  /** Windows title bar overlay: the color behind the native window buttons (dimmed while a dialog is open). */
+  setTitleBarColor(color: string): Promise<void>;
   onEvent(listener: (event: AppEvent) => void): () => void;
+}
+
+export type RoutineTrigger =
+  | { type: 'cron'; expression: string; timezone: string }
+  | { type: 'interval'; minutes: number }
+  | { type: 'once'; at: number }
+  | { type: 'webhook' };
+export interface RoutineInput { name: string; prompt: string; trigger: RoutineTrigger; enabled: boolean }
+export interface RoutineRun {
+  id: string; source: 'schedule' | 'test' | 'webhook'; startedAt: number; finishedAt?: number;
+  status: 'running' | 'done' | 'error' | 'stopped' | 'skipped'; detail?: string; sessionId?: string;
+}
+export interface Routine extends RoutineInput {
+  id: string; botId: string; createdAt: number; updatedAt: number; nextRunAt?: number; runs: RoutineRun[];
+  unreadRuns?: number;
+  pauseReason?: string;
 }

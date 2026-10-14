@@ -21,6 +21,12 @@ class AppServer {
     this.ready = (async () => {
       const proc = spawn('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32', windowsHide: true });
       this.proc = proc;
+      proc.on('error', err => {
+        for (const p of this.pending.values()) p.reject(err);
+        this.pending.clear();
+        this.ready = undefined;
+        this.proc = undefined;
+      });
       proc.stderr.on('data', d => { this.stderrTail = (this.stderrTail + d.toString()).slice(-4000); });
       proc.on('exit', code => {
         const err = new Error(`codex app-server exited (${code}). ${this.stderrTail.trim().split('\n').slice(-3).join(' ')}`);
@@ -31,7 +37,7 @@ class AppServer {
         for (const l of this.listeners) l('process/exited', { message: err.message });
       });
       readline.createInterface({ input: proc.stdout }).on('line', line => this.onLine(line));
-      await this.request('initialize', { clientInfo: { name: 'relay', title: 'Relay', version: '0.1.0' }, capabilities: { experimentalApi: false } });
+      await this.request('initialize', { clientInfo: { name: 'relay', title: 'Relay', version: '0.1.0' }, capabilities: { experimentalApi: false } }, 20000);
       this.notify('initialized');
     })();
     this.ready.catch(() => { this.ready = undefined; });
@@ -53,12 +59,17 @@ class AppServer {
 
   private write(obj: Json) { this.proc?.stdin.write(JSON.stringify(obj) + '\n'); }
 
-  request<T = any>(method: string, params: Json): Promise<T> {
+  request<T = any>(method: string, params: Json, timeoutMs?: number): Promise<T> {
     const id = this.nextId++;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
+      if (timeoutMs) timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex ${method} timed out. Try again.`));
+      }, timeoutMs);
       this.write({ id, method, params });
-    });
+    }).finally(() => clearTimeout(timeout));
   }
 
   notify(method: string, params?: Json) { this.write(params ? { method, params } : { method }); }
@@ -68,6 +79,22 @@ class AppServer {
 }
 
 const server = new AppServer();
+
+async function listCodexModels(): Promise<import('../../shared/types').RuntimeModel[]> {
+  await server.start();
+  const models: import('../../shared/types').RuntimeModel[] = [];
+  let cursor: string | null = null;
+  const seen = new Set<string>();
+  do {
+    const page: { data: { model: string; displayName: string; description?: string; hidden?: boolean }[]; nextCursor: string | null } =
+      await server.request('model/list', { cursor, limit: 100, includeHidden: false }, 20000);
+    models.push(...page.data.filter(m => !m.hidden).map(m => ({ value: m.model, label: m.displayName || m.model, description: m.description })));
+    cursor = page.nextCursor;
+    if (cursor && seen.has(cursor)) throw new Error('Codex returned a repeated model-list cursor.');
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return models;
+}
 
 export async function detectCodex(): Promise<RuntimeAvailability> {
   return new Promise(resolve => {
@@ -155,7 +182,8 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
     sandbox: mode === 'chat' || bot.permissions === 'read-only' ? 'read-only' : 'workspace-write',
     developerInstructions: instructions || null,
     // Same dotted keys as `codex -c`; scoped to this thread, nothing is written to the user's config.toml.
-    config: ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl } : null,
+    // Asking another agent (message_agent) waits for that agent's whole run; Codex's default tool timeout is 60 s.
+    config: ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl, 'mcp_servers.relay.tool_timeout_sec': 3600 } : null,
     ...(ctx.ephemeral ? { ephemeral: true } : {}),
   };
   let fresh = false;
@@ -234,3 +262,5 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
 
 export const codexAdapter = makeCodexAdapter('agent');
 export const codexChatAdapter = makeCodexAdapter('chat');
+codexAdapter.listModels = listCodexModels;
+codexChatAdapter.listModels = listCodexModels;

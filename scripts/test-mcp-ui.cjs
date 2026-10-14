@@ -2,7 +2,8 @@
 const fs=require('node:fs'), path=require('node:path'), http=require('node:http'), net=require('node:net'), assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const cwd=path.resolve(__dirname,'..');
-const captures=path.resolve(cwd,'..','captures');
+const captures=path.resolve(cwd,'scratch','captures'); // screenshots stay inside the repo (gitignored)
+fs.mkdirSync(captures,{recursive:true});
 const scratch=path.join(cwd,'scratch');
 fs.mkdirSync(scratch,{recursive:true}); fs.mkdirSync(captures,{recursive:true});
 const profile=fs.mkdtempSync(path.join(scratch,'mcp-ui-'));
@@ -71,8 +72,9 @@ async function main() {
 
   const state=()=>evaluate('window.relay.getState()');
   const button=text=>evaluate('[...document.querySelectorAll(".connect button")].find(x=>x.textContent==='+JSON.stringify(text)+').click()');
-  const openApps=async()=>{await evaluate('[...document.querySelectorAll("button")].find(x=>x.textContent.includes("Connect apps")).click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Connect Apps');};
-  await openApps();await button('Add MCP server');
+  // Connectors opens from the account menu (the footer "Connect Apps" button was removed).
+  const openApps=async()=>{await evaluate('document.querySelector("[aria-label=\\"Open account menu\\"]").click()');await wait(()=>evaluate('Boolean([...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Connectors"))'),'account menu');await evaluate('[...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Connectors").click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Connectors');};
+  await openApps();await button('Add custom connector');
   await input('[aria-label="Connection name"]','Fixture Notes');
   await input('[aria-label="MCP server URL"]',fixture.url);
   await input('[aria-label="MCP credentials"]',JSON.stringify({Authorization:'Bearer fixture-secret'}));

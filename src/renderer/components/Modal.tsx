@@ -4,10 +4,11 @@ export function Modal({ children, onClose, className, ariaLabel }: { children: R
   const scrim = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('.menu')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.menu')) return;
       // Only the topmost dialog closes when several are stacked (e.g. a skill opened from the browser).
+      // defaultPrevented stops the dialog underneath from also closing once the top one has unmounted mid-dispatch.
       const all = document.querySelectorAll('.scrim');
-      if (all[all.length - 1] === scrim.current) onClose();
+      if (all[all.length - 1] === scrim.current) { e.preventDefault(); onClose(); }
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);

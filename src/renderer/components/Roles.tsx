@@ -91,7 +91,7 @@ function RoleEditor({ state, role, initialTitle, onCancel, onSaved }: { state: A
           <input type="checkbox" checked={draft.defaultSkills.includes(skill.id)} disabled={!draft.defaultSkills.includes(skill.id) && draft.defaultSkills.length >= MAX_AGENT_SKILLS}
             onChange={e => set({ defaultSkills: e.target.checked ? [...draft.defaultSkills, skill.id] : draft.defaultSkills.filter(id => id !== skill.id) })} />
           <span>{skill.name}<span className="skill-row__desc">{skill.description}</span></span>
-        </label>) : <p className="role-dialog__note">No shared skills installed yet. Add skills from Connect Apps, then select them here.</p>}</div>
+        </label>) : <p className="role-dialog__note">No shared skills installed yet. Add skills from the Skills library, then select them here.</p>}</div>
         {draft.defaultSkills.filter(id => !skills.some(s => s.id === id)).map(id => <label className="role-skill" key={id}><input type="checkbox" checked onChange={() => set({ defaultSkills: draft.defaultSkills.filter(s => s !== id) })} />Unavailable skill: {id} — uncheck to remove</label>)}
       </section>
       <p className="role-dialog__note">Saving updates the reusable template. Existing agents keep their current role until you select the template again.</p>

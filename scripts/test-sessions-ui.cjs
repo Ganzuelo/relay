@@ -2,7 +2,8 @@
 const fs=require('node:fs'), path=require('node:path'), http=require('node:http'), net=require('node:net'), assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const cwd=path.resolve(__dirname,'..');
-const captures=path.resolve(cwd,'..','captures');
+const captures=path.resolve(cwd,'scratch','captures'); // screenshots stay inside the repo (gitignored)
+fs.mkdirSync(captures,{recursive:true});
 const scratch=path.join(cwd,'scratch');
 fs.mkdirSync(scratch,{recursive:true}); fs.mkdirSync(captures,{recursive:true});
 const profile=fs.mkdtempSync(path.join(scratch,'sessions-ui-'));

@@ -3,8 +3,8 @@ import { Icon } from '../lib/ui';
 import { Menu } from './Menu';
 
 /** Grok Bot's settings combobox: a compact button that opens a menu of options. */
-export function Select<T extends string>({ value, options, onChange, disabled, ariaLabel }: {
-  value: T; options: { value: T; label: string; disabled?: boolean; hint?: string }[]; onChange(v: T): void; disabled?: boolean; ariaLabel: string;
+export function Select<T extends string>({ value, options, onChange, disabled, ariaLabel, menuClassName }: {
+  value: T; options: { value: T; label: string; disabled?: boolean; hint?: string }[]; onChange(v: T): void; disabled?: boolean; ariaLabel: string; menuClassName?: string;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const current = options.find(o => o.value === value);
@@ -14,9 +14,9 @@ export function Select<T extends string>({ value, options, onChange, disabled, a
         <span className="combo__value">{current?.label ?? value}</span>
         <Icon name="chevron-down" size={12} />
       </button>
-      {anchor && (
-        <Menu anchor={anchor} placement="below-end" onClose={() => setAnchor(null)}
-          items={options.map(o => ({ label: o.label, disabled: o.disabled, trailing: o.value === value ? '✓' : o.hint, onSelect: () => onChange(o.value) }))} />
+      {anchor && !disabled && (
+        <Menu anchor={anchor} placement="below-end" className={menuClassName} onClose={() => { setAnchor(null); anchor.focus(); }}
+          items={options.map(o => ({ label: o.label, disabled: o.disabled, hint: o.hint, trailing: o.value === value ? '✓' : menuClassName ? undefined : o.hint, onSelect: () => onChange(o.value) }))} />
       )}
     </>
   );

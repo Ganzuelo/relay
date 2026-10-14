@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { AppState, Bot, CatalogEntry, SkillDetail, SkillInfo } from '../../shared/types';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { AppState, Bot, CatalogEntry, CatalogSkillDetail, SkillDetail, SkillInfo } from '../../shared/types';
 import { MAX_AGENT_SKILLS } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { parseFrontmatterBody } from '../lib/skillText';
@@ -188,6 +188,7 @@ export function SkillBrowser({ state, botId, onClose, onView }: { state: AppStat
   const [tab, setTab] = useState<BrowserTab>('catalog');
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
   const [query, setQuery] = useState('');
+  const [preview, setPreview] = useState<string | null>(null);
   const { busy, error, run } = useAction();
   const bot = botId ? state.bots.find(b => b.id === botId) : undefined;
   const enabled = new Set(bot?.skills ?? []);
@@ -243,13 +244,14 @@ export function SkillBrowser({ state, botId, onClose, onView }: { state: AppStat
                   <div className="connect__grid">
                     {items.map(c => (
                       <div key={c.key} className="app-card">
-                        <div className="app-card__main app-card__main--static">
+                        <button className="app-card__main" aria-label={`Preview ${c.name}`}
+                          onClick={() => c.installedId ? onView(c.installedId) : setPreview(c.key)}>
                           <span className="skill-glyph"><Icon name="cube" size={18} /></span>
                           <span className="app-card__text">
                             <span className="app-card__name">{c.name}</span>
                             <span className="app-card__desc" title={c.description}>{c.description}</span>
                           </span>
-                        </div>
+                        </button>
                         {installButton(c)}
                       </div>
                     ))}
@@ -285,6 +287,40 @@ export function SkillBrowser({ state, botId, onClose, onView }: { state: AppStat
 
         {tab === 'sources' && <Sources state={state} botId={botId} />}
       </div>
+      {preview && (() => {
+        const entry = entries.find(c => c.key === preview);
+        return entry && <CatalogPreview entry={entry} action={installButton(entry)} onClose={() => setPreview(null)} />;
+      })()}
+    </Modal>
+  );
+}
+
+/** Read-only look at a catalog skill before installing it; the action mirrors the card's Install/Add button. */
+function CatalogPreview({ entry, action, onClose }: { entry: CatalogEntry & { installedId?: string }; action: ReactNode; onClose(): void }) {
+  const [detail, setDetail] = useState<CatalogSkillDetail | null>(null);
+  const [failed, setFailed] = useState('');
+  useEffect(() => { api().readCatalogSkill(entry.key).then(setDetail).catch(e => setFailed((e as Error).message)); }, [entry.key]);
+  const hasScripts = detail?.files.some(f => /\.(sh|bash|ps1|py|js|mjs|cjs|ts|rb|pl|bat|cmd)$/i.test(f));
+  return (
+    <Modal className="skill-viewer" onClose={onClose} ariaLabel={`Preview ${entry.name}`}>
+      <div className="skill-viewer__head">
+        <div>
+          <div className="skill-viewer__name">{entry.name}<span className="chip chip--inline">Preview</span></div>
+          <div className="text-secondary skill-viewer__meta">
+            {entry.sourceLabel}{entry.trusted && ' · trusted'}{entry.license && <> · {entry.license}</>}
+          </div>
+        </div>
+        <button className="icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
+      </div>
+      <p className="skill-viewer__desc">{entry.description}</p>
+      {hasScripts && <p className="skill-viewer__warn">This skill includes scripts. Agents run them only through their normal sandbox and approval prompts.</p>}
+      <div className="skill-viewer__body bubble--bot">
+        {detail ? <Markdown text={parseFrontmatterBody(detail.content)} /> : <span className={failed ? 'text-danger' : 'text-tertiary'}>{failed || 'Loading…'}</span>}
+      </div>
+      {detail && detail.files.length > 1 && (
+        <details className="skill-viewer__files"><summary>{detail.files.length} files</summary><ul>{detail.files.map(f => <li key={f}>{f}</li>)}</ul></details>
+      )}
+      <div className="skill-viewer__actions"><span className="flex-spacer" />{action}</div>
     </Modal>
   );
 }

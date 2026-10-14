@@ -2,7 +2,8 @@
 const fs=require('node:fs'), path=require('node:path'), http=require('node:http'), net=require('node:net'), assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const cwd=path.resolve(__dirname,'..');
-const captures=path.resolve(cwd,'..','captures');
+const captures=path.resolve(cwd,'scratch','captures'); // screenshots stay inside the repo (gitignored)
+fs.mkdirSync(captures,{recursive:true});
 const scratch=path.join(cwd,'scratch');
 fs.mkdirSync(scratch,{recursive:true}); fs.mkdirSync(captures,{recursive:true});
 const profile=fs.mkdtempSync(path.join(scratch,'roles-ui-'));
@@ -13,6 +14,8 @@ async function main() {
   await new Promise((resolve,reject)=>{const probe=net.createServer();probe.once('error',reject);probe.listen(9225,'127.0.0.1',()=>probe.close(resolve));});
   server=http.createServer(async(req,res)=>{
     let body='';for await(const c of req)body+=c;
+    // Model-list lookups (GET /models from the role editor's model picker) aren't model calls or scouts.
+    if(req.method!=='POST'){res.writeHead(200,{'Content-Type':'application/json'});res.end('{"data":[]}');return;}
     const payload=JSON.parse(body||'{}');requests.push(payload);
     const scout=payload.instructions?.includes('configure an AI agent');
     const text=scout?'{"picks":[],"gaps":[]}':'ROLE_OK';

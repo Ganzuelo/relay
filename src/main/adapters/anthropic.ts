@@ -19,7 +19,7 @@ export const anthropicAdapter: ProviderAdapter = {
   async test(config, apiKey) {
     try {
       const models: string[] = [];
-      for await (const m of client(config, apiKey).models.list()) models.push(m.id);
+      for await (const m of client(config, apiKey).models.list({}, { timeout: 20000, maxRetries: 0 })) models.push(m.id);
       return { ok: true, detail: `Connected. ${models.length} models available.`, models };
     } catch (e) {
       if (e instanceof Anthropic.AuthenticationError) return { ok: false, detail: 'The API key was rejected.' };

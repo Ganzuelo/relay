@@ -2,7 +2,7 @@
 // role-driven "skill scout". Delivery to agents is runtime-agnostic: an index in the agent's instructions
 // plus Relay's MCP tools (see ../mcp.ts).
 import { randomUUID } from 'node:crypto';
-import type { AppState, Bot, CatalogEntry, Message, SkillInfo, SkillSource, SkillSuggestion } from '../../shared/types';
+import type { AppState, Bot, CatalogEntry, CatalogSkillDetail, Message, SkillInfo, SkillSource, SkillSuggestion } from '../../shared/types';
 import { MAX_AGENT_SKILLS } from '../../shared/types';
 import { effectiveInstructions } from '../../shared/roles';
 import type { RelayToolHost } from '../mcp';
@@ -128,6 +128,14 @@ export class SkillService implements RelayToolHost {
     for (const d of doomed) store.removeSkillFolder(d);
     this.skills = this.skills.filter(s => !doomed.has(s.id));
     this.persist();
+  }
+
+  /** Only keys from the last scanned catalog are readable, so the renderer can't point this at arbitrary folders. */
+  async readCatalog(key: string): Promise<CatalogSkillDetail> {
+    const entry = (this.catalog ?? await this.getCatalog()).find(c => c.key === key);
+    const src = entry && this.host.state.skillSources.find(s => s.id === entry.sourceId);
+    if (!entry || !src) throw new Error('Unknown skill.');
+    return { entry, ...store.readCatalogEntry(src, key.slice(key.indexOf('/') + 1)) };
   }
 
   read(id: string) {

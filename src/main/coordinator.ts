@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AppEvent, AppState, AvatarColor, Bot, Message, ProviderKind, Settings, RoleInput, RoleTemplate, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, TaskCheckpoint, TaskSession } from '../shared/types';
+import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
-import { AVATAR_COLORS, isHexColor, RUNTIME_INFO } from '../shared/types';
+import { AVATAR_COLORS, isHexColor, MEMORY_CATEGORIES, RUNTIME_INFO } from '../shared/types';
 import { getKey, loadState, saveState, setKey } from './store';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI } from './adapters/codex';
@@ -16,8 +17,12 @@ import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compat
 import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, HISTORY_CHARS, initializeSessions, recentExcerpts } from './sessions';
 import { ConnectionService } from './connections';
 import { SkillService } from './skills/service';
-import type { RelayMcp, UiToolHost } from './mcp';
+import type { AgentToolHost, MemoryToolHost, RelayMcp, UiToolHost } from './mcp';
+import { MemoryStore } from './memory';
 import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
+import { RoutineService } from './routines';
+import { triggerLabel, validateRoutine } from '../shared/routines';
+import type { RoutineInput } from '../shared/types';
 
 const providerAdapters: Record<ProviderKind, ProviderAdapter> = { anthropic: anthropicAdapter, openai: openaiAdapter, xai: xaiAdapter, muse: museAdapter };
 /** Runtimes that can connect to Relay's MCP server (and so get skills). API-key adapters can't yet. */
@@ -26,15 +31,59 @@ const RELAY_CAPABLE = new Set<Adapter>([codexAdapter, codexChatAdapter, claudeCo
 const accountAdapters: Partial<Record<ProviderKind, Adapter>> = { openai: codexChatAdapter, anthropic: claudeChatAdapter };
 
 interface ActiveRun {
-  id: string; abort: AbortController; toolAbort: AbortController; approvals: Map<string, (ok: boolean) => void>;
+  id: string; abort: AbortController; toolAbort: AbortController; approvals: Map<string, (ok: boolean, remember?: boolean) => void>;
   /** Closes the assistant bubble that is streaming, so a view lands in order between text. */
   breakText?: () => void;
+  /** 0 for a run the user started; n for a run answering a chain of n agent-to-agent messages. */
+  depth: number;
+  /** notify_user calls in this run (capped so an agent can't spam notifications). */
+  notifications: number;
+  /** Agents the user @mentioned for this run; asking them needs no extra approval. */
+  mentioned: Set<string>;
+  /** remember/update_memory/forget_memory calls in this run (capped so one turn can't flood memory). */
+  memoryWrites: number;
 }
 
-export class Coordinator {
+/** user -> A -> B -> C: C answers but can't ask further, which also bounds agents bouncing work around. */
+const MAX_AGENT_DEPTH = 2;
+const AGENT_REPLY_LIMIT = 24000;
+const MAX_MEMORY_WRITES = 10;
+const MEMORY_INSTRUCTIONS = [
+  'Relay memory is shared by your Relay team across chats, tasks and runtimes. Relevant memories are listed in your instructions under "Relay memory" at the start of each turn.',
+  "Call remember when you learn something that will still matter in later conversations: the user's preferences and corrections, decisions, project facts, people and how they work. Save one self-contained fact per call; skip one-off task details, things already in the project files, and anything secret.",
+  "Use recall to look further. When a memory is outdated or wrong, fix it with update_memory or forget_memory; after relying on one, rate_memory. Don't tell the user about routine saves: Relay shows them a card.",
+].join(' ');
+const NOTIFY_INSTRUCTIONS = 'To ping or alert the user (when asked to, or when long work they are waiting on finishes), call the Relay tool notify_user. The user reads your chat in Relay, so do not use other notification tools.';
+
+interface RunOutcome { outcome: 'done' | 'stopped' | 'error'; reply: string; error?: string }
+/** A run started by another agent's message_agent call rather than by the user. */
+interface AgentCaller { agent: AgentRef; depth: number; signal: AbortSignal }
+
+export class Coordinator implements AgentToolHost {
   state: AppState = loadState();
   private runs = new Map<string, ActiveRun>();
   private listeners = new Set<(e: AppEvent) => void>();
+  readonly routines = new RoutineService({
+    state: this.state,
+    changed: () => { this.emit({ type: 'routines', routines: this.state.routines }); saveState(this.state, true); },
+    busy: id => this.runs.has(id),
+    run: (id, prompt) => this.execute(id, prompt),
+    notice: (botId, text) => this.putMessage({ id: randomUUID(), botId, role: 'event', text, createdAt: Date.now() }),
+  });
+  async manageRoutine(botId: string, action: 'save' | 'pause' | 'resume' | 'delete', input?: RoutineInput, id?: string) {
+    if (!this.runs.has(botId)) throw new Error('An active agent run is required.');
+    const existing = id ? this.routines.owned(botId, id) : undefined;
+    if (action === 'save') {
+      const valid = validateRoutine(input!);
+      await this.authorize(botId, `Allow ${this.bot(botId).name} to save a routine?`, `${valid.name}\n${triggerLabel(valid.trigger)}\n${valid.enabled ? 'Enabled' : 'Paused'}\n\n${valid.prompt}`);
+      return this.routines.save(botId, valid, id);
+    }
+    if (!existing) throw new Error('Choose an existing routine.');
+    await this.authorize(botId, `${action[0].toUpperCase() + action.slice(1)} routine "${existing.name}"?`, triggerLabel(existing.trigger));
+    if (action === 'delete') this.routines.remove(existing.id);
+    else this.routines.setEnabled(existing.id, action === 'resume');
+    return { ok: true };
+  }
 
   readonly skills = new SkillService({
     state: this.state,
@@ -49,9 +98,21 @@ export class Coordinator {
     state: this.state,
     changed: () => { this.emit({ type: 'mcp-connections', connections: this.state.mcpConnections }); this.persist(); },
     assertIdle: ids => { for (const id of ids) this.idle(id); },
-    accessChanged: id => this.startTask(id, true, 'Connected apps changed'),
-    authorize: (id, title, detail) => this.authorizeAppTool(id, title, detail),
+    accessChanged: id => this.startTask(id, true, 'Connectors changed'),
+    authorize: (id, title, detail, remember) => this.authorize(id, `Use connector: ${title}`, detail, remember),
+    botChanged: bot => this.putBot(bot),
+    runSignal: id => {
+      const run = this.runs.get(id);
+      if (!run || run.abort.signal.aborted) throw new Error('An active agent run is required for this.');
+      return AbortSignal.any([run.abort.signal, run.toolAbort.signal]);
+    },
+    notice: (id, text) => this.putMessage({ id: randomUUID(), botId: id, role: 'event', text, createdAt: Date.now(), runId: this.runs.get(id)?.id }),
   });
+  constructor() {
+    try { this.state.memoryCount = this.memory.count(); } catch (e) { console.error('Relay memory is unavailable:', e); }
+  }
+  closeMemory() { this.memoryStore?.close(); this.memoryStore = undefined; }
+
   private mcp?: RelayMcp;
   setMcp(mcp: RelayMcp) { this.mcp = mcp; }
 
@@ -67,6 +128,134 @@ export class Coordinator {
       return `Showing "${ui.title}" to the user now. Don't describe the view again; continue only if you have something to add.`;
     },
   };
+
+  // ---- Relay Memory ----
+
+  private memoryStore?: MemoryStore;
+  /** Opened on first use: %APPDATA%\Relay\relay\memory.db. */
+  get memory(): MemoryStore {
+    return this.memoryStore ??= new MemoryStore(path.join(app.getPath('userData'), 'relay', 'memory.db'));
+  }
+  private memoryEnabled() { return this.state.settings.memory !== false; }
+  private memoryChanged() {
+    this.state.memoryCount = this.memory.count();
+    this.emit({ type: 'memories', count: this.state.memoryCount });
+  }
+  /** The run a memory write belongs to; writes need one so the card lands in the chat the user is watching. */
+  private memoryRun(agentId: string): ActiveRun {
+    if (!this.memoryEnabled()) throw new Error('Relay memory is turned off.');
+    const run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted) throw new Error('Memories can only be changed while you are answering.');
+    if (run.memoryWrites >= MAX_MEMORY_WRITES) throw new Error(`You already changed ${MAX_MEMORY_WRITES} memories this turn. Save only what matters most.`);
+    return run;
+  }
+  /** A fact the agent may see: shared, or private to itself. */
+  private visibleFact(agentId: string, id: number): MemoryFact {
+    const fact = this.memory.get(id);
+    if (!fact || (fact.private && fact.authorId !== agentId)) throw new Error(`There's no memory #${id}. Use recall to find the right id.`);
+    return fact;
+  }
+  /** The user's memories (written or pinned by them) are theirs to change. */
+  private agentEditable(agentId: string, id: number): MemoryFact {
+    const fact = this.visibleFact(agentId, id);
+    if (!fact.authorId || fact.pinned || fact.userEdited) throw new Error('The user wrote, edited or pinned this memory, so only they can change it. Tell them what should change.');
+    return fact;
+  }
+  private memoryCard(agentId: string, run: ActiveRun, note: MemoryNote) {
+    run.memoryWrites++;
+    run.breakText?.();
+    this.putMessage({ id: randomUUID(), botId: agentId, role: 'memory', text: note.content, memory: note, createdAt: Date.now(), runId: run.id });
+    this.memoryChanged();
+  }
+  private static describeFact(f: MemoryFact, agentId: string) {
+    const by = !f.authorId ? 'written by the user' : f.authorId === agentId ? 'saved by you' : `saved by ${f.authorName ?? 'another agent'}`;
+    return `#${f.id} [${f.category}${f.pinned ? ', pinned' : ''}${f.private ? ', private' : ''}] ${f.content} (${by}, trust ${f.trust.toFixed(2)}, updated ${new Date(f.updatedAt).toISOString().slice(0, 10)})`;
+  }
+
+  /** What an agent is told it remembers at the start of a turn (pinned + most relevant to the prompt). */
+  private memoryContext(bot: Bot, prompt: string): string {
+    if (!this.memoryEnabled()) return '';
+    let facts: MemoryFact[];
+    try { facts = this.memory.relevant(prompt, bot.id); } catch { return ''; }
+    if (!facts.length) return '';
+    return ['Relay memory (saved earlier by you, the user or your team; may be outdated, so check anything important):',
+      ...facts.map(f => `- #${f.id} ${f.content}${f.authorId ? '' : ' (from the user)'}`)].join('\n');
+  }
+
+  readonly memoryTools: MemoryToolHost = {
+    enabled: agentId => this.memoryEnabled() && this.state.bots.some(b => b.id === agentId),
+    remember: (agentId, p) => {
+      const run = this.memoryRun(agentId);
+      const bot = this.bot(agentId);
+      const { fact, duplicate } = this.memory.add({ content: p.content, category: p.category, about: p.about, private: p.private, authorId: agentId, authorName: bot.name });
+      if (duplicate) return `Already remembered as #${fact.id}: "${fact.content}". Use update_memory if it needs changing.`;
+      this.memoryCard(agentId, run, { action: 'saved', factId: fact.id, content: fact.content, category: fact.category, private: fact.private });
+      return `Saved as memory #${fact.id}${fact.private ? ' (private to you)' : ''}. The user sees a card and can undo it.`;
+    },
+    recall: (agentId, p) => {
+      if (!this.memoryEnabled()) throw new Error('Relay memory is turned off.');
+      const limit = p.limit ?? 10;
+      const facts = p.about?.trim() ? this.memory.about(p.about, { viewerId: agentId, limit }) : this.memory.search(p.query ?? '', { viewerId: agentId, limit });
+      this.memory.markUsed(facts.map(f => f.id));
+      if (!facts.length) return p.about ? `No memories about "${p.about}".` : 'No matching memories.';
+      return facts.map(f => Coordinator.describeFact(f, agentId)).join('\n');
+    },
+    updateMemory: (agentId, p) => {
+      const run = this.memoryRun(agentId);
+      const before = this.agentEditable(agentId, p.id);
+      const fact = this.memory.update(p.id, { content: p.content });
+      this.memoryCard(agentId, run, { action: 'updated', factId: fact.id, content: fact.content, category: fact.category, private: fact.private, before, reason: p.reason.trim().slice(0, 300) || undefined });
+      return `Updated memory #${fact.id}. The user sees the change and can undo it.`;
+    },
+    forgetMemory: (agentId, p) => {
+      const run = this.memoryRun(agentId);
+      const before = this.agentEditable(agentId, p.id);
+      this.memory.remove(p.id);
+      this.memoryCard(agentId, run, { action: 'forgot', factId: before.id, content: before.content, category: before.category, private: before.private, before, reason: p.reason.trim().slice(0, 300) || undefined });
+      return `Forgot memory #${before.id}.`;
+    },
+    rateMemory: (agentId, p) => {
+      if (!this.memoryEnabled()) throw new Error('Relay memory is turned off.');
+      this.visibleFact(agentId, p.id);
+      const fact = this.memory.feedback(p.id, p.helpful);
+      return `Thanks. Memory #${fact.id} trust is now ${fact.trust.toFixed(2)}.`;
+    },
+  };
+
+  listMemories(query?: string): MemoryFact[] { return this.memory.list(typeof query === 'string' ? query.slice(0, 200) : ''); }
+
+  /** The user adds or edits a memory from Settings > Memory. */
+  saveMemory(input: MemoryInput, id?: number): MemoryFact {
+    if (!input || typeof input.content !== 'string') throw new Error('Write the memory.');
+    if (!(MEMORY_CATEGORIES as readonly string[]).includes(input.category)) throw new Error('Choose a category.');
+    let fact: MemoryFact;
+    if (id !== undefined) fact = this.memory.update(id, { content: input.content, category: input.category, pinned: !!input.pinned, private: !!input.private }, true);
+    else {
+      const added = this.memory.add({ content: input.content, category: input.category, pinned: !!input.pinned });
+      if (added.duplicate) throw new Error(`Memory #${added.fact.id} already says that.`);
+      fact = added.fact;
+    }
+    this.memoryChanged();
+    return fact;
+  }
+
+  deleteMemory(id: number) { this.memory.remove(id); this.memoryChanged(); }
+  clearMemories() { this.memory.clear(); this.memoryChanged(); }
+
+  /** Reverts what a memory card did. */
+  undoMemory(botId: string, messageId: string) {
+    const m = this.state.messages[botId]?.find(x => x.id === messageId && x.role === 'memory');
+    const note = m?.memory;
+    if (!m || !note || note.undone) return;
+    if (note.action === 'saved') this.memory.remove(note.factId);
+    else if (note.before) {
+      if (note.action === 'updated' && this.memory.get(note.factId)) this.memory.update(note.factId, { content: note.before.content, category: note.before.category });
+      else this.memory.restore(note.before);
+    }
+    m.memory = { ...note, undone: true };
+    this.putMessage(m);
+    this.memoryChanged();
+  }
 
   /**
    * An agent without a chosen folder works in its own empty workspace (%APPDATA%\Relay\relay\workspaces\<id>),
@@ -169,30 +358,40 @@ export class Coordinator {
     return this.state.runtimes;
   }
 
-  createBot(init: Partial<Pick<Bot, 'name' | 'runtime' | 'avatar'>> = {}): Bot {
+  createBot(init: NewAgentInit = {}): Bot {
     const now = Date.now();
     const used = new Set(this.state.bots.map(b => b.avatar.color));
     // Grok Bot starts new Bots as a blue hex; later Bots take the next unused color.
     const order: AvatarColor[] = ['blue', 'orange', 'green', 'violet', 'cyan', 'red', 'magenta', 'yellow', 'brown'];
     const color = order.find(c => !used.has(c)) ?? 'blue';
-    const runtime = init.runtime ?? (this.state.runtimes.claudeCode.available ? 'claude-code' : this.state.runtimes.codex.available ? 'codex' : 'anthropic');
+    if (init.avatar && !(AVATAR_COLORS as readonly string[]).includes(init.avatar.color) && !isHexColor(init.avatar.color)) throw new Error('Invalid avatar color');
+    const role = init.roleId ? this.state.roles.find(r => r.id === init.roleId) : undefined;
+    if (init.roleId && !role) throw new Error('Role not found');
+    const runtime = init.runtime ?? role?.preferredRuntime ?? (this.state.runtimes.claudeCode.available ? 'claude-code' : this.state.runtimes.codex.available ? 'codex' : 'anthropic');
     const bot: Bot = {
-      id: randomUUID(), name: init.name ?? 'New Agent', label: '', avatar: init.avatar ?? { shape: 'hex', color },
-      runtime, status: 'idle', unread: false, createdAt: now, lastActivityAt: now,
+      id: randomUUID(), name: init.name?.trim().slice(0, 40) || 'New Agent', label: '', avatar: init.avatar ?? { shape: 'hex', color },
+      runtime, cwd: init.cwd || undefined, status: 'idle', unread: false, createdAt: now, lastActivityAt: now,
     };
+    // Applied before the first session exists, so a new agent starts with its role instead of a "Role changed" continuation.
+    if (role) {
+      this.applyRole(bot, role);
+      if (init.runtime) bot.runtime = init.runtime;
+    }
     this.state.bots.unshift(bot);
     this.state.messages[bot.id] = [];
     initializeSessions(this.state);
     this.putBot(bot);
     // Grok Bot opens a new Bot with a short greeting from the Bot itself.
     const who = this.state.settings.userName ? `Hey ${this.state.settings.userName}, ` : 'Hey, ';
-    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'assistant', text: `${who}I'm ${bot.name}, glad to be on the team! What would you like me to help you with?`, createdAt: now });
+    const as = role ? `, your new ${role.title}` : '';
+    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'assistant', text: `${who}I'm ${bot.name}${as}, glad to be on the team! What would you like me to help you with?`, createdAt: now });
+    if (role) this.skills.scheduleScout(bot.id);
     return bot;
   }
 
   updateBot(botId: string, patch: Partial<Omit<Bot, 'id' | 'createdAt'>>) {
     const bot = this.bot(botId);
-    if (['sessions', 'activeSessionId', 'sessionRef', 'memoryNotes', 'mcpConnectionIds'].some(k => k in patch)) throw new Error('Use task controls to change context.');
+    if (['sessions', 'activeSessionId', 'sessionRef', 'memoryNotes', 'mcpConnectionIds', 'appGrants'].some(k => k in patch)) throw new Error('Use task controls to change context.');
     if ('role' in patch || 'roleSkillIds' in patch) throw new Error('Use the role picker to change roles.');
     if (patch.permissions !== undefined && !['standard', 'read-only'].includes(patch.permissions)) throw new Error('Invalid permissions');
     const instructionsChanged = patch.instructions !== undefined && patch.instructions !== bot.instructions;
@@ -214,6 +413,7 @@ export class Coordinator {
     const renamed = patch.name !== undefined && patch.name !== bot.name;
     const relabeled = patch.label !== undefined && patch.label.trim() !== '' && patch.label.trim() !== bot.label.trim();
     Object.assign(bot, patch);
+    if (runtimeChanged && !('model' in patch)) bot.model = undefined;
     if (configChanged && activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Agent configuration changed');
     this.putBot(bot);
     if (renamed) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Renamed to ${bot.name}`, createdAt: Date.now() });
@@ -255,14 +455,7 @@ export class Coordinator {
     if (this.runs.has(botId)) throw new Error('Stop this agent before changing its role.');
     const role = roleId ? this.state.roles.find(r => r.id === roleId) : undefined;
     if (roleId && !role) throw new Error('Role not found');
-    const skills = this.skills.skillsForRole(bot, role?.defaultSkills ?? []);
-    bot.role = role ? structuredClone(role) : undefined;
-    bot.label = role?.title ?? '';
-    bot.skills = skills.skills;
-    bot.roleSkillIds = skills.inherited;
-    bot.permissions = role?.permissions ?? 'standard';
-    if (role?.preferredRuntime) bot.runtime = role.preferredRuntime;
-    if (role) bot.model = role.preferredModel;
+    this.applyRole(bot, role);
     this.startTask(botId, true, 'Role changed');
     bot.skillSuggestions = [];
     bot.skillScout = undefined;
@@ -272,8 +465,46 @@ export class Coordinator {
     return bot;
   }
 
+  /** Copies a role's snapshot, skills, permissions and runtime defaults onto an agent (no session or scout side effects). */
+  private applyRole(bot: Bot, role: RoleTemplate | undefined) {
+    const skills = this.skills.skillsForRole(bot, role?.defaultSkills ?? []);
+    bot.role = role ? structuredClone(role) : undefined;
+    bot.label = role?.title ?? '';
+    bot.skills = skills.skills;
+    bot.roleSkillIds = skills.inherited;
+    bot.permissions = role?.permissions ?? 'standard';
+    if (role?.preferredRuntime) bot.runtime = role.preferredRuntime;
+    if (role) bot.model = role.preferredModel;
+  }
+
+  /** The primary agent's id, if it still exists. */
+  private get primaryId(): string | undefined {
+    const id = this.state.settings.primaryAgentId;
+    return id && this.state.bots.some(b => b.id === id) ? id : undefined;
+  }
+
+  setPrimaryAgent(botId: string) {
+    const bot = this.bot(botId);
+    if (this.primaryId === botId) return;
+    this.updateSettings({ primaryAgentId: botId, primaryIntroSeen: true });
+    this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${bot.name} is now your primary agent`, createdAt: Date.now() });
+  }
+
+  /** Grok Bot's "Create primary Bot": a fresh agent (black blob, like Grok's default) made primary. */
+  createPrimaryAgent(): Bot {
+    const taken = new Set(this.state.bots.map(b => b.name.trim().toLowerCase()));
+    let name = 'Relay Agent';
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Relay Agent ${n}`;
+    const bot = this.createBot({ name, avatar: { shape: 'blob', color: 'black' } });
+    this.setPrimaryAgent(bot.id);
+    return bot;
+  }
+
   deleteBot(botId: string) {
+    // Grok Bot offers "Replace with different Bot" instead of deleting the primary Bot.
+    if (this.primaryId === botId) throw new Error(`Choose a different primary agent before deleting ${this.bot(botId).name}.`);
     this.skills.cancelScout(botId);
+    this.routines.removeAgent(botId);
     this.interrupt(botId);
     this.state.bots = this.state.bots.filter(b => b.id !== botId);
     delete this.state.messages[botId];
@@ -283,6 +514,7 @@ export class Coordinator {
 
   markRead(botId: string) {
     const bot = this.bot(botId);
+    this.routines.markRead(botId);
     if (bot.unread) { bot.unread = false; this.putBot(bot); }
   }
 
@@ -334,41 +566,61 @@ export class Coordinator {
 
   interrupt(botId: string) { this.runs.get(botId)?.abort.abort(); }
 
-  respondApproval(botId: string, requestId: string, approve: boolean) {
-    this.runs.get(botId)?.approvals.get(requestId)?.(approve);
+  respondApproval(botId: string, requestId: string, approve: boolean, remember = false) {
+    this.runs.get(botId)?.approvals.get(requestId)?.(approve, remember);
   }
 
-  private async authorizeAppTool(botId: string, title: string, detail: string): Promise<AbortSignal> {
+  /** Asks the user to approve something an agent wants to do mid-run through Relay's own tools. */
+  private async authorize(botId: string, title: string, detail: string, remember?: () => void): Promise<AbortSignal> {
     const run = this.runs.get(botId);
-    if (!run || run.abort.signal.aborted) throw new Error('An active agent run is required to use connected apps.');
+    if (!run || run.abort.signal.aborted) throw new Error('An active agent run is required for this.');
     const bot = this.bot(botId);
     const requestId = randomUUID();
+    run.breakText?.();
     const message: Message = { id: randomUUID(), botId, role: 'approval', text: '', createdAt: Date.now(), runId: run.id,
-      approval: { requestId, title: `Use connected app: ${title}`, detail, status: 'pending' } };
+      approval: { requestId, title, detail, status: 'pending', canRemember: !!remember } };
     this.putMessage(message); bot.status = 'waiting'; this.putBot(bot);
     await new Promise<void>((resolve, reject) => {
-      const finish = (approved: boolean, aborted = false) => {
+      const finish = (approved: boolean, aborted = false, keep = false) => {
         run.approvals.delete(requestId); run.abort.signal.removeEventListener('abort', onAbort);
+        if (approved && keep && remember) { remember(); message.approval!.remembered = true; }
         message.approval!.status = aborted ? 'expired' : approved ? 'approved' : 'denied'; this.putMessage(message);
         if (this.state.bots.includes(bot)) { bot.status = [...run.approvals.keys()].length ? 'waiting' : 'working'; this.putBot(bot); }
-        if (approved) resolve(); else reject(new Error(aborted ? 'Run stopped' : 'The user declined the app tool call.'));
+        if (approved) resolve(); else reject(new Error(aborted ? 'Run stopped' : 'The user declined this request.'));
       };
       const onAbort = () => finish(false, true);
-      run.approvals.set(requestId, ok => finish(ok));
+      run.approvals.set(requestId, (ok, keep) => finish(ok, false, keep));
       run.abort.signal.addEventListener('abort', onAbort, { once: true });
     });
     if (this.runs.get(botId) !== run) throw new Error('The agent run has ended.');
     run.abort.signal.throwIfAborted(); return AbortSignal.any([run.abort.signal, run.toolAbort.signal]);
   }
 
-  async sendPrompt(botId: string, text: string) {
+  async sendPrompt(botId: string, text: string, mentionIds: string[] = []) {
+    const ids = [...new Set(mentionIds)].filter(id => id !== botId);
+    if (ids.length > MAX_MENTIONS) throw new Error(`Mention up to ${MAX_MENTIONS} agents in one message.`);
+    const mentions = ids.map(id => {
+      const other = this.state.bots.find(b => b.id === id);
+      if (!other) throw new Error('A mentioned agent no longer exists.');
+      return { id: other.id, name: other.name };
+    });
+    await this.execute(botId, text, { mentions });
+  }
+
+  /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
+  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller } = {}): Promise<RunOutcome> {
     const bot = this.bot(botId);
-    if (this.runs.has(botId)) throw new Error(`${bot.name} is still working. Stop it first or wait for it to finish.`);
+    const { caller } = opts;
+    const mentions = opts.mentions ?? [];
+    caller?.signal.throwIfAborted();
+    if (this.runs.has(botId)) throw new Error(caller ? `${bot.name} is busy with another task right now.` : `${bot.name} is still working. Stop it first or wait for it to finish.`);
     if (RUNTIME_INFO[bot.runtime].comingSoon) {
-      this.putMessage({ id: randomUUID(), botId, role: 'error', text: `${RUNTIME_INFO[bot.runtime].title} is coming soon. Choose another runtime in this agent's details.`, createdAt: Date.now() });
-      return;
+      const notice = `${RUNTIME_INFO[bot.runtime].title} is coming soon. Choose another runtime in this agent's details.`;
+      if (caller) throw new Error(`${bot.name} can't answer yet. ${notice}`);
+      this.putMessage({ id: randomUUID(), botId, role: 'error', text: notice, createdAt: Date.now() });
+      return { outcome: 'error', reply: '', error: notice };
     }
-    if (!text.trim()) return;
+    if (!text.trim()) return { outcome: 'done', reply: '' };
     if (text.length > 16000) throw new Error('Please keep a single message under 16,000 characters.');
     if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
     this.connections.assertReady(botId);
@@ -376,7 +628,7 @@ export class Coordinator {
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
     if (!session.checkpoint.objective) session.checkpoint.objective = text.slice(0, 2000);
     if (session.title === 'New task' || session.title === 'Current task') session.title = text.replace(/\s+/g, ' ').slice(0, 70);
-    const packet = contextPacket(bot, session);
+    const packet = [contextPacket(bot, session), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
     const recoveryContext = contextPacket(bot, session, history);
     const adapter = this.adapterFor(bot);
     const stateful = RELAY_CAPABLE.has(adapter);
@@ -387,18 +639,24 @@ export class Coordinator {
     }
     session.historyLimited = !stateful && bounded.limited;
     const now = Date.now();
-    this.putMessage({ id: randomUUID(), botId, role: 'user', text, createdAt: now });
+    this.putMessage({ id: randomUUID(), botId, role: 'user', text, createdAt: now,
+      ...(mentions.length ? { mentions } : {}), ...(caller ? { fromAgent: caller.agent } : {}) });
 
-    const run: ActiveRun = { id: randomUUID(), abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map() };
+    const run: ActiveRun = { id: randomUUID(), abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
+      depth: caller?.depth ?? 0, notifications: 0, memoryWrites: 0, mentioned: new Set(mentions.map(m => m.id)) };
     this.runs.set(botId, run);
+    // Stopping the asking agent stops the agent it is waiting on.
+    caller?.signal.addEventListener('abort', () => run.abort.abort(), { once: true });
     Object.assign(bot, { status: 'working', lastActivityAt: now });
     this.putBot(bot);
 
     let current: Message | undefined; // the assistant bubble currently receiving text
+    let reply = '';
     const tools = new Map<string, Message>();
     const handle = (e: RunEvent) => {
       switch (e.type) {
         case 'text-delta':
+          reply += e.text;
           if (!current) {
             current = { id: randomUUID(), botId, role: 'assistant', text: '', createdAt: Date.now(), runId: run.id, streaming: true };
             this.putMessage(current);
@@ -409,6 +667,7 @@ export class Coordinator {
           break;
         case 'text-break':
           if (current) { current.streaming = false; this.putMessage(current); current = undefined; }
+          if (reply && !reply.endsWith('\n\n')) reply += '\n\n';
           break;
         case 'tool': {
           const existing = tools.get(e.id);
@@ -437,11 +696,27 @@ export class Coordinator {
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
       mcpUrl: this.mcp.urlFor(bot.id),
-      instructions: [this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.state.settings.intelligentUi ? UI_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
+      instructions: [this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
     } : undefined;
+    let prompt = caller
+      ? `${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${this.state.settings.userName || 'the user'}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat. ${this.state.settings.userName || 'The user'} can read this chat in Relay; to get their attention, use the Relay tool notify_user.\n\n${text}`
+      : text;
+    if (mentions.length && relay) {
+      prompt += `\n\n[Relay: the user @mentioned ${mentions.map(m => m.name).join(', ')}. Ask with the message_agent tool, giving the context they need since they can't see this chat, then use the replies in your answer.]`;
+    }
+    let outcome: RunOutcome = { outcome: 'done', reply: '' };
     try {
+      // Without Relay's tools this agent can't ask anyone, so Relay forwards the message to the mentioned agents itself.
+      if (mentions.length && !relay) {
+        const answers: string[] = [];
+        for (const m of mentions) {
+          try { answers.push(`${m.name} replied:\n${await this.messageAgent(botId, m.id, text)}`); }
+          catch (e) { run.abort.signal.throwIfAborted(); answers.push(`${m.name} couldn't answer: ${(e as Error).message}`); }
+        }
+        prompt += `\n\n[Relay: the user @mentioned other agents, so Relay asked them. Use their replies in your answer.]\n\n${answers.join('\n\n')}`;
+      }
       await adapter.run({
-        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt: text, signal: run.abort.signal, emit: handle, relay,
+        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
         requestApproval: ({ title, detail }) => new Promise<boolean>((resolve, reject) => {
@@ -465,13 +740,17 @@ export class Coordinator {
         }),
       });
       bot.status = 'idle';
+      outcome = { outcome: 'done', reply };
     } catch (err) {
       if (run.abort.signal.aborted) {
         this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Stopped', createdAt: Date.now(), runId: run.id });
         bot.status = 'idle';
+        outcome = { outcome: 'stopped', reply };
       } else {
-        this.putMessage({ id: randomUUID(), botId, role: 'error', text: (err as Error).message || String(err), createdAt: Date.now(), runId: run.id });
+        const error = (err as Error).message || String(err);
+        this.putMessage({ id: randomUUID(), botId, role: 'error', text: error, createdAt: Date.now(), runId: run.id });
         bot.status = 'error';
+        outcome = { outcome: 'error', reply, error };
       }
     } finally {
       if (current) { current.streaming = false; this.putMessage(current); }
@@ -485,6 +764,111 @@ export class Coordinator {
       bot.unread = true; // the renderer clears this immediately if the Bot is open
       this.putBot(bot);
       saveState(this.state, true);
+    }
+    return outcome;
+  }
+
+  // ---- Agent-to-agent messages (@mentions): Relay MCP tools list_agents and message_agent ----
+
+  private findAgent(target: string): Bot | undefined {
+    const byId = this.state.bots.find(b => b.id === target.trim());
+    if (byId) return byId;
+    const key = target.trim().replace(/^@/, '').toLowerCase();
+    const named = this.state.bots.filter(b => b.name.trim().toLowerCase() === key);
+    if (named.length > 1) throw new Error(`More than one agent is named "${target}". Use the id from list_agents.`);
+    return named[0];
+  }
+
+  notifyUser(agentId: string, message: string): string {
+    const run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted) throw new Error('You can only notify the user while working on a request.');
+    const bot = this.bot(agentId);
+    const body = message.replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (!body) throw new Error('Write the notification text.');
+    if (run.notifications >= 3) throw new Error('You already sent 3 notifications in this turn. Put anything else in your reply.');
+    run.notifications++;
+    run.breakText?.();
+    this.putMessage({ id: randomUUID(), botId: agentId, role: 'event', text: `${bot.name} sent you a notification: ${body}`, createdAt: Date.now(), runId: run.id });
+    this.emit({ type: 'notify', botId: agentId, title: bot.name, body });
+    return `Notified ${this.state.settings.userName || 'the user'} with a desktop notification from you (clicking it opens your chat). Don't send another for the same thing.`;
+  }
+
+  listAgents(agentId: string) {
+    return this.state.bots.filter(b => b.id !== agentId).map(b => ({ id: b.id, name: b.name, role: b.label || undefined, busy: this.runs.has(b.id) }));
+  }
+
+  /** Tells an agent who else is on the team and how @mentions work. */
+  private agentInstructions(bot: Bot, run: ActiveRun): string {
+    const others = this.state.bots.filter(b => b.id !== bot.id);
+    if (!others.length) return '';
+    if (run.depth >= MAX_AGENT_DEPTH) return 'This request already came through other agents, so answer it yourself without messaging other agents.';
+    const roster = others.slice(0, 30).map(b => `- ${b.name}${b.label ? ` (${b.label})` : ''}${this.primaryId === b.id ? ' [primary agent]' : ''}`);
+    if (this.primaryId === bot.id) {
+      const user = this.state.settings.userName || 'the user';
+      return [
+        `You are ${user}'s primary agent: their main point of contact on this Relay team, coordinating work with the other agents.`,
+        'Your team:', ...roster,
+        'For requests that fit other agents\' roles, break the work into parts, delegate each part to the best-fitting agent (message_agents asks several in parallel; message_agent asks one), then check and combine their replies into one answer.',
+        `Do work yourself when no agent fits better or delegating would only add delay. Agents can't see your chat or each other, so give each one self-contained context. Say who you delegated to.`,
+        this.state.settings.primaryDelegation !== false
+          ? `${user} has allowed you to delegate without asking each time.`
+          : `${user} approves each delegation, so delegate only when it clearly helps.`,
+      ].join('\n');
+    }
+    return [
+      'Your Relay team. You can ask these agents with the message_agent tool (message_agents asks several in parallel):',
+      ...roster,
+      "When the user @mentions an agent, ask that agent and use its reply. Agents can't see your chat, so give them the context they need. Asking an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
+    ].join('\n');
+  }
+
+  /** Asks several agents in parallel; one failure doesn't stop the others. */
+  async messageAgents(fromId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string> {
+    if (!requests.length || requests.length > MAX_MENTIONS) throw new Error(`Ask between 1 and ${MAX_MENTIONS} agents at once.`);
+    const targets = requests.map(r => this.findAgent(r.agent)?.id ?? r.agent.trim().toLowerCase());
+    if (new Set(targets).size !== targets.length) throw new Error('Ask each agent once; combine requests to the same agent into one message.');
+    const results = await Promise.allSettled(requests.map(r => this.messageAgent(fromId, r.agent, r.message, signal)));
+    return results.map((r, i) => r.status === 'fulfilled'
+      ? `## ${requests[i].agent} replied\n${r.value}`
+      : `## ${requests[i].agent} couldn't answer\n${(r.reason as Error).message || String(r.reason)}`).join('\n\n');
+  }
+
+  /**
+   * Sends a message from an agent that is mid-run to another agent, runs that agent on it in its own chat,
+   * and resolves with its reply. Agents the user @mentioned need no approval; any other agent does.
+   */
+  async messageAgent(fromId: string, target: string, message: string, signal?: AbortSignal): Promise<string> {
+    const run = this.runs.get(fromId);
+    if (!run || run.abort.signal.aborted) throw new Error('Agents can only message other agents while answering.');
+    const from = this.bot(fromId);
+    const to = this.findAgent(target);
+    if (!to) throw new Error(`There's no agent named "${target}". Call list_agents to see your team.`);
+    if (to.id === fromId) throw new Error("That's you. Choose another agent.");
+    const text = message.trim();
+    if (!text) throw new Error('Write the message for the other agent.');
+    if (text.length > 16000) throw new Error('Keep the message under 16,000 characters.');
+    if (run.depth >= MAX_AGENT_DEPTH) throw new Error('This request already came through other agents. Answer it yourself.');
+    const initiatedBy = run.mentioned.has(to.id) ? 'user'
+      : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary' : 'agent';
+    if (initiatedBy === 'agent') await this.authorize(fromId, `Message ${to.name}`, text);
+    run.breakText?.();
+    const m: Message = { id: randomUUID(), botId: fromId, role: 'agent', text: '', createdAt: Date.now(), runId: run.id,
+      exchange: { agent: { id: to.id, name: to.name }, request: text, status: 'running', initiatedBy } };
+    this.putMessage(m);
+    try {
+      const result = await this.execute(to.id, text, { caller: { agent: { id: from.id, name: from.name }, depth: run.depth + 1,
+        signal: signal ? AbortSignal.any([run.abort.signal, signal]) : run.abort.signal } });
+      if (result.outcome === 'stopped') throw new Error(`${to.name} stopped without replying.`);
+      if (result.outcome === 'error') throw new Error(`${to.name} ran into an error: ${result.error}`);
+      const reply = result.reply.trim().slice(0, AGENT_REPLY_LIMIT);
+      if (!reply) throw new Error(`${to.name} finished without a written reply.`);
+      m.exchange = { ...m.exchange!, status: 'done', reply };
+      this.putMessage(m);
+      return reply;
+    } catch (e) {
+      m.exchange = { ...m.exchange!, status: 'error', error: (e as Error).message || String(e) };
+      this.putMessage(m);
+      throw e;
     }
   }
 
@@ -508,6 +892,30 @@ export class Coordinator {
     p.statusDetail = undefined;
     this.emit({ type: 'providers', providers: this.state.providers });
     this.persist();
+  }
+
+  async listModels(runtime: import('../shared/types').RuntimeKind): Promise<import('../shared/types').ModelListResult> {
+    if (!Object.hasOwn(RUNTIME_INFO, runtime)) return { ok: false, models: [], detail: 'Unknown runtime.' };
+    if (RUNTIME_INFO[runtime].comingSoon) return { ok: false, models: [], detail: 'Coming soon.' };
+    try {
+      // Follow the same account/API-key routing as runs. Discovery never updates provider status.
+      const native = runtime === 'codex' ? codexAdapter : runtime === 'claude-code' ? claudeCodeAdapter
+        : (this.state.providers[runtime].authMode ?? 'account') === 'account' ? accountAdapters[runtime] : undefined;
+      let models: import('../shared/types').RuntimeModel[];
+      if (native) {
+        if (!native.listModels) throw new Error('This runtime does not support model discovery.');
+        models = await native.listModels();
+      } else {
+        const kind = runtime as ProviderKind;
+        const result = await providerAdapters[kind].test(this.state.providers[kind], getKey(kind));
+        if (!result.ok) return { ok: false, models: [], detail: result.detail };
+        models = (result.models ?? []).map(value => ({ value, label: value }));
+      }
+      models = [...new Map(models.filter(m => m.value).map(m => [m.value, m])).values()];
+      return { ok: true, models, detail: models.length ? undefined : 'No models returned by this runtime.' };
+    } catch (e) {
+      return { ok: false, models: [], detail: (e as Error).message };
+    }
   }
 
   async testProvider(kind: ProviderKind) {

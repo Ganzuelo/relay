@@ -1,0 +1,287 @@
+// Offline integration tests for @mentions and agent-to-agent messages: real coordinator, store and Relay MCP
+// server over HTTP; each agent's "model" is a script. No vendor calls, isolated disk.
+import { build } from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const root = path.resolve('scratch');
+fs.mkdirSync(root, { recursive: true });
+const dir = fs.mkdtempSync(path.join(root, 'agents-unit-'));
+globalThis.__rolesProfile = dir;
+globalThis.__modelRun = async () => {};
+const adapterStub = `
+const adapter={run:ctx=>globalThis.__modelRun(ctx)};
+export const codexAdapter=adapter,codexChatAdapter=adapter,claudeCodeAdapter=adapter,claudeChatAdapter=adapter,anthropicAdapter=adapter,openaiAdapter=adapter,xaiAdapter=adapter,museAdapter=adapter;
+export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCodex;
+export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount;
+`;
+await build({
+  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions';", resolveDir: process.cwd() },
+  outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
+  plugins: [{ name: 'offline', setup(b) {
+    b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'offline' }));
+    b.onResolve({ filter: /^\.\/adapters\/(codex|claude-code|anthropic|openai-compatible)$/ }, () => ({ path: 'adapters', namespace: 'offline' }));
+    b.onLoad({ filter: /.*/, namespace: 'offline' }, args => ({ contents: args.path === 'electron'
+      ? 'export const app={getPath:()=>globalThis.__rolesProfile}; export const protocol={}; export const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};' : adapterStub, loader: 'js' }));
+  } }],
+});
+const require = createRequire(import.meta.url);
+const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents } = require(path.join(dir, 'test.cjs'));
+const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+
+const results = [];
+const check = async (name, fn) => { await fn(); results.push(name); console.log('ok -', name); };
+
+// ---- Shared mention parsing ----
+await check('mention query detection', () => {
+  assert.deepEqual(mentionQuery('hi @Ro', 6), { start: 3, query: 'Ro' });
+  assert.deepEqual(mentionQuery('@', 1), { start: 0, query: '' });
+  assert.deepEqual(mentionQuery('ask @New Ag', 11), { start: 4, query: 'New Ag' });
+  assert.equal(mentionQuery('mail a@b', 8), null, 'email-like text is not a mention');
+  assert.equal(mentionQuery('@a\nb', 4), null, 'line break ends a mention');
+  assert.equal(mentionQuery('@ x', 3), null, 'leading space is not a query');
+});
+await check('mention ranking and segments', () => {
+  const agents = [{ id: '1', name: 'Research Bot', label: 'Researcher' }, { id: '2', name: 'Rex' }, { id: '3', name: 'Designer', label: 'Product Designer' }, { id: '4', name: 'Research' }];
+  assert.deepEqual(rankMentions(agents, 're').map(a => a.id), ['1', '2', '4']);
+  assert.deepEqual(rankMentions(agents, 'sign').map(a => a.id), ['3']);
+  assert.deepEqual(rankMentions(agents, 'Rex ').map(a => a.id), [], 'a finished mention matches nothing');
+  assert.deepEqual(rankMentions(agents, 'Research B').map(a => a.id), ['1'], 'names with spaces keep matching');
+  assert.deepEqual(rankMentions(agents, 'Research ').map(a => a.id), ['1']);
+  assert.deepEqual(rankMentions(agents, 'bot').map(a => a.id), ['1']);
+  assert.deepEqual(rankMentions(agents, 'product').map(a => a.id), ['3']);
+  const segs = mentionSegments('@Research Bot and @research, not x@Rex or @Rexy', agents);
+  assert.deepEqual(segs.filter(s => s.agent).map(s => [s.text, s.agent.id]), [['@Research Bot', '1'], ['@research', '4']]);
+  assert.equal(segs.map(s => s.text).join(''), '@Research Bot and @research, not x@Rex or @Rexy');
+  assert.deepEqual(mentionedAgents('@Rex @Rex @Designer', agents).map(a => a.id), ['2', '3']);
+});
+
+// ---- Coordinator + MCP ----
+const c = new Coordinator(); c.state.skillSources = []; c.state.settings.userName = 'Josh';
+const mcp = new RelayMcp(c.skills, c.connections, c.ui, c); await mcp.start(); c.setMcp(mcp);
+const make = name => c.createBot({ name, runtime: 'codex' });
+const A = make('Ada'), B = make('Bea'), C = make('Cy'), D = make('Dee');
+const clients = new Map();
+const bridge = async id => {
+  if (!clients.has(id)) {
+    const client = new Client({ name: 'fake-runtime', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcp.urlFor(id))));
+    clients.set(id, client);
+  }
+  return clients.get(id);
+};
+const ask = async (fromId, agent, message) => (await bridge(fromId)).callTool({ name: 'message_agent', arguments: { agent, message } }, undefined, { timeout: 60000 });
+const textOf = r => r.content.map(x => x.text).join('');
+const msgs = id => c.state.messages[id];
+const last = (id, role) => msgs(id).filter(m => m.role === role).at(-1);
+/** Per-agent scripted models, keyed by agent id. */
+const models = new Map();
+const prompts = new Map();
+globalThis.__modelRun = async ctx => { prompts.set(ctx.bot.id, ctx); const fn = models.get(ctx.bot.id); if (fn) await fn(ctx); };
+let approvals = []; let approve = true;
+c.onEvent(e => {
+  if (e.type === 'message' && e.message.approval?.status === 'pending') {
+    approvals.push(e.message);
+    queueMicrotask(() => c.respondApproval(e.message.botId, e.message.approval.requestId, approve));
+  }
+});
+
+try {
+  await check('tools are listed and list_agents excludes the caller', async () => {
+    const tools = (await (await bridge(A.id)).listTools()).tools.map(t => t.name);
+    assert.ok(tools.includes('message_agent') && tools.includes('list_agents'));
+    const listed = JSON.parse(textOf(await (await bridge(A.id)).callTool({ name: 'list_agents', arguments: {} })));
+    assert.deepEqual(listed.map(a => a.name).sort(), ['Bea', 'Cy', 'Dee']);
+  });
+
+  await check('user @mention: agent asks the mentioned agent without approval', async () => {
+    let got;
+    models.set(A.id, async ctx => { got = await ask(A.id, 'Bea', 'What is 2+2? Context: tiny test.'); ctx.emit({ type: 'text-delta', text: `Bea says ${textOf(got)}` }); });
+    models.set(B.id, async ctx => { await new Promise(r => setTimeout(r, 50)); ctx.emit({ type: 'text-delta', text: 'Four.' }); ctx.emit({ type: 'text-break' }); ctx.emit({ type: 'text-delta', text: 'Done.' }); });
+    approvals = [];
+    await c.sendPrompt(A.id, '@Bea what is 2+2?', [B.id]);
+    assert.equal(got.isError, undefined);
+    assert.equal(textOf(got), 'Four.\n\nDone.');
+    assert.equal(approvals.length, 0, 'mentioned agents need no approval');
+    const userMsg = last(A.id, 'user');
+    assert.deepEqual(userMsg.mentions, [{ id: B.id, name: 'Bea' }]);
+    assert.match(prompts.get(A.id).prompt, /@mentioned Bea.*message_agent/s);
+    assert.match(prompts.get(A.id).relay.instructions, /Your Relay team.*message_agent tool.*:\n- Dee\n- Cy\n- Bea\n/);
+    const ex = last(A.id, 'agent').exchange;
+    assert.equal(ex.status, 'done'); assert.equal(ex.initiatedBy, 'user'); assert.equal(ex.reply, 'Four.\n\nDone.'); assert.equal(ex.agent.id, B.id);
+    const inbound = last(B.id, 'user');
+    assert.deepEqual(inbound.fromAgent, { id: A.id, name: 'Ada' });
+    assert.equal(inbound.text, 'What is 2+2? Context: tiny test.');
+    assert.match(prompts.get(B.id).prompt, /^Ada, another agent on your Relay team, is asking you this while working for Josh/);
+    assert.equal(c.state.bots.find(b => b.id === B.id).status, 'idle');
+    assert.equal(c.state.bots.find(b => b.id === B.id).unread, true, "the asked agent's chat shows unread");
+    // The exchange card sits between A's own messages, in order.
+    const order = msgs(A.id).slice(-3).map(m => m.role);
+    assert.deepEqual(order, ['user', 'agent', 'assistant']);
+  });
+
+  await check('agent-initiated message needs approval; decline blocks it', async () => {
+    let got; let bRan = false;
+    models.set(A.id, async () => { got = await ask(A.id, 'Bea', 'Unprompted question'); });
+    models.set(B.id, async ctx => { bRan = true; ctx.emit({ type: 'text-delta', text: 'hi' }); });
+    approve = false; approvals = [];
+    const before = msgs(B.id).length;
+    await c.sendPrompt(A.id, 'do something');
+    assert.equal(approvals.length, 1); assert.equal(approvals[0].approval.title, 'Message Bea');
+    assert.equal(got.isError, true); assert.match(textOf(got), /declined/);
+    assert.equal(bRan, false); assert.equal(msgs(B.id).length, before, 'nothing reaches the other agent');
+    approve = true; approvals = [];
+    await c.sendPrompt(A.id, 'do something');
+    assert.equal(approvals.length, 1); assert.equal(textOf(got), 'hi'); assert.equal(last(A.id, 'agent').exchange.initiatedBy, 'agent');
+  });
+
+  await check('busy agent and cycles are refused', async () => {
+    let release; const blocked = new Promise(r => { release = r; });
+    models.set(B.id, async () => { await blocked; });
+    const bRun = c.sendPrompt(B.id, 'long task');
+    let got;
+    models.set(A.id, async () => { got = await ask(A.id, 'Bea', 'hello?'); });
+    await c.sendPrompt(A.id, '@Bea hi', [B.id]);
+    assert.equal(got.isError, true); assert.match(textOf(got), /busy/);
+    assert.equal(last(A.id, 'agent').exchange.status, 'error');
+    release(); await bRun;
+    // A asks B, B tries to ask A back (A is running): refused, B answers anyway.
+    models.set(B.id, async ctx => { const back = await ask(B.id, 'Ada', 'loop?'); ctx.emit({ type: 'text-delta', text: back.isError ? `couldn't: ${textOf(back)}` : 'looped' }); });
+    await c.sendPrompt(A.id, '@Bea hi', [B.id]);
+    assert.match(textOf(got), /^couldn't: .*busy/);
+  });
+
+  await check('depth limit: user -> A -> B -> C, C cannot ask further', async () => {
+    let deep;
+    models.set(A.id, async ctx => { const r = await ask(A.id, 'Bea', 'step 1'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
+    models.set(B.id, async ctx => { const r = await ask(B.id, 'Cy', 'step 2'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
+    models.set(C.id, async ctx => { deep = await ask(C.id, 'Dee', 'step 3'); ctx.emit({ type: 'text-delta', text: 'C answered itself' }); });
+    approvals = [];
+    await c.sendPrompt(A.id, '@Bea go', [B.id]);
+    assert.equal(deep.isError, true); assert.match(textOf(deep), /Answer it yourself/);
+    assert.equal(approvals.length, 1, "B asking Cy unprompted needed approval (in B's chat)");
+    assert.equal(approvals[0].botId, B.id);
+    assert.equal(last(A.id, 'agent').exchange.reply, 'C answered itself');
+    assert.match(prompts.get(C.id).relay.instructions, /answer it yourself/i);
+  });
+
+  await check('stopping the asking agent stops the asked agent', async () => {
+    let bSignal; let got;
+    models.set(B.id, async ctx => { bSignal = ctx.signal; await new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); });
+    models.set(A.id, async ctx => { got = ask(A.id, 'Bea', 'wait forever'); await new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); });
+    const run = c.sendPrompt(A.id, '@Bea wait', [B.id]);
+    while (!bSignal) await new Promise(r => setTimeout(r, 10));
+    c.interrupt(A.id); await run;
+    assert.equal(bSignal.aborted, true);
+    const r = await got; assert.equal(r.isError, true); assert.match(textOf(r), /stopped without replying/);
+    assert.equal(last(B.id, 'event').text, 'Stopped');
+    assert.equal(c.state.bots.find(b => b.id === B.id).status, 'idle');
+  });
+
+  await check('notify_user pings the user, needs a run, and is capped', async () => {
+    const pings = []; const off = c.onEvent(e => { if (e.type === 'notify') pings.push(e); });
+    const results = [];
+    models.set(B.id, async () => { for (let i = 0; i < 4; i++) results.push(await (await bridge(B.id)).callTool({ name: 'notify_user', arguments: { message: `Hi Josh  #${i}` } })); });
+    models.set(A.id, async ctx => { const r = await ask(A.id, 'Bea', 'please ping Josh'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
+    await c.sendPrompt(A.id, '@Bea ping me', [B.id]);
+    assert.match(prompts.get(B.id).prompt, /Josh can read this chat in Relay; to get their attention, use the Relay tool notify_user/);
+    assert.deepEqual(pings.map(p => [p.botId, p.title, p.body]), [[B.id, 'Bea', 'Hi Josh #0'], [B.id, 'Bea', 'Hi Josh #1'], [B.id, 'Bea', 'Hi Josh #2']]);
+    assert.equal(results[3].isError, true); assert.match(textOf(results[3]), /already sent 3/);
+    assert.ok(msgs(B.id).some(m => m.role === 'event' && m.text === 'Bea sent you a notification: Hi Josh #0'));
+    const outside = await (await bridge(B.id)).callTool({ name: 'notify_user', arguments: { message: 'idle ping' } });
+    assert.equal(outside.isError, true); assert.equal(pings.length, 3);
+    off();
+  });
+
+  await check('primary agent delegates without approval (setting on) and with approval (off)', async () => {
+    c.setPrimaryAgent(A.id);
+    assert.equal(c.state.settings.primaryAgentId, A.id); assert.equal(c.state.settings.primaryIntroSeen, true);
+    assert.throws(() => c.deleteBot(A.id), /Choose a different primary agent/);
+    let got;
+    models.set(A.id, async () => { got = await ask(A.id, 'Cy', 'Handle the research part'); });
+    models.set(C.id, async ctx => ctx.emit({ type: 'text-delta', text: 'research done' }));
+    approvals = [];
+    await c.sendPrompt(A.id, 'plan the launch');
+    assert.equal(approvals.length, 0); assert.equal(textOf(got), 'research done');
+    assert.equal(last(A.id, 'agent').exchange.initiatedBy, 'primary');
+    assert.match(prompts.get(A.id).relay.instructions, /You are Josh's primary agent[\s\S]*message_agents asks several in parallel[\s\S]*allowed you to delegate without asking/);
+    assert.match(prompts.get(C.id).relay.instructions, /- Ada \[primary agent\]/);
+    c.updateSettings({ primaryDelegation: false });
+    await c.sendPrompt(A.id, 'plan the launch');
+    assert.equal(approvals.length, 1); assert.equal(last(A.id, 'agent').exchange.initiatedBy, 'agent');
+    assert.match(prompts.get(A.id).relay.instructions, /approves each delegation/);
+    c.updateSettings({ primaryDelegation: true });
+    // Other agents still need approval to message someone unmentioned.
+    approvals = [];
+    models.set(B.id, async () => { got = await ask(B.id, 'Cy', 'hi'); });
+    await c.sendPrompt(B.id, 'go');
+    assert.equal(approvals.length, 1);
+  });
+
+  await check('message_agents runs requests in parallel and reports each outcome', async () => {
+    const live = new Set(); let overlap = 0;
+    const worker = label => async ctx => { live.add(ctx.bot.id); overlap = Math.max(overlap, live.size); await new Promise(r => setTimeout(r, 120)); live.delete(ctx.bot.id); ctx.emit({ type: 'text-delta', text: `${label} done` }); };
+    models.set(B.id, worker('design')); models.set(C.id, worker('research'));
+    let release; const blocked = new Promise(r => { release = r; });
+    models.set(D.id, async () => { await blocked; });
+    const dRun = c.sendPrompt(D.id, 'busy work');
+    let got;
+    models.set(A.id, async ctx => {
+      got = await (await bridge(A.id)).callTool({ name: 'message_agents', arguments: { requests: [{ agent: 'Bea', message: 'design part' }, { agent: 'Cy', message: 'research part' }, { agent: 'Dee', message: 'ops part' }] } }, undefined, { timeout: 60000 });
+      ctx.emit({ type: 'text-delta', text: 'combined' });
+    });
+    const started = Date.now();
+    await c.sendPrompt(A.id, 'split this up');
+    assert.equal(overlap, 2, 'both agents worked at the same time');
+    assert.ok(Date.now() - started < 1000);
+    const out = textOf(got);
+    assert.match(out, /## Bea replied\ndesign done/); assert.match(out, /## Cy replied\nresearch done/); assert.match(out, /## Dee couldn't answer\nDee is busy/);
+    assert.equal(msgs(A.id).filter(m => m.role === 'agent' && m.runId === last(A.id, 'agent').runId).length, 3);
+    release(); await dRun;
+    models.set(A.id, async () => { got = await (await bridge(A.id)).callTool({ name: 'message_agents', arguments: { requests: [{ agent: 'Bea', message: 'a' }, { agent: '@bea', message: 'b' }] } }); });
+    await c.sendPrompt(A.id, 'dup');
+    assert.match(textOf(got), /Ask each agent once/);
+  });
+
+  await check('creating a primary agent', async () => {
+    const created = c.createPrimaryAgent();
+    assert.equal(created.name, 'Relay Agent'); assert.deepEqual(created.avatar, { shape: 'blob', color: 'black' });
+    assert.equal(c.state.settings.primaryAgentId, created.id);
+    assert.equal(c.createPrimaryAgent().name, 'Relay Agent 2');
+    c.setPrimaryAgent(A.id);
+    c.deleteBot(created.id); // no longer primary, so it can be deleted
+  });
+
+  await check('invalid mentions are rejected', async () => {
+    await assert.rejects(c.sendPrompt(A.id, '@ghost hi', ['no-such-agent']), /no longer exists/);
+    await assert.rejects(c.sendPrompt(A.id, 'x', [B.id, C.id, D.id, 'a', 'b', 'c']), /up to 5/);
+    let got;
+    models.set(A.id, async () => { got = await ask(A.id, 'Nobody', 'hi'); });
+    await c.sendPrompt(A.id, 'hi');
+    assert.match(textOf(got), /no agent named "Nobody"/);
+    models.set(A.id, async () => { got = await ask(A.id, 'Ada', 'hi'); });
+    await c.sendPrompt(A.id, 'hi');
+    assert.match(textOf(got), /That's you/);
+  });
+
+  await check('runtime without Relay tools: Relay forwards the mention and passes the reply in', async () => {
+    const plain = new Coordinator(); plain.state.skillSources = [];
+    const a = plain.createBot({ name: 'Api', runtime: 'codex' }), b = plain.createBot({ name: 'Bo', runtime: 'codex' });
+    models.set(a.id, async ctx => ctx.emit({ type: 'text-delta', text: 'ok' }));
+    models.set(b.id, async ctx => ctx.emit({ type: 'text-delta', text: 'Bo here: 42' }));
+    await plain.sendPrompt(a.id, '@Bo what is the answer?', [b.id]);
+    assert.match(prompts.get(a.id).prompt, /Relay asked them[\s\S]*Bo replied:\nBo here: 42/);
+    assert.equal(plain.state.messages[b.id].filter(m => m.role === 'user').at(-1).text, '@Bo what is the answer?');
+    assert.equal(plain.state.messages[a.id].find(m => m.role === 'agent').exchange.status, 'done');
+    plain.closeMemory();
+  });
+} finally {
+  for (const client of clients.values()) await client.close().catch(() => {});
+  await mcp.close();
+  c.closeMemory(); // Windows can't delete the profile while memory.db is open
+}
+console.log(`\n${results.length} checks passed`);
+fs.rmSync(dir, { recursive: true, force: true });

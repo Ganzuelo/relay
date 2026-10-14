@@ -3,18 +3,23 @@ import { Icon, type IconName } from '../lib/ui';
 
 export type MenuItem =
   | { separator: true }
-  | { icon?: IconName; label: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; onSelect?: () => void };
+  | { icon?: IconName; label: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
+
+/** Menus that take keyboard focus and arrow keys (pickers and right-click menus). */
+const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu']);
 
 interface Props {
   anchor: HTMLElement;
   items: MenuItem[];
   placement: 'above-start' | 'below-start' | 'below-end' | 'panel-center';
+  /** Right-click menus open at the pointer (viewport coordinates) instead of beside the anchor. */
+  point?: { x: number; y: number };
   width?: number;
   className?: string;
   onClose(): void;
 }
 
-export function Menu({ anchor, items, placement, width, className, onClose }: Props) {
+export function Menu({ anchor, items, placement, point, width, className, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -25,28 +30,31 @@ export function Menu({ anchor, items, placement, width, className, onClose }: Pr
       const menu = ref.current!;
       const w = menu.offsetWidth, h = menu.offsetHeight;
       const p = panel?.getBoundingClientRect();
-      const left = p ? p.left + (p.width - w) / 2 : placement === 'below-end' ? a.right - w : a.left;
-      const top = p ? p.top + (p.height - h) / 2 : placement === 'above-start' ? a.top - h - 6 : a.bottom + 6;
+      const left = point ? (point.x + w > innerWidth - 8 ? point.x - w : point.x)
+        : p ? p.left + (p.width - w) / 2 : placement === 'below-end' ? a.right - w : a.left;
+      const top = point ? (point.y + h > innerHeight - 8 ? point.y - h : point.y)
+        : p ? p.top + (p.height - h) / 2 : placement === 'above-start' ? a.top - h - 6 : a.bottom + 6;
       setPos({ left: Math.max(8, Math.min(left, innerWidth - w - 8)), top: Math.max(8, Math.min(top, innerHeight - h - 8)) });
     };
     position();
     window.addEventListener('resize', position);
     return () => window.removeEventListener('resize', position);
-  }, [anchor, placement, width, items.length]);
+  }, [anchor, placement, point?.x, point?.y, width, items.length]);
 
-  useEffect(() => { if (className === 'role-menu') ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, [anchor, className]);
+  useEffect(() => { if (className && KEYBOARD_MENUS.has(className)) ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, [anchor, className]);
 
   useEffect(() => {
-    const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) onClose(); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    // A right-click menu closes on any outside press, including on its own anchor (a new right-click reopens it).
+    const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node) && (point || !anchor.contains(e.target as Node))) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
     document.addEventListener('mousedown', down);
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
-  }, [anchor, onClose]);
+  }, [anchor, point, onClose]);
 
   return (
     <div ref={ref} className={['menu', className].filter(Boolean).join(' ')} role="menu" onKeyDown={e => {
-      if (className !== 'role-menu') return;
+      if (!className || !KEYBOARD_MENUS.has(className)) return;
       const buttons = Array.from(ref.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -55,10 +63,10 @@ export function Menu({ anchor, items, placement, width, className, onClose }: Pr
       }
       if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); buttons[e.key === 'Home' ? 0 : buttons.length - 1]?.focus(); }
       if (e.key === 'Tab') onClose();
-    }} style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width }}>
+    }} onContextMenu={e => e.preventDefault()} style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width }}>
       {items.map((item, i) =>
         'separator' in item ? <div key={i} className="menu__separator" /> : (
-          <button type="button" key={i} role="menuitem" className="menu__item" disabled={item.disabled} title={item.hint}
+          <button type="button" key={i} role="menuitem" className={'menu__item' + (item.danger ? ' is-danger' : '')} disabled={item.disabled} title={item.hint}
             onClick={() => { item.onSelect?.(); onClose(); }}>
             {item.icon && <Icon name={item.icon} size={14} className="menu__icon" />}
             <span className="menu__label">{item.label}</span>

@@ -4,8 +4,17 @@ import type { AppEvent, RelayApi } from '../shared/types';
 const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
 
 const api: RelayApi = {
+  saveRoutine: call('saveRoutine') as RelayApi['saveRoutine'],
+  setRoutineEnabled: call('setRoutineEnabled') as RelayApi['setRoutineEnabled'],
+  deleteRoutine: call('deleteRoutine') as RelayApi['deleteRoutine'],
+  runRoutine: call('runRoutine') as RelayApi['runRoutine'],
+  getRoutineWebhook: call('getRoutineWebhook') as RelayApi['getRoutineWebhook'],
+  listModels: call('listModels') as RelayApi['listModels'],
   saveMcpConnection: call('saveMcpConnection') as RelayApi['saveMcpConnection'],
   testMcpConnection: call('testMcpConnection') as RelayApi['testMcpConnection'],
+  signInMcpConnection: call('signInMcpConnection') as RelayApi['signInMcpConnection'],
+  cancelMcpSignIn: call('cancelMcpSignIn') as RelayApi['cancelMcpSignIn'],
+  signOutMcpConnection: call('signOutMcpConnection') as RelayApi['signOutMcpConnection'],
   removeMcpConnection: call('removeMcpConnection') as RelayApi['removeMcpConnection'],
   setAgentMcpConnection: call('setAgentMcpConnection') as RelayApi['setAgentMcpConnection'],
   deleteRole: call('deleteRole') as RelayApi['deleteRole'],
@@ -15,6 +24,8 @@ const api: RelayApi = {
   createBot: call('createBot') as RelayApi['createBot'],
   updateBot: call('updateBot') as RelayApi['updateBot'],
   deleteBot: call('deleteBot') as RelayApi['deleteBot'],
+  setPrimaryAgent: call('setPrimaryAgent') as RelayApi['setPrimaryAgent'],
+  createPrimaryAgent: call('createPrimaryAgent') as RelayApi['createPrimaryAgent'],
   markRead: call('markRead') as RelayApi['markRead'],
   sendPrompt: call('sendPrompt') as RelayApi['sendPrompt'],
   interrupt: call('interrupt') as RelayApi['interrupt'],
@@ -23,6 +34,7 @@ const api: RelayApi = {
   switchTask: call('switchTask') as RelayApi['switchTask'],
   saveTaskContext: call('saveTaskContext') as RelayApi['saveTaskContext'],
   respondApproval: call('respondApproval') as RelayApi['respondApproval'],
+  resetAppGrants: call('resetAppGrants') as RelayApi['resetAppGrants'],
   updateProvider: call('updateProvider') as RelayApi['updateProvider'],
   setProviderKey: call('setProviderKey') as RelayApi['setProviderKey'],
   testProvider: call('testProvider') as RelayApi['testProvider'],
@@ -34,6 +46,7 @@ const api: RelayApi = {
   chooseDirectory: call('chooseDirectory') as RelayApi['chooseDirectory'],
   getSkillCatalog: call('getSkillCatalog') as RelayApi['getSkillCatalog'],
   readSkill: call('readSkill') as RelayApi['readSkill'],
+  readCatalogSkill: call('readCatalogSkill') as RelayApi['readCatalogSkill'],
   installSkill: call('installSkill') as RelayApi['installSkill'],
   installSkillFromFolder: call('installSkillFromFolder') as RelayApi['installSkillFromFolder'],
   importLocalSkills: call('importLocalSkills') as RelayApi['importLocalSkills'],
@@ -46,6 +59,12 @@ const api: RelayApi = {
   discardSkillDraft: call('discardSkillDraft') as RelayApi['discardSkillDraft'],
   addSkillSource: call('addSkillSource') as RelayApi['addSkillSource'],
   removeSkillSource: call('removeSkillSource') as RelayApi['removeSkillSource'],
+  listMemories: call('listMemories') as RelayApi['listMemories'],
+  saveMemory: call('saveMemory') as RelayApi['saveMemory'],
+  deleteMemory: call('deleteMemory') as RelayApi['deleteMemory'],
+  clearMemories: call('clearMemories') as RelayApi['clearMemories'],
+  undoMemory: call('undoMemory') as RelayApi['undoMemory'],
+  setTitleBarColor: call('setTitleBarColor') as RelayApi['setTitleBarColor'],
   onEvent(listener) {
     const fn = (_e: unknown, event: AppEvent) => listener(event);
     ipcRenderer.on('event', fn);

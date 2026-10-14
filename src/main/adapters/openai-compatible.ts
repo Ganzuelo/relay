@@ -8,8 +8,8 @@ const DEFAULT_BASE: Partial<Record<ProviderKind, string>> = { xai: 'https://api.
 
 function client(config: ProviderConfig, apiKey: string | undefined) {
   const baseURL = config.baseUrl || DEFAULT_BASE[config.kind];
-  if (config.kind === 'muse' && !baseURL) throw new Error('Set the Muse base URL in Connect apps first.');
-  if (!apiKey) throw new Error('Add an API key in Connect apps first.');
+  if (config.kind === 'muse' && !baseURL) throw new Error('Set the Muse base URL in Providers first.');
+  if (!apiKey) throw new Error('Add an API key in Providers first.');
   return new OpenAI({ apiKey, baseURL });
 }
 
@@ -24,7 +24,7 @@ function makeAdapter(kind: ProviderKind): ProviderAdapter {
       if (kind === 'muse' && config.protocol === 'anthropic') return anthropicAdapter.test(config, apiKey);
       try {
         const models: string[] = [];
-        for await (const m of client(config, apiKey).models.list()) models.push(m.id);
+        for await (const m of client(config, apiKey).models.list({ timeout: 20000, maxRetries: 0 })) models.push(m.id);
         return { ok: true, detail: `Connected. ${models.length} models available.`, models: models.sort() };
       } catch (e) {
         if (e instanceof OpenAI.AuthenticationError) return { ok: false, detail: 'The API key was rejected.' };
@@ -37,7 +37,7 @@ function makeAdapter(kind: ProviderKind): ProviderAdapter {
       const config = ctx.provider!;
       if (kind === 'muse' && config.protocol === 'anthropic') return anthropicAdapter.run(ctx);
       const model = ctx.bot.model || config.defaultModel;
-      if (!model) throw new Error('Choose a model for this provider in Connect apps, or set one on the agent.');
+      if (!model) throw new Error('Choose a model for this provider in Providers, or set one on the agent.');
       const api = client(config, ctx.apiKey);
       const turns = ctx.history
         .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.trim())

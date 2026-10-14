@@ -5,3 +5,8 @@ dist/
 .env.*
 !.env.example
 scratch/
+
+# Local research and agent handoff notes (reference material; never commit)
+research/
+HANDOFF*.md
+DESIGN.md

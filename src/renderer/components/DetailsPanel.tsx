@@ -7,12 +7,14 @@ import { usesAccount } from '../lib/providers';
 import { BotAvatar } from './BotAvatar';
 import { SkillsTab } from './Skills';
 import { RolePicker } from './Roles';
+import { ModelSelect } from './ModelSelect';
+import { RoutinesTab } from './Routines';
 
-type Tab = 'details' | 'skills' | 'library' | 'computer';
+type Tab = 'details' | 'routines' | 'skills' | 'library' | 'computer';
 
-interface Props { state: AppState; bot: Bot; messages: Message[]; onClose(): void; onOpenConnect(): void; onBrowseSkills(): void; onViewSkill(id: string): void }
+interface Props { state: AppState; bot: Bot; messages: Message[]; onClose(): void; onOpenConnect(): void; onBrowseSkills(): void; onViewSkill(id: string): void; onChoosePrimary(mode: 'intro' | 'choose'): void }
 
-export function DetailsPanel({ state, bot, messages, onClose, onOpenConnect, onBrowseSkills, onViewSkill }: Props) {
+export function DetailsPanel({ state, bot, messages, onClose, onOpenConnect, onBrowseSkills, onViewSkill, onChoosePrimary }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [editingAvatar, setEditingAvatar] = useState(false);
   return (
@@ -31,7 +33,7 @@ export function DetailsPanel({ state, bot, messages, onClose, onOpenConnect, onB
             <InlineEdit className="details__name" ariaLabel="Agent name" value={bot.name} placeholder="Name" onSave={name => name && api().updateBot(bot.id, { name })} />
             <RolePicker key={bot.id} state={state} bot={bot} />
             <div className="tabs" role="tablist">
-              {(['details', 'skills', 'library', 'computer'] as Tab[]).map(t => (
+              {(['details', 'routines', 'skills', 'library', 'computer'] as Tab[]).map(t => (
                 <button key={t} role="tab" aria-selected={tab === t} className={'tab' + (tab === t ? ' is-selected' : '')} onClick={() => setTab(t)}>
                   {t[0].toUpperCase() + t.slice(1)}
                 </button>
@@ -42,10 +44,11 @@ export function DetailsPanel({ state, bot, messages, onClose, onOpenConnect, onB
       </div>
       {!editingAvatar && (
         <div className="details__body">
-          {tab === 'details' && <DetailsTab state={state} bot={bot} onOpenConnect={onOpenConnect} />}
+          {tab === 'details' && <DetailsTab state={state} bot={bot} onOpenConnect={onOpenConnect} onChoosePrimary={onChoosePrimary} />}
           {tab === 'skills' && <SkillsTab state={state} bot={bot} onBrowse={onBrowseSkills} onView={onViewSkill} />}
+          {tab === 'routines' && <RoutinesTab state={state} bot={bot} />}
           {tab === 'library' && <LibraryTab messages={messages} />}
-          {tab === 'computer' && <ComputerTab state={state} bot={bot} />}
+          {tab === 'computer' && <ComputerTab bot={bot} />}
         </div>
       )}
     </aside>
@@ -138,15 +141,17 @@ function CustomColor({ value, onCommit }: { value: HexColor | null; onCommit(c: 
   );
 }
 
-function DetailsTab({ state, bot, onOpenConnect }: { state: AppState; bot: Bot; onOpenConnect(): void }) {
+function DetailsTab({ state, bot, onOpenConnect, onChoosePrimary }: { state: AppState; bot: Bot; onOpenConnect(): void; onChoosePrimary(mode: 'intro' | 'choose'): void }) {
   const [instructions, setInstructions] = useState(bot.instructions ?? '');
-  const [model, setModel] = useState(bot.model ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  useEffect(() => { setInstructions(bot.instructions ?? ''); setModel(bot.model ?? ''); setConfirmDelete(false); }, [bot.id]);
-  useEffect(() => { setModel(bot.model ?? ''); }, [bot.model]);
+  useEffect(() => { setInstructions(bot.instructions ?? ''); setConfirmDelete(false); }, [bot.id]);
   const info = RUNTIME_INFO[bot.runtime];
   const busy = bot.status === 'working' || bot.status === 'waiting';
   const ready = runtimeReady(state, bot.runtime);
+  const provider = state.providers[bot.runtime as keyof typeof state.providers];
+  const account = state.accounts[bot.runtime as keyof typeof state.accounts];
+  const modelConnection = JSON.stringify([bot.id, bot.runtime, provider?.authMode, provider?.baseUrl, provider?.protocol,
+    provider?.hasKey, provider?.status, account?.signedIn, account?.email]);
 
   return (
     <div className="details-tab">
@@ -165,11 +170,8 @@ function DetailsTab({ state, bot, onOpenConnect }: { state: AppState; bot: Bot; 
               <button className="pill-button pill-button--small" onClick={onOpenConnect}>Set up</button>
             </div>
           )}
-          <div className="settings-row">
-            <span>Model</span>
-            <input className="field field--compact" disabled={busy} value={model} placeholder="Default" aria-label="Model"
-              onChange={e => setModel(e.target.value)} onBlur={() => model !== (bot.model ?? '') && api().updateBot(bot.id, { model: model.trim() || undefined })} />
-          </div>
+          <ModelSelect key={modelConnection} runtime={bot.runtime} model={bot.model} disabled={busy}
+            onChange={model => api().updateBot(bot.id, { model })} />
           <div className="settings-row"><span>Permissions</span><Select ariaLabel="Agent permissions" disabled={busy} value={bot.permissions ?? 'standard'} options={[{ value: 'standard', label: 'Standard approvals' }, { value: 'read-only', label: 'Read only' }]} onChange={permissions => api().updateBot(bot.id, { permissions })} /></div>
           {info.kind === 'agent' && (
             <div className="settings-row">
@@ -198,13 +200,24 @@ function DetailsTab({ state, bot, onOpenConnect }: { state: AppState; bot: Bot; 
         </div>
       </section>
       <div className="details-tab__danger">
-        {confirmDelete ? (
+        {state.settings.primaryAgentId === bot.id ? (
+          // Grok Bot: the primary Bot can't be deleted, only replaced.
+          <>
+            <span className="text-secondary">{bot.name} is your primary agent.</span>
+            <button className="pill-button pill-button--small" onClick={() => onChoosePrimary('choose')}>Replace with a different agent</button>
+          </>
+        ) : confirmDelete ? (
           <>
             <span className="text-secondary">Delete {bot.name} and its chat history?</span>
             <button className="pill-button pill-button--small" onClick={() => setConfirmDelete(false)}>Cancel</button>
             <button className="pill-button pill-button--small pill-button--danger" onClick={() => api().deleteBot(bot.id)}>Delete</button>
           </>
-        ) : <button className="text-button text-button--danger" onClick={() => setConfirmDelete(true)}>Delete agent</button>}
+        ) : (
+          <>
+            <button className="text-button" onClick={() => api().setPrimaryAgent(bot.id)}>Make primary agent</button>
+            <button className="text-button text-button--danger" onClick={() => setConfirmDelete(true)}>Delete agent</button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -239,26 +252,16 @@ function LibraryTab({ messages }: { messages: Message[] }) {
   );
 }
 
-function ComputerTab({ state, bot }: { state: AppState; bot: Bot }) {
-  const info = RUNTIME_INFO[bot.runtime];
-  const avail = bot.runtime === 'codex' ? state.runtimes.codex : bot.runtime === 'claude-code' ? state.runtimes.claudeCode : null;
+/** Placeholder: watching an agent's computer isn't built yet. The working folder is set in the Details tab. */
+function ComputerTab({ bot }: { bot: Bot }) {
   return (
     <div className="computer">
       <div className="computer__screen">
         <Icon name="display" size={24} />
-        {info.kind === 'agent' ? (
-          <>
-            <div>{avail?.available ? 'This computer' : 'Not available'}</div>
-            <div className="text-tertiary">{avail?.available ? (bot.cwd || 'No folder chosen') : avail?.detail}</div>
-          </>
-        ) : (
-          <>
-            <div>No computer</div>
-            <div className="text-tertiary">{info.title} agents chat only. Choose Codex or Claude Code to work on files.</div>
-          </>
-        )}
+        <span className="chip">Coming soon</span>
+        <div className="text-tertiary">Watch {bot.name}'s screen while it works.</div>
       </div>
-      <div className="computer__caption">{bot.name}'s screen{avail?.version ? ` · ${avail.version}` : ''}</div>
+      <div className="computer__caption">{bot.name}'s screen</div>
     </div>
   );
 }

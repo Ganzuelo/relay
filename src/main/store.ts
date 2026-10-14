@@ -13,6 +13,7 @@ const secretsPath = () => path.join(dir(), 'secrets.json');
 
 export function defaultState(): AppState {
   return {
+    routines: [],
     mcpConnections: [],
     roles: starterRoles(),
     bots: [],
@@ -27,7 +28,8 @@ export function defaultState(): AppState {
     accounts: { openai: { signedIn: false, detail: 'Checking…' }, anthropic: { signedIn: false, detail: 'Checking…' } },
     skills: [],
     skillSources: [],
-    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '' },
+    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, primaryIntroSeen: false, memory: true },
+    memoryCount: 0,
   };
 }
 
@@ -37,6 +39,8 @@ export function loadState(): AppState {
     const saved = JSON.parse(fs.readFileSync(statePath(), 'utf8')) as Partial<AppState>;
     // Runtime detection and account status are always read live, never trusted from disk.
     const state: AppState = { ...base, ...saved, runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
+    // Profiles from before onboarding existed already have their agents; don't walk them through it again.
+    if (saved.settings?.onboarded === undefined && state.bots.length) state.settings.onboarded = true;
     // Legacy labels become ad-hoc templates without changing runtime, instructions, skills or permissions.
     for (const bot of state.bots) if (bot.label.trim() && !bot.role) {
       let role = state.roles.find(r => roleTitleKey(r.title) === roleTitleKey(bot.label));
@@ -49,6 +53,10 @@ export function loadState(): AppState {
     }
     for (const connection of state.mcpConnections) { connection.status = connection.enabled ? 'untested' : 'disabled'; connection.detail = undefined; }
     initializeSessions(state);
+    state.routines = (state.routines ?? []).filter(r => state.bots.some(b => b.id === r.botId));
+    for (const routine of state.routines) for (const run of routine.runs) if (run.status === 'running') {
+      run.status = 'stopped'; run.finishedAt = Date.now(); run.detail = 'Relay closed during this run.';
+    }
     // A restart ends every in-flight run; never show a stale "working" state.
     for (const bot of state.bots) if (bot.status === 'working' || bot.status === 'waiting') bot.status = 'idle';
     for (const list of Object.values(state.messages)) for (const m of list) {

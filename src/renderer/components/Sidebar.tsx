@@ -1,7 +1,11 @@
+import { useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AppState, Bot } from '../../shared/types';
-import { Icon } from '../lib/ui';
+import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
-import { providerConnected } from '../lib/providers';
+import { PrimaryStar } from './PrimaryAgent';
+import { UserAvatar } from './UserAvatar';
+import { Menu, type MenuItem } from './Menu';
+import { Modal } from './Modal';
 
 function preview(state: AppState, bot: Bot) {
   if (bot.status === 'working') return 'Working…';
@@ -22,16 +26,57 @@ interface Props {
   onSearch(): void;
   onNewChat(): void;
   onAccount(anchor: HTMLElement): void;
-  onConnectApps(): void;
+  /** Mark an agent unread; the open chat keeps it unread until the user opens it again. */
+  onMarkUnread(id: string): void;
+  onChoosePrimary(mode: 'intro' | 'choose'): void;
 }
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAccount, onConnectApps }: Props) {
-  const bots = [...state.bots].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-  const connected = [
-    state.runtimes.claudeCode.available && 'claude-code',
-    state.runtimes.codex.available && 'codex',
-    ...Object.values(state.providers).filter(p => providerConnected(state, p.kind)).map(p => p.kind),
-  ].filter(Boolean) as string[];
+type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
+
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAccount, onMarkUnread, onChoosePrimary }: Props) {
+  // Grok Bot pins the primary Bot; pinned agents follow it, then the rest by recent activity.
+  const primary = state.settings.primaryAgentId;
+  const rank = (b: Bot) => (b.id === primary ? 2 : b.pinned ? 1 : 0);
+  const bots = [...state.bots].sort((a, b) => rank(b) - rank(a) || b.lastActivityAt - a.lastActivityAt);
+  const lastPinned = bots.findLastIndex(b => rank(b) > 0);
+  const [menu, setMenu] = useState<RowMenu | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Bot | null>(null);
+
+  // Right-click, Shift+F10 or the Menu key opens the agent's menu (Grok Bot's sidebar context menu).
+  const openMenu = (bot: Bot, e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    setMenu({ botId: bot.id, anchor: e.currentTarget, point: { x: e.clientX, y: e.clientY } });
+  };
+  const menuKey = (bot: Bot, e: KeyboardEvent<HTMLElement>) => {
+    if (!(e.shiftKey && e.key === 'F10') && e.key !== 'ContextMenu') return;
+    e.preventDefault();
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu({ botId: bot.id, anchor: e.currentTarget, point: { x: r.left + 24, y: r.bottom - 6 } });
+  };
+  const items = (bot: Bot): MenuItem[] => {
+    const isPrimary = bot.id === primary;
+    const busy = bot.status === 'working' || bot.status === 'waiting';
+    const pin: MenuItem[] = isPrimary ? [] : [{ label: bot.pinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateBot(bot.id, { pinned: !bot.pinned }); } }];
+    const makePrimary: MenuItem[] = isPrimary ? [] : [{ label: 'Make primary agent', onSelect: () => { api().setPrimaryAgent(bot.id); } }];
+    return [
+      ...pin,
+      bot.unread
+        ? { label: 'Mark as read', onSelect: () => { api().markRead(bot.id); } }
+        : { label: 'Mark as unread', onSelect: () => onMarkUnread(bot.id) },
+      { separator: true },
+      { label: 'Rename', onSelect: () => setRenaming(bot.id) },
+      { label: 'New task', disabled: busy, hint: busy ? `${bot.name} is working. Stop it first.` : undefined,
+        onSelect: () => { onSelect(bot.id); api().startTask(bot.id, false); } },
+      ...makePrimary,
+      { separator: true },
+      isPrimary
+        ? { label: 'Replace with a different agent', onSelect: () => onChoosePrimary('choose') }
+        : { label: 'Delete agent…', danger: true, onSelect: () => setDeleting(bot) },
+    ];
+  };
+  const menuBot = menu && state.bots.find(b => b.id === menu.botId);
+
   return (
     <aside className="sidebar">
       <div className="sidebar__header">
@@ -39,41 +84,97 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
         <button className="icon-button" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" /></button>
       </div>
       <nav className="sidebar__list" aria-label="Agents">
-        {bots.map(bot => {
-          const text = preview(state, bot);
+        {bots.map((bot, i) => {
+          const avatar = (
+            <span className="bot-row__avatar">
+              <BotAvatar bot={bot} messages={state.messages[bot.id]} size={36} />
+              {bot.id === primary && <PrimaryStar />}
+            </span>
+          );
+          // A hairline separates the primary and pinned agents from the rest.
+          const divider = i === lastPinned && i < bots.length - 1 ? <div className="sidebar__divider" role="separator" /> : null;
+          if (renaming === bot.id) return (
+            <div key={bot.id}>
+              <div className={'bot-row is-renaming' + (bot.id === selectedId ? ' is-selected' : '')}>
+                {avatar}
+                <RenameField bot={bot} onDone={() => setRenaming(null)} />
+              </div>
+              {divider}
+            </div>
+          );
           return (
-            <button key={bot.id} className={'bot-row' + (bot.id === selectedId ? ' is-selected' : '')} onClick={() => onSelect(bot.id)}
-              aria-label={bot.name + (bot.unread ? ', Unread activity' : '')}>
-              <span className="bot-row__avatar">
-                <BotAvatar bot={bot} messages={state.messages[bot.id]} size={36} />
-              </span>
-              <span className="bot-row__text">
-                <span className="bot-row__title">
-                  <span className="bot-row__name">{bot.name}</span>
-                  {bot.label && <span className="chip">{bot.label}</span>}
+            <div key={bot.id}>
+              <button className={'bot-row' + (bot.id === selectedId ? ' is-selected' : '') + (menu?.botId === bot.id ? ' is-menu-open' : '')} onClick={() => onSelect(bot.id)}
+                onContextMenu={e => openMenu(bot, e)} onKeyDown={e => menuKey(bot, e)} aria-haspopup="menu"
+                aria-label={bot.name + (bot.id === primary ? ', Primary agent' : bot.pinned ? ', Pinned' : '') + (bot.unread ? ', Unread activity' : '')}>
+                {avatar}
+                <span className="bot-row__text">
+                  <span className="bot-row__title">
+                    <span className="bot-row__name">{bot.name}</span>
+                    {bot.label && <span className="chip">{bot.label}</span>}
+                  </span>
+                  <span className={'bot-row__preview' + (bot.status === 'error' ? ' is-error' : '')}>{preview(state, bot)}</span>
                 </span>
-                <span className={'bot-row__preview' + (bot.status === 'error' ? ' is-error' : '')}>{text}</span>
-              </span>
-              {bot.unread && bot.id !== selectedId && <span className="unread-dot" />}
-            </button>
+                {bot.unread && (bot.id !== selectedId || bot.status === 'idle') && <span className="unread-dot" />}
+              </button>
+              {divider}
+            </div>
           );
         })}
         {bots.length === 0 && <p className="sidebar__empty">No agents yet. Press + to create one.</p>}
       </nav>
       <div className="sidebar__footer">
         <button className="account-button" aria-label="Open account menu" onClick={e => onAccount(e.currentTarget)}>
-          <span className="account-button__initial">{(state.settings.userName || '?').slice(0, 1).toUpperCase()}</span>
-        </button>
-        <button className="connect-apps" onClick={onConnectApps}>
-          <span>Connect apps</span>
-          {connected.length > 0 && (
-            <span className="connect-apps__logos">
-              {connected.slice(0, 3).map(k => <ProviderMark key={k} kind={k} size={18} />)}
-            </span>
-          )}
+          <UserAvatar settings={state.settings} size={36} />
+          <span className="account-button__text">
+            <span className="account-button__name">{state.settings.userName || 'You'}</span>
+            {state.settings.userOrg && <span className="account-button__org">{state.settings.userOrg}</span>}
+          </span>
         </button>
       </div>
+      {menu && menuBot && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={220}
+        items={items(menuBot)} onClose={() => {
+          // Return focus to the row only if closing the menu left it nowhere (Escape or a menu item), not after a click elsewhere.
+          const anchor = menu.anchor;
+          requestAnimationFrame(() => { if (document.activeElement === document.body && anchor.isConnected) anchor.focus(); });
+          setMenu(null);
+        }} />}
+      {deleting && <DeleteAgentDialog bot={deleting} onClose={() => setDeleting(null)} />}
     </aside>
+  );
+}
+
+/** Renames an agent in place: Enter or leaving the field saves, Escape cancels. */
+function RenameField({ bot, onDone }: { bot: Bot; onDone(): void }) {
+  const [name, setName] = useState(bot.name);
+  const [done, setDone] = useState(false);
+  const finish = (save: boolean) => {
+    if (done) return;
+    setDone(true);
+    const next = name.trim().slice(0, 40);
+    if (save && next && next !== bot.name) api().updateBot(bot.id, { name: next }).catch(() => {});
+    onDone();
+  };
+  return (
+    <input className="field bot-row__rename" autoFocus value={name} maxLength={40} aria-label={`Rename ${bot.name}`}
+      onFocus={e => e.currentTarget.select()} onChange={e => setName(e.target.value)} onBlur={() => finish(true)}
+      onKeyDown={e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') { e.preventDefault(); finish(false); } }} />
+  );
+}
+
+function DeleteAgentDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
+  const [error, setError] = useState('');
+  const remove = () => api().deleteBot(bot.id).then(onClose, e => setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')));
+  return (
+    <Modal className="confirm-dialog" onClose={onClose} ariaLabel={`Delete ${bot.name}`}>
+      <h2 className="confirm-dialog__title">Delete {bot.name}?</h2>
+      <p className="confirm-dialog__text">This removes the agent and its chat history from Relay. Memories it saved stay in Settings › Memory.</p>
+      {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+      <div className="confirm-dialog__actions">
+        <button className="pill-button" autoFocus onClick={onClose}>Cancel</button>
+        <button className="pill-button pill-button--danger" onClick={remove}>Delete</button>
+      </div>
+    </Modal>
   );
 }
 

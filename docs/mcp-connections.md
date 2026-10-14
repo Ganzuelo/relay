@@ -2,6 +2,22 @@
 
 Open **Connect Apps > Add MCP server**. Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection.
 
+## Suggested services
+
+Connect Apps lists **Suggested** services above the provider cards (`src/shared/mcpPresets.ts`). Each opens a guided setup: browser sign-in for OAuth services, one token field for token services, or a single Connect for public/local ones. Connections remember their `presetId`, and added services leave the Suggested list.
+
+To add a suggested service, append an entry to `MCP_PRESETS`:
+
+- `auth: 'oauth'` only if the server advertises dynamic client registration. Check with an unauthenticated POST to the MCP URL: it should return 401, and the authorization server metadata should include `registration_endpoint`. Linear, Notion, Atlassian, Sentry, Vercel, Supabase, Canva, Zapier, monday.com, Intercom, Webflow and PayPal did on 2026-10-13. GitHub, Stripe and Asana did not.
+- `auth: 'token'` with `token: { label, header, prefix?, help, optional? }` when the service takes a pasted key (GitHub, Stripe).
+- `auth: 'none'` for public servers, or `transport: 'stdio'` with `command`/`args` for local ones.
+
+## Browser sign-in (OAuth)
+
+Choose **Sign in with browser** as the authentication for a remote server (or use a suggested OAuth service). Relay uses the MCP SDK's OAuth client: protected-resource and authorization-server discovery, dynamic client registration, PKCE (S256) and refresh. Relay opens the sign-in page in your default browser and listens once on `http://127.0.0.1:<port>/oauth/callback` for the redirect, checking the state value. The port is reused so the registered redirect stays valid; if it is taken, Relay registers again. Sign-in times out after 5 minutes and can be cancelled.
+
+Client registration and tokens are stored encrypted under `mcp-oauth:<id>` in Relay's secrets and scrubbed from server text. Background use refreshes expired tokens silently but never opens a browser: if the session cannot be refreshed, the connection shows "Sign in required". Only `https:` (or local `http:`) sign-in pages are opened. Sign out drops tokens but keeps the client registration. Changing the server URL or authentication mode, or removing the connection, deletes the session.
+
 ## Remote HTTP
 
 Use the service's Streamable HTTP MCP endpoint (normally ending in `/mcp`). Use HTTPS; HTTP is allowed for localhost testing. Enter authentication in the Headers JSON field, for example:
@@ -38,7 +54,7 @@ Discovery does not call service tools. Servers connect lazily, share one connect
 
 ## Current boundaries
 
-This version supports MCP tools over stdio and Streamable HTTP, including text/structured and other MCP tool-result content. Browser OAuth, legacy SSE transport, MCP resource/prompt browsing, server-initiated sampling/elicitation, and direct API-agent tool loops are not implemented. Services requiring browser sign-in cannot yet connect unless they also offer supported token/header authentication.
+This version supports MCP tools over stdio and Streamable HTTP, with header/token or browser OAuth authentication, including text/structured and other MCP tool-result content. OAuth requires dynamic client registration (no pre-registered client IDs or client-ID metadata documents yet). Legacy SSE transport, MCP resource/prompt browsing, server-initiated sampling/elicitation, and direct API-agent tool loops are not implemented.
 
 Verified with real local HTTP/stdio MCP fixtures, Relay's MCP bridge and coordinator approvals, plus isolated Electron UI/encryption/restart tests. No real third-party account or paid agent invocation was used.
 

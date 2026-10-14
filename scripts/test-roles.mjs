@@ -28,7 +28,7 @@ await build({
     b.onResolve({filter:/^electron$/},()=>({path:'electron',namespace:'offline'}));
     b.onResolve({filter:/^\.\/adapters\/(codex|claude-code|anthropic|openai-compatible)$/},()=>({path:'adapters',namespace:'offline'}));
     b.onLoad({filter:/.*/,namespace:'offline'},args=>({contents:args.path==='electron'
-      ? 'export const app={getPath:()=>globalThis.__rolesProfile}; export const safeStorage={};' : adapterStub,loader:'js'}));
+      ? 'export const app={getPath:()=>globalThis.__rolesProfile}; export const protocol={}; export const safeStorage={};' : adapterStub,loader:'js'}));
   }}],
 });
 const require=createRequire(import.meta.url);

@@ -5,7 +5,7 @@ import { api, Icon } from '../lib/ui';
 import { providerConnected, usesAccount } from '../lib/providers';
 import { Select } from './controls';
 import { Modal } from './Modal';
-import { McpCards, McpDetail } from './McpConnections';
+import { McpCards, McpDetail, presetFor } from './McpConnections';
 import { ProviderMark } from './Sidebar';
 
 const DOCS: Record<RuntimeKind, string> = {
@@ -17,7 +17,10 @@ const DOCS: Record<RuntimeKind, string> = {
   'muse': '',
 };
 
-export function ConnectApps({ state, onClose, initial, onBrowseSkills }: { state: AppState; onClose(): void; initial?: RuntimeKind; onBrowseSkills(): void }) {
+export type ConnectView = 'providers' | 'connectors';
+
+/** Providers (agent runtimes and model providers) or Connectors (MCP services), each opened from the account menu. */
+export function ConnectDialog({ state, view, onClose, initial }: { state: AppState; view: ConnectView; onClose(): void; initial?: RuntimeKind }) {
   const [detail, setDetail] = useState<RuntimeKind | null>(initial ?? null);
   const [mcpDetail, setMcpDetail] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -25,33 +28,39 @@ export function ConnectApps({ state, onClose, initial, onBrowseSkills }: { state
   const all = Object.keys(RUNTIME_INFO) as RuntimeKind[];
   const connected = all.filter(status);
   const match = (k: RuntimeKind) => !query || (RUNTIME_INFO[k].title + ' ' + RUNTIME_INFO[k].description).toLowerCase().includes(query.toLowerCase());
+  const title = view === 'providers' ? 'Providers' : 'Connectors';
+  const connectedCount = view === 'providers' ? connected.length : state.mcpConnections.filter(c => c.status === 'connected').length;
 
   return (
-    <Modal className="connect" onClose={onClose} ariaLabel="Connect Apps">
-      {mcpDetail ? <McpDetail key={mcpDetail} state={state} connection={state.mcpConnections.find(c => c.id === mcpDetail)} onSaved={setMcpDetail} onBack={() => setMcpDetail(null)} /> : detail ? <Detail state={state} kind={detail} onBack={() => setDetail(null)} onClose={onClose} /> : (
+    <Modal className="connect" onClose={onClose} ariaLabel={title}>
+      {mcpDetail ? (() => {
+        const connection = state.mcpConnections.find(c => c.id === mcpDetail);
+        const preset = presetFor(mcpDetail.startsWith('preset:') ? mcpDetail.slice(7) : connection?.presetId);
+        return <McpDetail key={mcpDetail} state={state} connection={connection} preset={preset} onSaved={setMcpDetail} onBack={() => setMcpDetail(null)} />;
+      })() : detail ? <Detail state={state} kind={detail} onBack={() => setDetail(null)} onClose={onClose} /> : (
         <>
           <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
           <div className="connect__header">
-            <h2 className="connect__title">Connect Apps</h2>
+            <h2 className="connect__title">{title}</h2>
             <span className="connect__count">
-              <span className="connect__count-logos">{connected.slice(0, 4).map(k => <ProviderMark key={k} kind={k} size={16} />)}</span>
-              {connected.length + state.mcpConnections.filter(c => c.status === 'connected').length} connected
+              {view === 'providers' && <span className="connect__count-logos">{connected.slice(0, 4).map(k => <ProviderMark key={k} kind={k} size={16} />)}</span>}
+              {connectedCount} connected
             </span>
           </div>
           <div className="connect__search-row">
             <label className="search-field">
               <Icon name="search" size={14} />
-              <input placeholder="Search agents, providers and services" value={query} onChange={e => setQuery(e.target.value)} />
+              <input placeholder={view === 'providers' ? 'Search runtimes and model providers' : 'Search connectors'} value={query} onChange={e => setQuery(e.target.value)} />
             </label>
           </div>
           <div className="connect__scroll">
-            <McpCards state={state} query={query} onOpen={setMcpDetail} />
-            {(['agent', 'api'] as const).map(group => {
+            {view === 'connectors' && <McpCards state={state} query={query} onOpen={setMcpDetail} />}
+            {view === 'providers' && (['agent', 'api'] as const).map(group => {
               const items = all.filter(k => RUNTIME_INFO[k].kind === group && match(k));
               if (!items.length) return null;
               return (
                 <section key={group} className="connect__section">
-                  <h3 className="connect__section-title">{group === 'agent' ? 'Agents' : 'Model providers'}</h3>
+                  <h3 className="connect__section-title">{group === 'agent' ? 'Agent runtimes' : 'Model providers'}</h3>
                   <div className="connect__grid">
                     {items.map(k => (
                       <div key={k} className={'app-card' + (RUNTIME_INFO[k].comingSoon ? ' is-soon' : '')}>
@@ -71,23 +80,6 @@ export function ConnectApps({ state, onClose, initial, onBrowseSkills }: { state
                 </section>
               );
             })}
-            {(!query || 'skills skill library'.includes(query.toLowerCase())) && (
-              <section className="connect__section">
-                <h3 className="connect__section-title">Skills</h3>
-                <div className="connect__grid">
-                  <div className="app-card">
-                    <button className="app-card__main" aria-label="Open skill library" onClick={onBrowseSkills}>
-                      <span className="skill-glyph skill-glyph--lg"><Icon name="cube" size={20} /></span>
-                      <span className="app-card__text">
-                        <span className="app-card__name">Skill library</span>
-                        <span className="app-card__desc">{state.skills.filter(k => k.status === 'active').length} installed · catalogs from {state.skillSources.map(k => k.label).join(', ')}</span>
-                      </span>
-                    </button>
-                    <button className="pill-button pill-button--small" onClick={onBrowseSkills}>Browse</button>
-                  </div>
-                </div>
-              </section>
-            )}
           </div>
         </>
       )}

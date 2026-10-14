@@ -1,5 +1,5 @@
-// Relay's local MCP server: the single channel Relay uses to give agents its own tools (skills now,
-// handoffs later). Listens on 127.0.0.1 only; each agent gets an unguessable token in its URL, which is
+// Relay's local MCP server: the single channel Relay uses to give agents its own tools (skills, apps,
+// views, and messaging other agents). Listens on 127.0.0.1 only; each agent gets an unguessable token in its URL, which is
 // also how Relay knows which agent is calling.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { ConnectionService } from './connections';
 import { RENDER_UI_DESCRIPTION } from './intelligentUi';
 import { z } from 'zod';
+import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine } from '../shared/types';
 
 export interface RelayToolHost {
   agentName(agentId: string): string | undefined;
@@ -24,13 +25,52 @@ export interface UiToolHost {
   renderUi(agentId: string, view: { title: string; html: string; css?: string; js?: string; height?: number }): string;
 }
 
+/** Agent-to-agent messages: what an @mention of another agent turns into. */
+export interface AgentToolHost {
+  routines?: { list(botId: string): Routine[] };
+  manageRoutine?(botId: string, action: 'save' | 'pause' | 'resume' | 'delete', input?: RoutineInput, id?: string): Promise<unknown>;
+  listAgents(agentId: string): { id: string; name: string; role?: string; busy: boolean }[];
+  messageAgent(agentId: string, target: string, message: string, signal?: AbortSignal): Promise<string>;
+  messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
+  notifyUser(agentId: string, message: string): string;
+}
+
+/** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
+export interface MemoryToolHost {
+  enabled(agentId: string): boolean;
+  remember(agentId: string, p: { content: string; category?: MemoryCategory; about?: string[]; private?: boolean }): string;
+  recall(agentId: string, p: { query?: string; about?: string; limit?: number }): string;
+  updateMemory(agentId: string, p: { id: number; content: string; reason: string }): string;
+  forgetMemory(agentId: string, p: { id: number; reason: string }): string;
+  rateMemory(agentId: string, p: { id: number; helpful: boolean }): string;
+}
+
+/** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
+const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'manage_routine']);
+
 export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: (e as Error).message || String(e) }], isError: true });
 
-function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService, ui?: UiToolHost) {
+function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService, ui?: UiToolHost, agents?: AgentToolHost, memory?: MemoryToolHost) {
   const server = new McpServer({ name: 'relay', version: '0.1.0' });
+  if (agents?.routines && agents.manageRoutine) {
+    server.registerTool('list_routines', {
+      description: 'List your Relay routines, schedules, enabled status and recent runs.', inputSchema: {}, annotations: { readOnlyHint: true },
+    }, async () => { try { return text(JSON.stringify(agents.routines!.list(agentId))); } catch (e) { return fail(e); } });
+    server.registerTool('manage_routine', {
+      description: 'Create or edit a routine (save), or pause, resume or delete an existing routine. Always asks the user for approval. Use id when editing. Calendar schedules use five-field cron plus IANA timezone; intervals are elapsed minutes; once is a future Unix timestamp in milliseconds. Webhooks are local to this computer. Scheduled runs require Relay to remain open.',
+      inputSchema: {
+        action: z.enum(['save', 'pause', 'resume', 'delete']), id: z.string().optional(),
+        input: z.object({ name: z.string().max(100), prompt: z.string().max(14000), enabled: z.boolean(), trigger: z.discriminatedUnion('type', [
+          z.object({ type: z.literal('cron'), expression: z.string(), timezone: z.string() }),
+          z.object({ type: z.literal('interval'), minutes: z.number().int().min(1).max(525600) }),
+          z.object({ type: z.literal('once'), at: z.number() }), z.object({ type: z.literal('webhook') }),
+        ]) }).optional(),
+      },
+    }, async ({ action, input, id }) => { try { return text(JSON.stringify(await agents.manageRoutine!(agentId, action, input, id))); } catch (e) { return fail(e); } });
+  }
 
   server.registerTool('list_skills', {
     description: 'List the skills enabled for you in Relay (name and when to use each).',
@@ -81,6 +121,66 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: { connectionId: z.string(), tool: z.string(), arguments: z.record(z.string(), z.unknown()) } },
       async ({ connectionId, tool, arguments: args }) => { try { return await connections.callTool(agentId, connectionId, tool, args); } catch (e) { return fail(e); } });
   }
+  if (agents) {
+    server.registerTool('list_agents', {
+      description: 'List the other agents on your Relay team: id, name, role, and whether they are busy right now.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    }, async () => text(JSON.stringify(agents.listAgents(agentId))));
+    server.registerTool('message_agent', {
+      description: "Ask another agent on your Relay team and wait for its reply. Use it when the user @mentions an agent. The other agent can't see your chat, so include the context it needs. Messaging an agent the user didn't mention asks the user for approval first.",
+      inputSchema: {
+        agent: z.string().describe('Agent name (as mentioned, without @) or id from list_agents'),
+        message: z.string().describe('What you need from them, with the relevant context'),
+      },
+    }, async ({ agent, message }, extra) => { try { return text(await agents.messageAgent(agentId, agent, message, extra.signal)); } catch (e) { return fail(e); } });
+    server.registerTool('message_agents', {
+      description: 'Ask several agents on your Relay team at once (in parallel) and wait for all their replies. Use it to split work across agents whose roles fit each part. Each message must stand on its own: the agents cannot see your chat or each other.',
+      inputSchema: {
+        requests: z.array(z.object({
+          agent: z.string().describe('Agent name (without @) or id from list_agents'),
+          message: z.string().describe('What you need from this agent, with the relevant context'),
+        })).min(1).max(5).describe('One request per agent (up to 5, each agent once)'),
+      },
+    }, async ({ requests }, extra) => { try { return text(await agents.messageAgents(agentId, requests, extra.signal)); } catch (e) { return fail(e); } });
+    server.registerTool('notify_user', {
+      description: "Ping the user: a desktop notification from you that opens your chat in Relay. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
+      inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
+    }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
+  }
+  if (memory?.enabled(agentId)) {
+    const run = (fn: () => string) => { try { return text(fn()); } catch (e) { return fail(e); } };
+    server.registerTool('remember', {
+      description: "Save one durable fact to Relay memory so you and the other agents know it in later chats and tasks: the user's preferences, decisions, project facts, people, corrections. Write it so it makes sense without this chat. Never save credentials or one-off task details. The user sees a card and can undo it.",
+      inputSchema: {
+        content: z.string().describe('One self-contained statement, e.g. "Josh wants Relay to use system fonts only, never the X font."'),
+        category: z.enum(MEMORY_CATEGORIES).optional().describe('preference (how the user likes things), project, decision, person, or general'),
+        about: z.array(z.string()).max(8).optional().describe('Names of the people, projects or tools this is about, e.g. ["Relay"]'),
+        private: z.boolean().optional().describe('Only you will see it (default: shared with the whole team)'),
+      },
+    }, async p => run(() => memory.remember(agentId, p)));
+    server.registerTool('recall', {
+      description: 'Search Relay memory for facts saved earlier by you, the user or other agents. Relevant memories are already shown at the start of each turn; use this to look further. Pass about to list everything about one person, project or tool.',
+      inputSchema: {
+        query: z.string().optional().describe('What you want to know, in a few words'),
+        about: z.string().optional().describe('A name, e.g. "Relay"'),
+        limit: z.number().int().min(1).max(30).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    }, async p => run(() => memory.recall(agentId, p)));
+    server.registerTool('update_memory', {
+      description: 'Correct a memory that is outdated or wrong (by its #id). The user sees the change and can undo it. Memories the user wrote or pinned can only be changed by the user.',
+      inputSchema: { id: z.number().int(), content: z.string().describe('The corrected statement'), reason: z.string().describe('What changed') },
+    }, async p => run(() => memory.updateMemory(agentId, p)));
+    server.registerTool('forget_memory', {
+      description: 'Delete a memory (by its #id) that is wrong, obsolete or that the user asked you to forget. The user sees it and can undo it.',
+      inputSchema: { id: z.number().int(), reason: z.string() },
+    }, async p => run(() => memory.forgetMemory(agentId, p)));
+    server.registerTool('rate_memory', {
+      description: 'After relying on a memory, say whether it was accurate and useful. Helpful memories gain trust; unhelpful ones lose it and stop being shown.',
+      inputSchema: { id: z.number().int(), helpful: z.boolean() },
+    }, async p => run(() => memory.rateMemory(agentId, p)));
+  }
   if (ui?.enabled(agentId)) {
     server.registerTool('render_ui', {
       description: RENDER_UI_DESCRIPTION,
@@ -101,7 +201,7 @@ export class RelayMcp {
   private port = 0;
   private tokens = new Map<string, string>(); // token -> agentId
 
-  constructor(private host: RelayToolHost, private connections?: ConnectionService, private ui?: UiToolHost) {}
+  constructor(private host: RelayToolHost, private connections?: ConnectionService, private ui?: UiToolHost, private agents?: AgentToolHost, private memory?: MemoryToolHost) {}
 
   async start() {
     this.server = http.createServer((req, res) => this.handle(req, res).catch(err => {
@@ -131,8 +231,11 @@ export class RelayMcp {
     for await (const c of req) { size += c.length; if (size > 1024 * 1024) { res.writeHead(413); res.end(); return; } chunks.push(c as Buffer); }
     let body: unknown;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400); res.end('Invalid JSON'); return; }
-    const server = buildServer(this.host, agentId, this.connections, this.ui);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    const server = buildServer(this.host, agentId, this.connections, this.ui, this.agents, this.memory);
+    const call = body as { method?: unknown; params?: { name?: unknown } } | null;
+    const longRunning = call?.method === 'tools/call' && LONG_RUNNING_TOOLS.has(String(call.params?.name));
+    // Streamed responses send headers at once and keep-alive comments every 15 s, so HTTP clients don't time out.
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: !longRunning });
     res.on('close', () => { transport.close(); server.close(); });
     await server.connect(transport);
     await transport.handleRequest(req, res, body);

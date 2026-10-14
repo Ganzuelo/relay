@@ -1,51 +1,105 @@
 # Relay
 
-Relay is a desktop clone of the Grok Bot (0.70.2) interface that runs your own agents and model providers.
+<img src="assets/icon.png" alt="" width="64" align="right">
 
-## Run
+Relay is a desktop workspace for your AI agents. Create a team of agents, give each one a role, a runtime and its own skills, and let them work for you and with each other, all on your own computer.
+
+Agents run on **Claude Code** and **Codex** locally, or chat through your **Claude** and **ChatGPT** subscriptions. API keys are optional.
+
+## Features
+
+- **Agents with roles.** Name an agent, pick its look, assign a role (Product Designer, Software Engineer, Researcher, Reviewer, Operations, or your own), and choose its runtime, model, permissions and working folder.
+- **Runtimes and providers.** Claude Code (Agent SDK) and Codex (`codex app-server`) run with your own sign-ins; Claude and OpenAI chat through your subscription or an API key. Tool use surfaces as Allow/Decline cards.
+- **Team work.** @mention another agent to ask it something, or let your primary agent split work across the team. Agents can ping you with desktop notifications.
+- **Skills.** Agent Skills (`SKILL.md` folders) from built-in catalogs, any Git repo or your local skill folders. Agents suggest skills for their role and can draft new ones for your approval. Skills live only in Relay's own folder.
+- **Memory.** Agents save durable facts (your preferences, decisions, project details) to a shared local memory and get the relevant ones at the start of each turn. Every save shows a card you can undo; review, edit, pin or turn memory off in Settings › Memory.
+- **Connectors.** Connect MCP servers (suggested services or your own, over HTTP or stdio, with browser sign-in or tokens) and choose which agents can use them. Every call asks for approval.
+- **Routines.** Schedules, one-time reminders, intervals and authenticated local webhooks that run an agent while Relay is open.
+- **Tasks.** Each agent keeps separate task sessions with checkpoints, so you can start fresh or continue with context.
+- **Interactive answers.** Agents can answer with sandboxed interactive views (charts, calculators, diagrams).
+
+Everything is stored on your computer in `%APPDATA%\Relay\relay\`. API keys and connector credentials are encrypted with the operating system's keychain.
+
+## Requirements
+
+- Windows 10/11 (the app is built with Electron; macOS and Linux are untested)
+- Node.js 22 or newer and npm
+- Optional: [Claude Code](https://code.claude.com) and/or the [Codex CLI](https://developers.openai.com/codex), installed and signed in, for local agent runtimes
+
+## Getting started
 
 ```powershell
-npm install            # first time; approve install scripts for electron and esbuild if npm asks
-npm start              # build, then launch
-npm run dev            # Vite dev server + Electron, hot reload for the UI
-npm run typecheck
+npm install
+npm start
 ```
 
-## What works
+npm 12 blocks install scripts by default. After a fresh install, approve and rebuild Electron and esbuild once:
 
-| Runtime | How it connects | Verified |
-| --- | --- | --- |
-| Claude Code | `@anthropic-ai/claude-agent-sdk`, your local Claude sign-in. Tool permissions surface as Allow/Decline cards. Session resumes by id. | Reply, tool call, approval allow/deny |
-| Codex | `codex app-server` over stdio JSON-RPC, your local Codex sign-in. Command/file approvals surface as cards. Thread resumes by id. | Reply |
-| Claude | **Claude account (default):** your Claude subscription through Claude Code, tools off. **API key (optional):** Anthropic Messages API, streaming. | Account sign-in detected (Pro); chat not yet sent. API key mode untested |
-| OpenAI | **ChatGPT account (default):** Sign in with ChatGPT in Connect apps; chats run through Codex with a read-only sandbox. Shares the Codex CLI's sign-in. **API key (optional):** Responses API, streaming. | Account sign-in and chat working (confirmed by user). API key mode untested |
-| Grok (xAI) | **Coming soon** (shown disabled). Adapter exists: OpenAI-compatible Responses API at `https://api.x.ai/v1`. | On hold |
-| Muse | **Coming soon** (shown disabled). Adapter exists: base URL + protocol (OpenAI Chat, OpenAI Responses, or Anthropic Messages). | On hold — needs Muse's API details |
+```powershell
+npm install-scripts approve electron esbuild
+npm rebuild electron esbuild
+```
 
-To enable Grok or Muse later, remove `comingSoon: true` from their entries in `src/shared/types.ts`.
+On first launch Relay walks you through creating your first agent and connecting a runtime.
 
-Set a Bot's runtime, model, working folder and instructions in its details panel (click the name pill at the top of the chat). Connect providers from **Connect apps**.
+## Development
 
-## Layout
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Vite dev server + Electron with hot reload for the UI |
+| `npm start` | Build, then launch |
+| `npm run build` | Bundle the main process (esbuild) and renderer (Vite) into `dist/` |
+| `npm run typecheck` | TypeScript check |
+| `npm run icons` | Regenerate `assets/icon.png` and `assets/icon.ico` from `assets/icon.svg` |
 
-- `src/main/` — Electron main process: `coordinator.ts` (state, runs, approvals), `store.ts` (JSON state + safeStorage keys in `%APPDATA%/Relay/relay/` (migrated automatically from the old `Grok Clone` folder)), `adapters/` (one per runtime).
-- `src/preload/` — the typed `window.relay` bridge.
-- `src/renderer/` — React UI. `styles/tokens.css` holds the 295 `--sand-*` design tokens captured from Grok Bot; `assets/` holds its icon font and the 13 avatar shapes.
+Restart Relay after main-process changes; renderer-only changes need a window reload.
 
-## Skills
+### Tests
 
-Spec: `docs/requirements-agents-skills.md`. Skills use the open Agent Skills format (a folder with `SKILL.md`) and live **only** in Relay's folder (`%APPDATA%\Relay\relay\skills`); nothing is installed into Claude Code or Codex.
+Tests run offline against fake model transports and local fixtures. They make no paid model calls.
 
-- **Delivery:** Relay serves skills itself through a local MCP server (`src/main/mcp.ts`, 127.0.0.1 only, per-agent token). Agents get an index of their skills in their instructions and load full instructions with `load_skill`. Works for Claude Code, Codex, and Claude/ChatGPT account agents; API-key agents not yet.
-- **Catalog:** built-in sources `anthropics/skills` (19) and `openai/skills` curated (39), shallow-cloned and pinned to a commit; add any Git repo as an untrusted source; import your existing `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills` as copies.
-- **Self-selection:** setting an agent's label (role) makes it pick skills for that role through its own runtime; picks appear as suggestions (or install automatically from trusted sources if Settings → Skills says so). It can also suggest skills to write itself.
-- **Self-authored:** agents call `propose_skill` / `update_skill`; drafts show as approval cards in chat and in the Skills tab, and apply only after you approve.
-- Max 12 skills per agent. Verified end to end: catalog sync, Product Designer suggestions, install, Claude Code and Codex loading a skill via MCP, agent-written draft → approval.
+| Area | Command |
+| --- | --- |
+| Agents and @mentions | `npm run test:agents` |
+| Memory | `npm run test:memory` |
+| Roles | `npm run test:roles`, `npm run test:roles-ui` |
+| Task sessions | `npm run test:sessions`, `npm run test:sessions-ui` |
+| Connectors (MCP) | `npm run test:mcp`, `npm run test:mcp-oauth`, `npm run test:mcp-ui` |
+| Model selection | `npm run test:models`, `npm run test:models-ui` |
+| Routines | `npm run test:routines`, `npm run test:routines-ui` |
 
-## Animated avatars
+UI tests launch an isolated Electron profile on a local debug port and save screenshots to `scratch/captures/`.
 
-`src/renderer/lib/avatarMotion.ts` is a small procedural animator modeled on Grok Bot's: each Bot wobbles, breathes, glances and blinks on its own seeded rhythm, and reacts to its run (working, streaming, waiting for approval, a happy hop when it finishes, a droop when it fails). The details-panel avatar follows the pointer, and editing the avatar triggers a spin. One shared animation loop drives everything; off-screen avatars and hidden windows don't animate, small avatars run at 30fps, and the system's reduced-motion setting turns it off. It is an independent reimplementation, not Grok Bot's engine, so motion is similar rather than frame-identical.
+## Project layout
 
-## Not implemented
+```
+src/main/        Electron main process
+  coordinator.ts   app state, agent runs, approvals, agent-to-agent messages
+  adapters/        one adapter per runtime (Claude Code, Codex, Anthropic, OpenAI-compatible)
+  mcp.ts           Relay's local MCP server: skills, connectors, memory, views, messaging
+  memory.ts        memory store (SQLite)
+  routines.ts      schedules and webhooks
+  store.ts         JSON state and encrypted secrets
+src/preload/     the typed window.relay bridge
+src/renderer/    React UI (components, styles, lib)
+src/shared/      types and logic shared by main and renderer
+scripts/         build, dev and test scripts
+docs/            feature notes and specs
+assets/          app icon
+```
 
-Voice input/chat, file attachments, routines/automations, group chats, team bots (skills/plugins/secrets), avatar Generate/Upload, light theme.
+## Docs
+
+- [Agents, skills and roles](docs/requirements-agents-skills.md)
+- [Agent mentions and the primary agent](docs/agent-mentions.md)
+- [Memory](docs/memory.md)
+- [Connectors (MCP)](docs/mcp-connections.md)
+- [Routines](docs/routines.md)
+- [Model selection](docs/model-selection.md)
+- [Interactive answers](docs/intelligent-ui.md)
+
+## Status
+
+Not built yet: voice, file attachments, group chats, a light theme, packaging and an installer. Grok (xAI) and Muse providers are present but disabled (`comingSoon` in `src/shared/types.ts`).
+
+The app icon is [Lucide](https://lucide.dev)'s "workflow" icon (ISC license).

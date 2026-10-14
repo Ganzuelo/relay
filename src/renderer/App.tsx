@@ -6,13 +6,15 @@ import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { DetailsPanel } from './components/DetailsPanel';
 import { Menu } from './components/Menu';
-import { SettingsDialog } from './components/SettingsDialog';
+import { SettingsDialog, type SettingsSection } from './components/SettingsDialog';
 import { SearchPalette } from './components/SearchPalette';
 import { NewChat } from './components/NewChat';
-import { ConnectApps } from './components/ConnectApps';
+import { ConnectDialog, type ConnectView } from './components/ConnectApps';
 import { SkillBrowser, SkillViewer } from './components/Skills';
+import { Onboarding } from './components/Onboarding';
+import { PrimaryAgentDialog } from './components/PrimaryAgent';
 
-type Overlay = { kind: 'settings' } | { kind: 'search' } | { kind: 'connect'; initial?: RuntimeKind } | null;
+type Overlay = { kind: 'settings'; section?: SettingsSection } | { kind: 'search' } | { kind: 'connect'; view: ConnectView; initial?: RuntimeKind } | null;
 
 export function App() {
   const state = useAppState();
@@ -24,6 +26,8 @@ export function App() {
   // Skill dialogs stack above other overlays (the viewer can open from the browser).
   const [skillBrowser, setSkillBrowser] = useState<{ botId?: string } | null>(null);
   const [skillView, setSkillView] = useState<{ id: string; botId?: string } | null>(null);
+  // Stacks above Settings, which can open it.
+  const [primaryDialog, setPrimaryDialog] = useState<'intro' | 'choose' | null>(null);
 
   // Default to the most recent Bot; fall back when the selected one is deleted.
   useEffect(() => {
@@ -36,9 +40,35 @@ export function App() {
   }, [state, selectedId]);
 
   const bot = state?.bots.find(b => b.id === selectedId) ?? null;
-  useEffect(() => { if (bot?.unread && !newChat) api().markRead(bot.id); }, [bot?.id, bot?.unread, newChat]);
+  // "Mark as unread" on the open chat sticks until the user opens that agent again.
+  const [keptUnread, setKeptUnread] = useState<string | null>(null);
+  useEffect(() => { if (bot?.unread && !newChat && keptUnread !== bot.id) api().markRead(bot.id); }, [bot?.id, bot?.unread, newChat, keptUnread]);
 
-  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); }, []);
+  // Dialog scrims dim the window; dim the native title bar overlay to match (Grok Bot's overlay tone).
+  useEffect(() => {
+    let last = '';
+    const sync = () => {
+      const scrims = document.querySelectorAll('.scrim');
+      const top = scrims[scrims.length - 1];
+      const m = top && getComputedStyle(top).backgroundColor.match(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/);
+      const a = m ? Number(m[4] ?? 1) : 0;
+      const ch = (i: number) => Math.round(0x12 * (1 - a) + (m ? Number(m[i]) : 0) * a).toString(16).padStart(2, '0');
+      const color = `#${ch(1)}${ch(2)}${ch(3)}`;
+      if (color !== last) { last = color; api().setTitleBarColor(color); }
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true, subtree: true });
+    sync();
+    return () => observer.disconnect();
+  }, []);
+
+  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setKeptUnread(null); }, []);
+  useEffect(() => api().onEvent(e => { if (e.type === 'open-bot') openBot(e.botId); }), [openBot]);
+
+  // Grok Bot introduces the primary Bot once there is a team to coordinate; shown once, then from Settings.
+  const primaryMissing = !!state && state.settings.onboarded && !state.settings.primaryIntroSeen && state.bots.length >= 2
+    && !state.bots.some(b => b.id === state.settings.primaryAgentId);
+  useEffect(() => { if (primaryMissing) setPrimaryDialog(d => d ?? 'intro'); }, [primaryMissing]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -52,41 +82,60 @@ export function App() {
 
   if (!state) return <div className="app app--loading" />;
 
+  // First run: the whole window walks the user through creating their first agent.
+  if (!state.settings.onboarded && state.bots.length === 0) {
+    return (
+      <div className="app">
+        <div className="titlebar" aria-hidden />
+        <Onboarding state={state} onSetUp={runtime => setOverlay({ kind: 'connect', view: 'providers', initial: runtime })}
+          onDone={id => { if (id) openBot(id); else setNewChat(true); }} />
+        {overlay?.kind === 'connect' && <ConnectDialog key={overlay.view} state={state} view={overlay.view} initial={overlay.initial} onClose={() => setOverlay(null)} />}
+        {overlay?.kind === 'settings' && <SettingsDialog state={state} onClose={() => setOverlay(null)} />}
+      </div>
+    );
+  }
+
   return (
     <div className="app">
+        <div className="titlebar" aria-hidden />
       <Sidebar state={state} selectedId={newChat ? null : selectedId} onSelect={openBot}
         onSearch={() => setOverlay({ kind: 'search' })} onNewChat={() => setNewChat(true)}
-        onAccount={setAccountMenu} onConnectApps={() => setOverlay({ kind: 'connect' })} />
+        onAccount={setAccountMenu}
+        onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog} />
       <main className="main">
         {newChat || !bot ? (
           <NewChat state={state} onOpenBot={openBot} onClose={() => bot && setNewChat(false)} />
         ) : (
           <ChatView bot={bot} messages={state.messages[bot.id] ?? []} accentMode={state.settings.accent} spellcheck={state.settings.spellcheck}
             detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen(o => !o)}
-            state={state} onViewSkill={id => setSkillView({ id, botId: bot.id })} />
+            state={state} onViewSkill={id => setSkillView({ id, botId: bot.id })} onOpenBot={openBot}
+            onReviewMemory={() => setOverlay({ kind: 'settings', section: 'memory' })} />
         )}
       </main>
       {detailsOpen && bot && !newChat && (
         <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []} onClose={() => setDetailsOpen(false)}
-          onOpenConnect={() => setOverlay({ kind: 'connect', initial: bot.runtime })}
+          onChoosePrimary={setPrimaryDialog}
+          onOpenConnect={() => setOverlay({ kind: 'connect', view: 'providers', initial: bot.runtime })}
           onBrowseSkills={() => setSkillBrowser({ botId: bot.id })} onViewSkill={id => setSkillView({ id, botId: bot.id })} />
       )}
 
       {accountMenu && (
         <Menu anchor={accountMenu} placement="above-start" width={228} onClose={() => setAccountMenu(null)} items={[
-          { icon: 'plug', label: 'Agents & providers', chevron: true, onSelect: () => setOverlay({ kind: 'connect' }) },
+          { icon: 'plug', label: 'Providers', onSelect: () => setOverlay({ kind: 'connect', view: 'providers' }) },
+          { icon: 'link', label: 'Connectors', onSelect: () => setOverlay({ kind: 'connect', view: 'connectors' }) },
           { icon: 'cube', label: 'Skills', onSelect: () => setSkillBrowser({}) },
-          { icon: 'display', label: 'Computer', onSelect: () => setOverlay({ kind: 'settings' }) },
+          { icon: 'book', label: 'Memory', onSelect: () => setOverlay({ kind: 'settings', section: 'memory' }) },
           { icon: 'settings-gear', label: 'Settings', onSelect: () => setOverlay({ kind: 'settings' }) },
           { separator: true },
           { icon: 'person-add', label: 'New agent', onSelect: () => setNewChat(true) },
         ]} />
       )}
-      {overlay?.kind === 'settings' && <SettingsDialog state={state} onClose={() => setOverlay(null)} />}
+      {overlay?.kind === 'settings' && <SettingsDialog key={overlay.section ?? 'general'} state={state} initialSection={overlay.section} onClose={() => setOverlay(null)} onChoosePrimary={setPrimaryDialog} />}
       {overlay?.kind === 'search' && <SearchPalette state={state} onOpenBot={openBot} onOpenSettings={() => setOverlay({ kind: 'settings' })} onClose={() => setOverlay(o => (o?.kind === 'search' ? null : o))} />}
-      {overlay?.kind === 'connect' && <ConnectApps state={state} initial={overlay.initial} onClose={() => setOverlay(null)} onBrowseSkills={() => setSkillBrowser({})} />}
+      {overlay?.kind === 'connect' && <ConnectDialog key={overlay.view} state={state} view={overlay.view} initial={overlay.initial} onClose={() => setOverlay(null)} />}
       {skillBrowser && <SkillBrowser state={state} botId={skillBrowser.botId} onClose={() => setSkillBrowser(null)} onView={id => setSkillView({ id, botId: skillBrowser.botId })} />}
       {skillView && <SkillViewer state={state} skillId={skillView.id} botId={skillView.botId} onClose={() => setSkillView(null)} />}
+      {primaryDialog && <PrimaryAgentDialog state={state} mode={primaryDialog} onClose={() => setPrimaryDialog(null)} onOpenBot={openBot} />}
     </div>
   );
 }

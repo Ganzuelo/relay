@@ -49,7 +49,26 @@ export async function readClaudeAccount(): Promise<AccountStatus> {
  * with a Claude account: no tools, no project settings, plain conversational system prompt.
  */
 function makeClaudeAdapter(mode: 'agent' | 'chat'): Adapter {
-  return { run: ctx => runClaude(ctx, mode) };
+  return { run: ctx => runClaude(ctx, mode), listModels: listClaudeModels };
+}
+
+async function listClaudeModels(): Promise<import('../../shared/types').RuntimeModel[]> {
+  const { query } = await loadSdk();
+  let release!: () => void;
+  const idle = new Promise<void>(resolve => { release = resolve; });
+  const q = query({ prompt: (async function* () { await idle; })(), options: { tools: [], settingSources: [], persistSession: false } });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const models = await Promise.race([q.supportedModels(), new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Claude model discovery timed out. Try again.')), 20000);
+    })]);
+    return models.map(m => ({ value: m.value, label: m.displayName || m.value, description: m.description,
+      aliases: m.resolvedModel ? [m.resolvedModel] : undefined }));
+  } finally {
+    clearTimeout(timeout);
+    release();
+    q.close();
+  }
 }
 
 async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
@@ -77,6 +96,8 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
             ? { type: 'preset' as const, preset: 'claude_code' as const, append: instructions }
             : { type: 'preset' as const, preset: 'claude_code' as const } }),
       permissionMode: 'default',
+      // Claude Code's own notifier targets its terminal and silently skips inside Relay; agents use Relay's notify_user.
+      disallowedTools: ['PushNotification'],
       ...(mode === 'agent' && bot.permissions === 'read-only' ? { tools: ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'], settingSources: [] } : {}),
       canUseTool: async (toolName, input) => {
         if (bot.permissions === 'read-only' && !['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', ...relayTools].includes(toolName)) {

@@ -5,43 +5,51 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { AppState, McpConnection, McpConnectionInput, McpCredentials, McpToolInfo } from '../shared/types';
+import type { AppState, Bot, McpConnection, McpConnectionInput, McpCredentials, McpToolInfo } from '../shared/types';
 import { getKey, setKey } from './store';
+import { oauthRecord, RelayOAuthProvider, signIn, SignInRequiredError } from './mcpOAuth';
 
 const inputSchema = z.object({ name: z.string().trim().min(1).max(80), transport: z.enum(['http', 'stdio']),
   url: z.string().max(2048).optional(), command: z.string().max(1024).optional(),
-  args: z.array(z.string().max(4096)).max(100).optional(), cwd: z.string().max(2048).optional(), enabled: z.boolean() });
+  args: z.array(z.string().max(4096)).max(100).optional(), cwd: z.string().max(2048).optional(), enabled: z.boolean(),
+  auth: z.enum(['headers', 'oauth']).optional(), presetId: z.string().max(80).optional() });
 const credentialSchema = z.object({ headers: z.record(z.string(), z.string().max(8192)), env: z.record(z.string(), z.string().max(8192)) });
 interface Host {
   state: AppState;
   changed(): void;
   assertIdle(agentIds: string[]): void;
   accessChanged(agentId: string): void;
-  authorize(agentId: string, title: string, detail: string): Promise<AbortSignal>;
+  authorize(agentId: string, title: string, detail: string, remember?: () => void): Promise<AbortSignal>;
+  botChanged(bot: Bot): void;
+  notice(agentId: string, text: string): void;
+  /** Abort signal of the agent's active run (throws without one), used when no approval is needed. */
+  runSignal(agentId: string): AbortSignal;
 }
 interface Live { client: Client; close(): Promise<void> }
 export class ConnectionService {
   private live = new Map<string, Live>();
   private connecting = new Map<string, Promise<Live>>();
+  private signIns = new Map<string, AbortController>();
   private operations = new Map<string, number>();
   private mutations = new Set<string>();
   private closed = false;
   constructor(private host: Host) {}
   private get(id: string) { const c = this.host.state.mcpConnections.find(c => c.id === id); if (!c) throw new Error('Connection not found'); return c; }
   private affected(id: string) { return this.host.state.bots.filter(b => b.mcpConnectionIds?.includes(id)).map(b => b.id); }
-  private credentials(id: string): McpCredentials {
+  private credentials(id: string): McpCredentials & { oauth: string[] } {
     const c = this.get(id); const raw = getKey('mcp:' + id);
-    if (c.hasCredentials && !raw) throw new Error('Saved credentials cannot be decrypted. Replace them in Connect Apps.');
-    return raw ? credentialSchema.parse(JSON.parse(raw)) : { headers: {}, env: {} };
+    if (c.hasCredentials && !raw) throw new Error('Saved credentials cannot be decrypted. Replace them in Connectors.');
+    const saved = raw ? credentialSchema.parse(JSON.parse(raw)) : { headers: {}, env: {} };
+    return { ...saved, oauth: oauthRecord.secrets(id) };
   }
-  private redact(value: string, secrets: McpCredentials) {
-    for (const secret of [...Object.values(secrets.headers), ...Object.values(secrets.env)]) {
+  private redact(value: string, secrets: McpCredentials & { oauth?: string[] }) {
+    for (const secret of [...Object.values(secrets.headers), ...Object.values(secrets.env), ...(secrets.oauth ?? [])]) {
       if (secret) value = value.split(secret).join('[redacted]');
       if (secret.startsWith('Bearer ')) value = value.split(secret.slice(7)).join('[redacted]');
     }
     return value;
   }
-  private redactData<T>(value: T, secrets: McpCredentials): T {
+  private redactData<T>(value: T, secrets: McpCredentials & { oauth?: string[] }): T {
     if (typeof value === 'string') return this.redact(value, secrets) as T;
     if (Array.isArray(value)) return value.map(item => this.redactData(item, secrets)) as T;
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.redactData(item, secrets)])) as T;
@@ -54,7 +62,9 @@ export class ConnectionService {
       if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) throw new Error('Use HTTPS, or HTTP for a local server.');
       if (url.username || url.password || url.search || url.hash) throw new Error('Use a URL without credentials, query parameters or fragments. Put authentication in Headers.');
       clean.url = url.toString(); clean.command = undefined; clean.args = undefined; clean.cwd = undefined;
+      clean.auth ??= 'headers';
     } else {
+      clean.auth = undefined;
       if (!clean.command?.trim()) throw new Error('Enter the server executable.');
       clean.command = clean.command.trim(); clean.args ??= []; clean.url = undefined;
     }
@@ -62,20 +72,25 @@ export class ConnectionService {
       credentials = credentialSchema.parse(credentials);
       if (Object.keys(credentials.headers).length + Object.keys(credentials.env).length > 100) throw new Error('Too many credential entries.');
       for (const [key, value] of Object.entries(credentials.headers)) {
-        if (!/^[A-Za-z0-9-]+$/.test(key) || /[\r\n]/.test(value) || ['host', 'content-length', 'connection', 'mcp-session-id'].includes(key.toLowerCase())) throw new Error('Invalid or reserved HTTP header.');
+        if (!/^[A-Za-z0-9_-]+$/.test(key) || /[\r\n]/.test(value) || ['host', 'content-length', 'connection', 'mcp-session-id'].includes(key.toLowerCase())) throw new Error('Invalid or reserved HTTP header.');
       }
       for (const key of Object.keys(credentials.env)) if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error('Invalid environment variable name.');
     }
     const existing = id ? this.get(id) : undefined;
     if (existing && existing.transport !== clean.transport && credentials === undefined) credentials = null;
+    // OAuth sessions replace header credentials; a changed server or auth mode invalidates the session.
+    if (clean.auth === 'oauth' && credentials === undefined && existing?.hasCredentials) credentials = null;
+    const resetOAuth = !!existing && (existing.url !== clean.url || existing.auth !== clean.auth);
     id ??= randomUUID();
-    if (this.mutations.has(id) || this.connecting.has(id) || this.operations.has(id)) throw new Error('Wait for the connection operation to finish.');
+    if (this.mutations.has(id) || this.connecting.has(id) || this.operations.has(id) || this.signIns.has(id)) throw new Error('Wait for the connection operation to finish.');
     const affected = this.affected(id); this.host.assertIdle(affected);
     this.mutations.add(id);
     try {
       if (credentials !== undefined) setKey('mcp:' + id, credentials ? JSON.stringify(credentials) : null);
+      if (resetOAuth) oauthRecord.clear(id);
+      if (existing && (existing.url !== clean.url || existing.command !== clean.command || JSON.stringify(existing.args) !== JSON.stringify(clean.args))) this.clearGrants(id);
       await this.disconnect(id);
-      const connection: McpConnection = { ...clean, id, hasCredentials: credentials === undefined ? !!existing?.hasCredentials : !!credentials && !!(Object.keys(credentials.headers).length + Object.keys(credentials.env).length), status: clean.enabled ? 'untested' : 'disabled', tools: [] };
+      const connection: McpConnection = { ...clean, id, signedIn: clean.auth === 'oauth' && oauthRecord.hasTokens(id), hasCredentials: credentials === undefined ? !!existing?.hasCredentials : !!credentials && !!(Object.keys(credentials.headers).length + Object.keys(credentials.env).length), status: clean.enabled ? 'untested' : 'disabled', tools: [] };
       if (existing) this.host.state.mcpConnections = this.host.state.mcpConnections.map(c => c.id === id ? connection : c);
       else this.host.state.mcpConnections.push(connection);
       for (const agentId of affected) this.host.accessChanged(agentId);
@@ -83,12 +98,13 @@ export class ConnectionService {
     } finally { this.mutations.delete(id); }
   }
   async remove(id: string) {
-    this.get(id);
+    this.get(id); this.signIns.get(id)?.abort();
     if (this.mutations.has(id) || this.connecting.has(id) || this.operations.has(id)) throw new Error('Wait for the connection operation to finish.');
     const affected = this.affected(id); this.host.assertIdle(affected); this.mutations.add(id);
     try {
-      await this.disconnect(id); setKey('mcp:' + id, null);
+      await this.disconnect(id); setKey('mcp:' + id, null); oauthRecord.clear(id);
       this.host.state.mcpConnections = this.host.state.mcpConnections.filter(c => c.id !== id);
+      this.clearGrants(id);
       for (const bot of this.host.state.bots) if (bot.mcpConnectionIds?.includes(id)) {
         bot.mcpConnectionIds = bot.mcpConnectionIds.filter(x => x !== id); this.host.accessChanged(bot.id);
       }
@@ -102,8 +118,26 @@ export class ConnectionService {
     if (!bot) throw new Error('Agent not found');
     const ids = new Set(bot.mcpConnectionIds ?? []);
     if (ids.has(id) === enabled) return;
-    if (enabled) ids.add(id); else ids.delete(id);
+    if (enabled) ids.add(id); else { ids.delete(id); if (bot.appGrants?.[id]) { delete bot.appGrants[id]; } }
     bot.mcpConnectionIds = [...ids]; this.host.accessChanged(agentId); this.host.changed();
+  }
+  /** Always-allow applies only to tools the server currently declares read-only. */
+  private granted(bot: Bot, id: string, tool: { name: string; readOnlyHint?: boolean }) {
+    return tool.readOnlyHint === true && !!bot.appGrants?.[id]?.includes(tool.name);
+  }
+  private grant(agentId: string, id: string, name: string) {
+    const bot = this.host.state.bots.find(b => b.id === agentId);
+    if (!bot || !bot.mcpConnectionIds?.includes(id)) return;
+    const list = new Set(bot.appGrants?.[id] ?? []); list.add(name);
+    bot.appGrants = { ...bot.appGrants, [id]: [...list] }; this.host.botChanged(bot);
+  }
+  resetGrants(agentId: string, id: string) {
+    const bot = this.host.state.bots.find(b => b.id === agentId);
+    if (!bot?.appGrants?.[id]) return;
+    const { [id]: _, ...rest } = bot.appGrants; bot.appGrants = rest; this.host.botChanged(bot);
+  }
+  private clearGrants(id: string) {
+    for (const bot of this.host.state.bots) if (bot.appGrants?.[id]) { const { [id]: _, ...rest } = bot.appGrants; bot.appGrants = rest; this.host.botChanged(bot); }
   }
   assertReady(agentId: string) {
     const bot = this.host.state.bots.find(b => b.id === agentId);
@@ -139,8 +173,10 @@ export class ConnectionService {
     let timer: NodeJS.Timeout | undefined;
     try {
       secrets = this.credentials(c.id);
+      const oauth = c.transport === 'http' && c.auth === 'oauth';
+      if (oauth && !oauthRecord.hasTokens(c.id)) throw new SignInRequiredError();
       const transport = c.transport === 'http'
-        ? new StreamableHTTPClientTransport(new URL(c.url!), { requestInit: { headers: secrets.headers }, reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 } })
+        ? new StreamableHTTPClientTransport(new URL(c.url!), { authProvider: oauth ? new RelayOAuthProvider(c.id) : undefined, requestInit: { headers: secrets.headers }, reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 } })
         : new StdioClientTransport({ command: c.command!, args: c.args, cwd: c.cwd || undefined, env: secrets.env, stderr: 'pipe', maxBufferSize: 4 * 1024 * 1024 });
       if (transport instanceof StdioClientTransport) transport.stderr?.on('data', () => {}); // drain without logging credentials
       const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { void transport.close(); reject(new Error('Connection timed out after 15 seconds.')); }, 15000); });
@@ -154,11 +190,39 @@ export class ConnectionService {
     } catch (e) {
       await client.close().catch(() => {});
       c.status = 'error'; c.detail = this.redact((e as Error).message, secrets).slice(0, 400);
-      if ((e as { code?: number }).code === 401 || /401|unauthoriz/i.test(c.detail)) c.detail = 'Authentication required. Add the service headers or bearer token. Browser OAuth is not supported yet.';
+      const unauthorized = (e as { code?: number }).code === 401 || /401|unauthoriz/i.test(c.detail);
+      if (c.auth === 'oauth' && (e instanceof SignInRequiredError || unauthorized)) { c.signedIn = oauthRecord.hasTokens(c.id); c.detail = new SignInRequiredError().message; }
+      else if (unauthorized) c.detail = 'Authentication required. Add the service token or headers, or use browser sign-in if the service supports it.';
       this.host.changed(); throw new Error(c.detail);
     } finally { clearTimeout(timer); }
   }
   async test(id: string) { await this.discover(id); }
+  /** Opens the service's sign-in page in the user's browser, then discovers tools with the new session. */
+  async signIn(id: string, openExternal: (url: string) => Promise<void> | void) {
+    const c = this.get(id);
+    if (c.transport !== 'http' || c.auth !== 'oauth') throw new Error('This connection does not use browser sign-in.');
+    if (!c.enabled) throw new Error('Enable the connection first.');
+    if (this.mutations.has(id) || this.signIns.has(id) || this.operations.has(id)) throw new Error('Wait for the connection operation to finish.');
+    const abort = new AbortController(); this.signIns.set(id, abort);
+    try {
+      await this.disconnect(id);
+      c.status = 'connecting'; c.detail = 'Finish signing in in your browser.'; c.signedIn = false; this.host.changed();
+      await signIn(id, c.url!, openExternal, abort.signal);
+      c.signedIn = true; c.detail = undefined; this.host.changed();
+    } catch (e) {
+      c.status = 'error'; c.detail = this.redact((e as Error).message, this.credentials(id)).slice(0, 400); c.signedIn = oauthRecord.hasTokens(id);
+      this.host.changed(); throw new Error(c.detail);
+    } finally { this.signIns.delete(id); }
+    await this.discover(id);
+  }
+  cancelSignIn(id: string) { this.signIns.get(id)?.abort(); }
+  async signOut(id: string) {
+    const c = this.get(id);
+    if (this.mutations.has(id) || this.signIns.has(id)) throw new Error('Wait for the connection operation to finish.');
+    this.host.assertIdle(this.affected(id));
+    await this.disconnect(id); oauthRecord.signOut(id);
+    c.signedIn = false; c.tools = []; c.status = c.enabled ? 'untested' : 'disabled'; c.detail = undefined; this.host.changed();
+  }
   private async discover(id: string): Promise<McpToolInfo[]> {
     if (this.mutations.has(id)) throw new Error('Connection is being changed.');
     this.operations.set(id, (this.operations.get(id) ?? 0) + 1);
@@ -193,7 +257,14 @@ export class ConnectionService {
     const bot = this.host.state.bots.find(b => b.id === agentId)!;
     if (bot.permissions === 'read-only' && tool.readOnlyHint !== true) throw new Error('This read-only agent cannot call a tool that is not declared read-only.');
     const secrets = this.credentials(id);
-    const signal = await this.host.authorize(agentId, `${c.name}: ${name}`, this.redact(JSON.stringify(args, null, 2), secrets));
+    let signal: AbortSignal;
+    if (this.granted(bot, id, tool)) {
+      signal = this.host.runSignal(agentId);
+      this.host.notice(agentId, `Used ${c.name}: ${name} (always allowed)`);
+    } else {
+      const remember = tool.readOnlyHint === true ? () => this.grant(agentId, id, name) : undefined;
+      signal = await this.host.authorize(agentId, `${c.name}: ${name}`, this.redact(JSON.stringify(args, null, 2), secrets), remember);
+    }
     this.checkAccess(agentId, id); signal.throwIfAborted();
     // No retries: a failed response does not prove that a remote write did not happen.
     try {
@@ -204,5 +275,5 @@ export class ConnectionService {
     } catch (e) { throw new Error(this.redact((e as Error).message, secrets).slice(0, 400) + ' The operation was not retried; check the service before repeating a write.'); }
   }
   private async disconnect(id: string) { const live = this.live.get(id); this.live.delete(id); await live?.close().catch(() => {}); }
-  async close() { this.closed = true; await Promise.allSettled([...this.connecting.values()]); await Promise.allSettled([...this.live.keys()].map(id => this.disconnect(id))); }
+  async close() { this.closed = true; for (const a of this.signIns.values()) a.abort(); await Promise.allSettled([...this.connecting.values()]); await Promise.allSettled([...this.live.keys()].map(id => this.disconnect(id))); }
 }

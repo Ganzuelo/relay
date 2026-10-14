@@ -211,6 +211,11 @@ export function catalogEntryDir(src: SkillSource, folder: string) {
   return path.join(sourceCache(src.id), src.path, folder);
 }
 
+export function readCatalogEntry(src: SkillSource, folder: string): { content: string; files: string[] } {
+  const dir = catalogEntryDir(src, folder);
+  return { content: fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), files: listFiles(dir) };
+}
+
 /** Skill folders found in the user's own CLI skill directories (imported as copies, never moved). */
 export function localSkillDirs(): string[] {
   const roots = ['.claude/skills', '.codex/skills', '.agents/skills'].map(r => path.join(os.homedir(), r));

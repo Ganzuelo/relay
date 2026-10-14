@@ -24,7 +24,7 @@ await build({
     b.onResolve({filter:/^electron$/},()=>({path:'electron',namespace:'offline'}));
     b.onResolve({filter:/^\.\/adapters\/(codex|claude-code|anthropic|openai-compatible)$/},()=>({path:'adapters',namespace:'offline'}));
     b.onLoad({filter:/.*/,namespace:'offline'},args=>({contents:args.path==='electron'
-      ? 'export const app={getPath:()=>globalThis.__rolesProfile}; export const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from("fixture-encrypted:"+s),decryptString:b=>b.toString().slice(18)};' : adapterStub,loader:'js'}));
+      ? 'export const protocol={}; export const app={getPath:()=>globalThis.__rolesProfile}; export const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from("fixture-encrypted:"+s),decryptString:b=>b.toString().slice(18)};' : adapterStub,loader:'js'}));
   }}],
 });
 const require=createRequire(import.meta.url);
@@ -49,13 +49,25 @@ try {
  bridge=new Client({name:'fake-runtime',version:'1.0.0'});
  await bridge.connect(new StreamableHTTPClientTransport(new URL(mcp.urlFor(a.id))));
  assert.ok((await bridge.listTools()).tools.some(t=>t.name==='call_app_tool'));
- let approve=true, approvals=0, result;
- c.onEvent(e=>{if(e.type==='message'&&e.message.approval?.status==='pending'){approvals++;queueMicrotask(()=>c.respondApproval(a.id,e.message.approval.requestId,approve));}});
+ let approve=true, approvals=0, result, remember=false, offered=[];
+ c.onEvent(e=>{if(e.type==='message'&&e.message.approval?.status==='pending'){approvals++;offered.push(!!e.message.approval.canRemember);queueMicrotask(()=>c.respondApproval(a.id,e.message.approval.requestId,approve,remember));}});
  globalThis.__modelRun=async ctx=>{result=await bridge.callTool({name:'call_app_tool',arguments:{connectionId:connection.id,tool:ctx.prompt,arguments:ctx.prompt==='echo'?{message:'HELLO'}:ctx.prompt==='write_note'?{text:'tiny'}:{}}});ctx.emit({type:'text-delta',text:JSON.stringify(result)});};
  await c.sendPrompt(a.id,'echo');assert.equal(fixture.stats.calls,1);assert.equal(approvals,1);assert.match(JSON.stringify(result),/HELLO/);
  approve=false;await c.sendPrompt(a.id,'write_note');assert.equal(fixture.stats.writes,0);assert.equal(result.isError,true);
  approve=true;c.updateBot(a.id,{permissions:'read-only'});await c.sendPrompt(a.id,'write_note');assert.equal(fixture.stats.writes,0);assert.match(JSON.stringify(result),/read-only/);
  c.updateBot(a.id,{permissions:'standard'});await c.sendPrompt(a.id,'write_note');assert.equal(fixture.stats.writes,1);
+ // Always allow: offered only for read-only tools; skips later prompts for that agent+tool but leaves a chat line.
+ assert.deepEqual([offered[0],offered[1]],[true,false],'Always allow offered for read-only echo, not write_note');
+ assert.ok(offered.slice(1).every(o=>o===false),'write tools never offer Always allow');
+ remember=true;let n=approvals;await c.sendPrompt(a.id,'echo');assert.equal(approvals,n+1);assert.deepEqual(a.appGrants[connection.id],['echo']);
+ remember=false;n=approvals;const calls=fixture.stats.calls;await c.sendPrompt(a.id,'echo');assert.equal(approvals,n,'no prompt once always allowed');assert.equal(fixture.stats.calls,calls+1);
+ assert.ok(c.state.messages[a.id].some(m=>m.role==='event'&&/Fixture service: echo \(always allowed\)/.test(m.text)));
+ assert.throws(()=>c.updateBot(a.id,{appGrants:{[connection.id]:['write_note']}}),/task controls/,'renderer cannot grant directly');
+ n=approvals;await c.sendPrompt(a.id,'write_note');assert.equal(approvals,n+1,'writes still ask');
+ c.connections.resetGrants(a.id,connection.id);assert.equal(a.appGrants[connection.id],undefined);
+ n=approvals;await c.sendPrompt(a.id,'echo');assert.equal(approvals,n+1,'reset asks again');
+ remember=true;await c.sendPrompt(a.id,'echo');remember=false;assert.ok(a.appGrants[connection.id]);
+ c.connections.setAccess(a.id,connection.id,false);assert.equal(a.appGrants[connection.id],undefined,'removing access clears grants');c.connections.setAccess(a.id,connection.id,true);
  await c.sendPrompt(a.id,'fail');assert.equal(fixture.stats.failures,1);assert.doesNotMatch(JSON.stringify(result),/fixture-secret/);
  await c.connections.save({...connection,enabled:false},connection.id);
  await assert.rejects(c.connections.listTools(a.id,connection.id),/not enabled/);
@@ -82,5 +94,5 @@ try {
  const restored=loadState();assert.equal(restored.mcpConnections.length,2);assert.equal(restored.mcpConnections[0].status,'untested');
  await c.connections.remove(stdio.id);assert.ok(!a.mcpConnectionIds.includes(stdio.id));
  assert.equal(c.state.mcpConnections.length,1);
- console.log('PASS: HTTP auth/discovery, real Relay MCP bridge, per-agent isolation, allow/deny, read-only restrictions, no failed-write retry, stdio env/tool execution, credential redaction, encrypted-store boundary, persistence, disconnect/removal. Zero model calls.');
+ console.log('PASS: HTTP auth/discovery, always-allow for read-only tools (offer, skip, notice, reset, access removal, writes still ask), real Relay MCP bridge, per-agent isolation, allow/deny, read-only restrictions, no failed-write retry, stdio env/tool execution, credential redaction, encrypted-store boundary, persistence, disconnect/removal. Zero model calls.');
 } finally {await bridge?.close();await c.connections.close();await mcp.close();await fixture.close();}
