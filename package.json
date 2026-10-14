@@ -4,6 +4,7 @@
   "description": "",
   "main": "dist/main/main.cjs",
   "scripts": {
+    "test:projects": "node scripts/test-projects.mjs",
     "test:routines": "node scripts/test-routines.mjs",
     "test:routines-ui": "node scripts/test-routines-ui.cjs",
     "dev": "node scripts/dev.mjs",

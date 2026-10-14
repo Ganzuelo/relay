@@ -146,6 +146,37 @@ export interface TaskSession {
   inputTokens?: number;
   contextWindow?: number;
   historyLimited?: boolean;
+  /** Project and execution folder belong to the task, not the agent's defaults. */
+  projectId?: string;
+  workspace?: ProjectWorkspace;
+}
+
+export type InstructionFilePolicy = 'allow' | 'ask' | 'never';
+export interface Project {
+  id: string;
+  name: string;
+  /** Canonical selected folder, which may be a subfolder of the repository. */
+  path: string;
+  instructions: string;
+  instructionFilePolicy: InstructionFilePolicy;
+  createdAt: number;
+}
+export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'>;
+export interface ProjectWorkspace {
+  id: string;
+  projectId: string;
+  mode: 'git-worktree' | 'shared-serialized' | 'read-only';
+  projectPath: string;
+  executionPath: string;
+  /** Canonical common Git directory, or the selected non-Git folder. */
+  resourceKey: string;
+  repositoryRoot?: string;
+  worktreePath?: string;
+  branch?: string;
+  baseCommit?: string;
+  /** Uncommitted content in the original checkout was deliberately not imported. */
+  sourceDirty?: boolean;
+  createdAt: number;
 }
 
 export interface Bot {
@@ -381,6 +412,7 @@ export interface McpConnection extends McpConnectionInput {
 }
 
 export interface AppState {
+  projects: Project[];
   routines: Routine[];
   mcpConnections: McpConnection[];
   roles: RoleTemplate[];
@@ -399,6 +431,7 @@ export interface AppState {
 }
 
 export type AppEvent =
+  | { type: 'projects'; projects: Project[] }
   | { type: 'routines'; routines: Routine[] }
   | { type: 'mcp-connections'; connections: McpConnection[] }
   | { type: 'roles'; roles: RoleTemplate[] }

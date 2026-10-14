@@ -9,6 +9,7 @@ function reduce(state: AppState | null, action: Action): AppState | null {
   if (!state) return state;
   const e = action.event;
   switch (e.type) {
+    case 'projects': return { ...state, projects: e.projects };
     case 'routines': return { ...state, routines: e.routines };
     case 'mcp-connections': return { ...state, mcpConnections: e.connections };
     case 'roles': return { ...state, roles: e.roles };

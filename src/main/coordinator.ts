@@ -21,6 +21,7 @@ import type { AgentToolHost, MemoryToolHost, RelayMcp, UiToolHost } from './mcp'
 import { MemoryStore } from './memory';
 import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
+import { ProjectService } from './projects';
 import { triggerLabel, validateRoutine } from '../shared/routines';
 import type { RoutineInput } from '../shared/types';
 
@@ -63,6 +64,11 @@ export class Coordinator implements AgentToolHost {
   state: AppState = loadState();
   private runs = new Map<string, ActiveRun>();
   private listeners = new Set<(e: AppEvent) => void>();
+  readonly projects = new ProjectService({
+    state: this.state,
+    workspaceRoot: path.join(app.getPath('userData'), 'relay', 'project-workspaces'),
+    changed: () => { this.emit({ type: 'projects', projects: this.state.projects }); saveState(this.state, true); },
+  });
   readonly routines = new RoutineService({
     state: this.state,
     changed: () => { this.emit({ type: 'routines', routines: this.state.routines }); saveState(this.state, true); },
@@ -359,6 +365,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   createBot(init: NewAgentInit = {}): Bot {
+    this.projects.assertAgentName(init.name?.trim().slice(0, 40) || 'New Agent');
     const now = Date.now();
     const used = new Set(this.state.bots.map(b => b.avatar.color));
     // Grok Bot starts new Bots as a blue hex; later Bots take the next unused color.
@@ -392,6 +399,7 @@ export class Coordinator implements AgentToolHost {
 
   updateBot(botId: string, patch: Partial<Omit<Bot, 'id' | 'createdAt'>>) {
     const bot = this.bot(botId);
+    if (patch.name !== undefined) this.projects.assertAgentName(patch.name);
     if (['sessions', 'activeSessionId', 'sessionRef', 'memoryNotes', 'mcpConnectionIds', 'appGrants'].some(k => k in patch)) throw new Error('Use task controls to change context.');
     if ('role' in patch || 'roleSkillIds' in patch) throw new Error('Use the role picker to change roles.');
     if (patch.permissions !== undefined && !['standard', 'read-only'].includes(patch.permissions)) throw new Error('Invalid permissions');
@@ -535,8 +543,10 @@ export class Coordinator implements AgentToolHost {
     if (carryContext && !checkpoint.objective) checkpoint.objective = history.find(m => m.role === 'user')?.text.slice(0, 2000) ?? '';
     const session: TaskSession = { id: randomUUID(), title: carryContext ? previous.title : 'New task', createdAt: Date.now(),
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
+      projectId: previous.projectId, workspace: carryContext ? previous.workspace : undefined,
       carryover: carryContext ? recentExcerpts(history) || previous.carryover : '' };
     bot.sessions!.push(session); bot.activeSessionId = session.id; bot.sessionRef = undefined;
+    session.configuration = configuration(bot, this.state);
     this.putBot(bot);
     this.putMessage({ id: randomUUID(), botId, role: 'event', text: reason
       ? `${reason}. Continued in a new session with a checkpoint and recent excerpts.`
@@ -612,6 +622,9 @@ export class Coordinator implements AgentToolHost {
   /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
   private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller } = {}): Promise<RunOutcome> {
     const bot = this.bot(botId);
+    // Foundation only: don't launch project work before writer scheduling and adapter
+    // boundary enforcement are implemented and verified. Cwd/worktrees alone are insufficient.
+    if (activeSession(bot).projectId) throw new Error('Project execution is not enabled yet. Workspace isolation and scheduling must be verified first.');
     const { caller } = opts;
     const mentions = opts.mentions ?? [];
     caller?.signal.throwIfAborted();

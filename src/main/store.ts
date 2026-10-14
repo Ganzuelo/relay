@@ -14,6 +14,7 @@ const secretsPath = () => path.join(dir(), 'secrets.json');
 
 export function defaultState(): AppState {
   return {
+    projects: [],
     routines: [],
     mcpConnections: [],
     roles: starterRoles(),
@@ -40,6 +41,7 @@ export function loadState(): AppState {
     const saved = JSON.parse(fs.readFileSync(statePath(), 'utf8')) as Partial<AppState>;
     // Runtime detection and account status are always read live, never trusted from disk.
     const state: AppState = { ...base, ...saved, runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
+    state.projects = state.projects ?? [];
     // Profiles from before onboarding existed already have their agents; don't walk them through it again.
     if (saved.settings?.onboarded === undefined && state.bots.length) state.settings.onboarded = true;
     // Legacy labels become ad-hoc templates without changing runtime, instructions, skills or permissions.

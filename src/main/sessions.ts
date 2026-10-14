@@ -5,8 +5,11 @@ export const emptyCheckpoint = (): TaskCheckpoint => ({ objective: '', decisions
 export const HISTORY_CHARS = 32000;
 export function configuration(bot: Bot, state: AppState): string {
   const provider = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : state.providers[bot.runtime];
+  const task = bot.sessions?.find(s => s.id === bot.activeSessionId);
+  const project = state.projects?.find(p => p.id === task?.projectId);
+  const projectConfig = task?.projectId ? [task.projectId, project?.path, project?.instructions, project?.instructionFilePolicy, task.workspace?.executionPath] : undefined;
   return JSON.stringify([bot.runtime, bot.model, bot.cwd, bot.instructions, bot.role, bot.permissions, bot.mcpConnectionIds?.map(id => { const c = state.mcpConnections.find(c => c.id === id); return [id, c?.enabled, c?.transport, c?.url, c?.command, c?.args]; }),
-    provider?.authMode ?? 'account', provider?.baseUrl, provider?.protocol, provider?.defaultModel]);
+    provider?.authMode ?? 'account', provider?.baseUrl, provider?.protocol, provider?.defaultModel, ...(projectConfig ? [projectConfig] : [])]);
 }
 export function activeSession(bot: Bot): TaskSession {
   const session = bot.sessions?.find(s => s.id === bot.activeSessionId);
