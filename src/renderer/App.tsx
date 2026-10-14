@@ -20,6 +20,8 @@ export function App() {
   const state = useAppState();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newChat, setNewChat] = useState(false);
+  // The new-agent stepper, opened from the new-chat view; holds the name typed there.
+  const [creating, setCreating] = useState<{ name: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [accountMenu, setAccountMenu] = useState<HTMLElement | null>(null);
@@ -62,7 +64,7 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setKeptUnread(null); }, []);
+  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); }, []);
   useEffect(() => api().onEvent(e => { if (e.type === 'open-bot') openBot(e.botId); }), [openBot]);
 
   // Grok Bot introduces the primary Bot once there is a team to coordinate; shown once, then from Settings.
@@ -98,13 +100,16 @@ export function App() {
   return (
     <div className="app">
         <div className="titlebar" aria-hidden />
-      <Sidebar state={state} selectedId={newChat ? null : selectedId} onSelect={openBot}
+      <Sidebar state={state} selectedId={newChat || creating ? null : selectedId} onSelect={openBot}
         onSearch={() => setOverlay({ kind: 'search' })} onNewChat={() => setNewChat(true)}
         onAccount={setAccountMenu}
         onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog} />
       <main className="main">
-        {newChat || !bot ? (
-          <NewChat state={state} onOpenBot={openBot} onClose={() => bot && setNewChat(false)} />
+        {creating ? (
+          <Onboarding mode="new-agent" initialName={creating.name} state={state} onDone={id => id && openBot(id)} onCancel={() => setCreating(null)}
+            onSetUp={runtime => setOverlay({ kind: 'connect', view: 'providers', initial: runtime })} />
+        ) : newChat || !bot ? (
+          <NewChat state={state} onOpenBot={openBot} onCreate={name => setCreating({ name })} onClose={() => bot && setNewChat(false)} />
         ) : (
           <ChatView bot={bot} messages={state.messages[bot.id] ?? []} accentMode={state.settings.accent} spellcheck={state.settings.spellcheck}
             detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen(o => !o)}
@@ -112,7 +117,7 @@ export function App() {
             onReviewMemory={() => setOverlay({ kind: 'settings', section: 'memory' })} />
         )}
       </main>
-      {detailsOpen && bot && !newChat && (
+      {detailsOpen && bot && !newChat && !creating && (
         <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []}
           onChoosePrimary={setPrimaryDialog}
           onOpenConnect={() => setOverlay({ kind: 'connect', view: 'providers', initial: bot.runtime })}
@@ -127,7 +132,7 @@ export function App() {
           { icon: 'brain', label: 'Memory', onSelect: () => setOverlay({ kind: 'settings', section: 'memory' }) },
           { icon: 'settings-gear', label: 'Settings', onSelect: () => setOverlay({ kind: 'settings' }) },
           { separator: true },
-          { icon: 'person-add', label: 'New agent', onSelect: () => setNewChat(true) },
+          { icon: 'person-add', label: 'New agent', onSelect: () => setCreating({ name: '' }) },
         ]} />
       )}
       {overlay?.kind === 'settings' && <SettingsDialog key={overlay.section ?? 'general'} state={state} initialSection={overlay.section} onClose={() => setOverlay(null)} onChoosePrimary={setPrimaryDialog} />}

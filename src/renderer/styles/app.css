@@ -684,9 +684,11 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .onboarding__idea { height: 26px; padding: 0 10px; border-radius: 9999px; font-size: 13px; color: var(--sand-text-secondary); border: 0.909px solid var(--hairline-strong); }
 .onboarding__idea:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
 .onboarding__shapes { display: grid; grid-template-columns: repeat(6, 48px); justify-content: center; gap: 6px; }
+.onboarding__name + .onboarding__shapes { margin-top: 18px; }
 .onboarding__colors { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 20px; }
 .onboarding__colors .swatch.is-selected { box-shadow: 0 0 0 2px var(--sand-bg-chrome), 0 0 0 3.5px rgba(245, 245, 245, 0.55); }
 .onboarding__options { width: 100%; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.onboarding__model { width: 100%; margin-top: 10px; text-align: left; }
 .onboarding__options--grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .onboarding__option {
   display: flex; align-items: center; gap: 8px; padding-right: 12px; border-radius: 12px; min-width: 0;

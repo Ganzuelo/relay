@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../../shared/types';
-import { api, Avatar, Icon } from '../lib/ui';
+import { Avatar, Icon } from '../lib/ui';
 
-export function NewChat({ state, onOpenBot, onClose }: { state: AppState; onOpenBot(id: string): void; onClose(): void }) {
+export function NewChat({ state, onOpenBot, onCreate, onClose }: { state: AppState; onOpenBot(id: string): void; onCreate(name: string): void; onClose(): void }) {
   const [q, setQ] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
   // Match on the role label too, so typing "designer" finds the Product Designer agent.
   const bots = state.bots.filter(b => `${b.name} ${b.label}`.toLowerCase().includes(q.trim().toLowerCase()));
-  const create = async () => { const bot = await api().createBot(q.trim() ? { name: q.trim() } : {}); onOpenBot(bot.id); };
+  // Creating opens the new-agent stepper (App), carrying over whatever was typed as the name.
+  const create = () => onCreate(q.trim());
 
   return (
     <section className="chat new-chat">

@@ -222,7 +222,7 @@ export interface Bot {
 }
 
 /** What a new agent starts with. A role is applied up front, so the first session already carries it. */
-export type NewAgentInit = Partial<Pick<Bot, 'name' | 'runtime' | 'avatar' | 'cwd'>> & { roleId?: string };
+export type NewAgentInit = Partial<Pick<Bot, 'name' | 'runtime' | 'model' | 'avatar' | 'cwd'>> & { roleId?: string };
 
 export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'agent' | 'memory';
 

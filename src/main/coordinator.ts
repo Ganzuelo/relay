@@ -385,6 +385,8 @@ export class Coordinator implements AgentToolHost {
       this.applyRole(bot, role, true);
       if (init.runtime) bot.runtime = init.runtime;
     }
+    // A model picked in the new-agent flow wins over the role's preference.
+    if (init.model !== undefined) bot.model = typeof init.model === 'string' && init.model.trim() ? init.model.trim().slice(0, 200) : undefined;
     this.state.bots.unshift(bot);
     this.state.messages[bot.id] = [];
     initializeSessions(this.state);
