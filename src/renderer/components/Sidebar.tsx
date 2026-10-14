@@ -2,7 +2,6 @@ import { useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AppState, Bot } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
-import { PrimaryStar } from './PrimaryAgent';
 import { UserAvatar } from './UserAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
@@ -93,7 +92,6 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
           const avatar = (
             <span className="bot-row__avatar">
               <BotAvatar bot={bot} messages={state.messages[bot.id]} size={36} />
-              {bot.id === primary && <PrimaryStar />}
             </span>
           );
           // A hairline separates the primary and pinned agents from the rest.
@@ -116,7 +114,10 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
                 <span className="bot-row__text">
                   <span className="bot-row__title">
                     <span className="bot-row__name">{bot.name}</span>
-                    {bot.label && <span className="chip">{bot.label}</span>}
+                    {/* The primary agent's role chip is gold; it reads "Primary" if the agent has no role. */}
+                    {bot.id === primary
+                      ? <span className="chip chip--primary">{bot.label || 'Primary'}</span>
+                      : bot.label && <span className="chip">{bot.label}</span>}
                   </span>
                   <span className={'bot-row__preview' + (bot.status === 'error' ? ' is-error' : '')}>{preview(state, bot)}</span>
                 </span>

@@ -1,15 +1,10 @@
 // Grok Bot's "primary Bot": the user's main point of contact, which coordinates work with the other agents.
-// A star badge marks it; a two-step dialog introduces it and chooses (or creates) one.
+// A gold role chip marks it in the sidebar; a two-step dialog introduces it and chooses (or creates) one.
 import { useMemo, useState } from 'react';
 import type { AppState } from '../../shared/types';
 import { api, Avatar, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Modal } from './Modal';
-
-/** The primary agent's star, on the corner of its avatar (Grok Bot: "Main Bot"). */
-export function PrimaryStar({ size = 14 }: { size?: number }) {
-  return <span className="primary-star" role="img" aria-label="Primary agent" style={{ width: size, height: size }}><Icon name="star" size={Math.round(size * 0.6)} filled /></span>;
-}
 
 /**
  * 'intro': Grok's "Introducing your primary Bot" (create one or choose an existing agent).
@@ -41,7 +36,6 @@ export function PrimaryAgentDialog({ state, mode, onClose, onOpenBot }: { state:
         <div className="primary-dialog__intro">
           <span className="primary-dialog__avatar">
             <Avatar avatar={{ shape: 'circle', color: 'black' }} size={64} seed="primary-intro" />
-            <PrimaryStar size={22} />
           </span>
           <h2 className="primary-dialog__title">Introducing your primary agent</h2>
           <p className="primary-dialog__copy">Your main point of contact. It coordinates work with your other agents, handing parts of a request to the agent whose role fits and bringing the results back to you.</p>

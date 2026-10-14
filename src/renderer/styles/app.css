@@ -731,15 +731,11 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 }
 
 /* ---------- Primary agent (Grok Bot's "primary Bot") ---------- */
-/* Star badge on the avatar's lower-right corner, ringed in the sidebar color. */
-.primary-star {
-  position: absolute; right: -2px; bottom: -2px; display: flex; align-items: center; justify-content: center; border-radius: 9999px;
-  background: #ff9f0a; color: #1a1a1a; box-shadow: 0 0 0 2px var(--sand-bg-chrome);
-}
+/* Gold role chip on the primary agent's sidebar row. */
+.chip--primary { color: #ffc94d; background: rgba(255, 184, 0, 0.14); box-shadow: inset 0 0 0 0.5px rgba(255, 184, 0, 0.45); }
 .primary-dialog { width: min(400px, calc(100vw - 48px)); }
 .primary-dialog__intro { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 24px 20px; text-align: center; }
 .primary-dialog__avatar { position: relative; width: 64px; height: 64px; margin-bottom: 4px; }
-.primary-dialog__avatar .primary-star { right: -4px; bottom: -4px; box-shadow: 0 0 0 3px var(--sand-bg-chrome); }
 .primary-dialog__title { margin: 0; font-size: 17px; font-weight: 600; line-height: 24px; }
 .primary-dialog__copy { margin: 0; font-size: 14px; line-height: 20px; color: var(--sand-text-secondary); }
 .primary-dialog__actions { display: flex; gap: 8px; width: 100%; margin-top: 8px; }
