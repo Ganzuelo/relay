@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import type { Settings } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 
@@ -34,32 +34,23 @@ async function toAvatarDataUrl(file: File): Promise<string> {
   return canvas.toDataURL('image/webp', 0.88);
 }
 
-export function UserAvatarEditor({ settings }: { settings: Settings }) {
+/** The user's avatar as a button: hover shows a camera, click picks a new photo (center-cropped, stored in settings). */
+export function UserAvatarPicker({ settings, size = 56, onError }: { settings: Settings; size?: number; onError(message: string): void }) {
   const input = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState('');
   const a = settings.userAvatar ?? { color: USER_AVATAR_COLORS[0] };
   const pick = async (file: File | undefined) => {
     if (!file) return;
-    setError('');
+    onError('');
     try { await api().updateSettings({ userAvatar: { ...a, image: await toAvatarDataUrl(file) } }); }
-    catch { setError('That image could not be read.'); }
+    catch { onError('That image could not be read.'); }
   };
-  return (
-    <div className="user-avatar-editor">
-      <div className="user-avatar-editor__swatches" role="radiogroup" aria-label="Avatar color">
-        {USER_AVATAR_COLORS.map(c => (
-          <button key={c} role="radio" aria-checked={!a.image && a.color === c} aria-label={`Color ${c}`}
-            className={'user-avatar-editor__swatch' + (!a.image && a.color === c ? ' is-selected' : '')} style={{ background: c }}
-            onClick={() => api().updateSettings({ userAvatar: { color: c } })} />
-        ))}
-      </div>
-      <div className="user-avatar-editor__actions">
-        <button className="pill-button pill-button--small" onClick={() => input.current?.click()}>{a.image ? 'Change photo' : 'Upload photo'}</button>
-        {a.image && <button className="icon-button icon-button--ghost icon-button--sm" aria-label="Remove photo" title="Remove photo" onClick={() => api().updateSettings({ userAvatar: { color: a.color } })}><Icon name="trash" size={14} /></button>}
-        {error && <span className="text-danger">{error}</span>}
-      </div>
-      <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden
-        onChange={e => { pick(e.target.files?.[0]); e.target.value = ''; }} />
-    </div>
-  );
+  return <>
+    <button type="button" className="user-avatar-picker" aria-label={a.image ? 'Change photo' : 'Upload photo'} title={a.image ? 'Change photo' : 'Upload photo'}
+      style={{ width: size, height: size }} onClick={() => input.current?.click()}>
+      <UserAvatar settings={settings} size={size} />
+      <span className="user-avatar-picker__overlay" aria-hidden="true"><Icon name="camera" size={Math.round(size * 0.36)} /></span>
+    </button>
+    <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden
+      onChange={e => { pick(e.target.files?.[0]); e.target.value = ''; }} />
+  </>;
 }

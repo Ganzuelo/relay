@@ -5,7 +5,7 @@ import { Select, Toggle } from './controls';
 import { Modal } from './Modal';
 import { RolesSettings } from './Roles';
 import { BotAvatar } from './BotAvatar';
-import { UserAvatar, UserAvatarEditor } from './UserAvatar';
+import { UserAvatarPicker } from './UserAvatar';
 import { MemorySettings } from './Memory';
 
 export type SettingsSection = 'general' | 'roles' | 'memory' | 'computer' | 'updates';
@@ -70,27 +70,32 @@ function General({ state, onChoosePrimary }: { state: AppState; onChoosePrimary?
   const s = state.settings;
   const [name, setName] = useState(s.userName);
   const [org, setOrg] = useState(s.userOrg ?? '');
+  const [photoError, setPhotoError] = useState('');
   return (
     <div className="settings__sections">
       <section className="settings-section">
         <h3 className="settings-section__title">Account</h3>
         <div className="settings-card">
           <div className="settings-row settings-row--account">
-            <UserAvatar settings={s} size={44} />
+            <UserAvatarPicker settings={s} onError={setPhotoError} />
             <span className="settings-row__stack">
-              <input className="field field--bare" value={name} aria-label="Your name" placeholder="Your name" onChange={e => setName(e.target.value)}
-                onBlur={() => name.trim() && name !== s.userName && api().updateSettings({ userName: name.trim() })} />
-              <span className="text-secondary">Local profile · data stays on this computer</span>
+              <span className="account-summary__name">{s.userName || 'Your name'}</span>
+              {s.userOrg && <span className="text-secondary">{s.userOrg}</span>}
+              {photoError ? <span className="text-danger">{photoError}</span>
+                : s.userAvatar?.image && <button className="text-button account-summary__remove" onClick={() => api().updateSettings({ userAvatar: { color: s.userAvatar!.color } })}>Remove photo</button>}
             </span>
+          </div>
+          <div className="settings-row">
+            <span>Name</span>
+            <input className="field field--wide" value={name} aria-label="Your name" placeholder="Your name" onChange={e => setName(e.target.value)}
+              onBlur={() => { if (name.trim() && name.trim() !== s.userName) api().updateSettings({ userName: name.trim() }); else setName(s.userName); }}
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
           </div>
           <div className="settings-row">
             <span>Organization</span>
             <input className="field field--wide" value={org} aria-label="Organization" placeholder="Company or team"
-              onChange={e => setOrg(e.target.value)} onBlur={() => org.trim() !== (s.userOrg ?? '') && api().updateSettings({ userOrg: org.trim() })} />
-          </div>
-          <div className="settings-row">
-            <span>Avatar</span>
-            <UserAvatarEditor settings={s} />
+              onChange={e => setOrg(e.target.value)} onBlur={() => org.trim() !== (s.userOrg ?? '') && api().updateSettings({ userOrg: org.trim() })}
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
           </div>
         </div>
       </section>

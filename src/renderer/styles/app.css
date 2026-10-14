@@ -99,8 +99,6 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
 .field::placeholder { color: var(--sand-text-quaternary); }
 .field--compact { flex: 0 1 170px; height: 28px; }
 .field--wide { flex: 0 1 260px; }
-.field--bare { background: transparent; border-color: transparent; padding: 0; height: 20px; font-weight: 600; }
-.field--bare:focus { border-color: transparent; }
 .field--area { width: 100%; min-height: 110px; height: auto; padding: 10px 12px; line-height: 18px; resize: vertical; flex: none; }
 
 /* ---------- Sidebar ---------- */
@@ -142,11 +140,15 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
   flex: none; border-radius: 9999px; display: flex; align-items: center; justify-content: center; object-fit: cover;
   box-shadow: inset 0 0 0 0.5px var(--hairline-strong); color: #fff; font-weight: 600; letter-spacing: 0.02em; user-select: none;
 }
-.user-avatar-editor { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-.user-avatar-editor__swatches { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-.user-avatar-editor__swatch { width: 20px; height: 20px; border-radius: 9999px; box-shadow: inset 0 0 0 0.5px var(--hairline-strong); }
-.user-avatar-editor__swatch.is-selected { outline: 2px solid var(--sand-text-primary); outline-offset: 2px; }
-.user-avatar-editor__actions { display: flex; align-items: center; gap: 6px; }
+/* Settings › General: the avatar is the upload button; hover dims it and shows a camera. */
+.user-avatar-picker { position: relative; flex: none; padding: 0; border-radius: 9999px; cursor: pointer; }
+.user-avatar-picker__overlay {
+  position: absolute; inset: 0; border-radius: 9999px; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55); color: #fff; opacity: 0; transition: opacity 0.12s ease-out;
+}
+.user-avatar-picker:hover .user-avatar-picker__overlay, .user-avatar-picker:focus-visible .user-avatar-picker__overlay { opacity: 1; }
+.account-summary__name { font-size: 15px; font-weight: 600; line-height: 20px; }
+.account-summary__remove { align-self: flex-start; margin: 2px 0 0 -6px; }
 .provider-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; line-height: 1; box-shadow: inset 0 0 0 0.5px var(--hairline-strong); }
 
 /* ---------- Chat ---------- */
