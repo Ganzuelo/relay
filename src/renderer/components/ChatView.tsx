@@ -266,7 +266,7 @@ function AgentExchangeCard({ message: m, state, onOpenBot }: { message: Message;
 
 function ApprovalCard({ message: m, bot }: { message: Message; bot: Bot }) {
   const a = m.approval!;
-  const label = { pending: '', approved: a.remembered ? 'Always allowed' : 'Allowed', denied: 'Declined', expired: 'Expired' }[a.status];
+  const label = { pending: '', approved: a.remembered ? (a.rememberLabel ? 'Allowed for this task' : 'Always allowed') : 'Allowed', denied: 'Declined', expired: 'Expired' }[a.status];
   return (
     <div className="msg msg--bot">
       <div className="question-card">
@@ -275,7 +275,7 @@ function ApprovalCard({ message: m, bot }: { message: Message; bot: Bot }) {
         {a.status === 'pending' ? (
           <div className="question-card__actions">
             <button className="pill-button" onClick={() => api().respondApproval(bot.id, a.requestId, false)}>Decline</button>
-            {a.canRemember && <button className="pill-button" title={`Don't ask again when ${bot.name} uses this read-only tool`} onClick={() => api().respondApproval(bot.id, a.requestId, true, true)}>Always allow</button>}
+            {a.canRemember && <button className="pill-button" title={a.rememberHint ?? `Don't ask again when ${bot.name} uses this read-only tool`} onClick={() => api().respondApproval(bot.id, a.requestId, true, true)}>{a.rememberLabel ?? 'Always allow'}</button>}
             <button className="pill-button pill-button--primary" onClick={() => api().respondApproval(bot.id, a.requestId, true)}>Allow</button>
           </div>
         ) : <span className="status-chip"><span className="status-chip__dot" />{label}</span>}

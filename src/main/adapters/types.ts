@@ -10,7 +10,8 @@ export type RunEvent =
   | { type: 'context'; compacted?: boolean; inputTokens?: number; contextWindow?: number }
   | { type: 'notice'; text: string };
 
-export interface ApprovalRequest { title: string; detail: string }
+/** `folder`: the action is outside the agent's writable folders; the user may allow that folder for the rest of the task. */
+export interface ApprovalRequest { title: string; detail: string; folder?: string }
 
 export interface RunContext {
   bot: Bot;
@@ -23,6 +24,8 @@ export interface RunContext {
   emit(event: RunEvent): void;
   /** Resolves true when the user approves. Rejects if the run is aborted. */
   requestApproval(request: ApprovalRequest): Promise<boolean>;
+  /** Folders Auto mode may change without asking: the working folder plus any the user allowed for this task. Read live; it can grow mid-run. */
+  writableFolders?(): string[];
   provider?: ProviderConfig;
   apiKey?: string;
   /** Relay's own tools (skills, later handoffs), for runtimes that can connect to an MCP server. */
@@ -32,7 +35,7 @@ export interface RunContext {
 }
 
 /** Relay MCP tool names as each runtime exposes them. */
-export const RELAY_TOOLS = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'render_ui', 'list_agents', 'message_agent', 'message_agents', 'notify_user', 'list_routines', 'manage_routine', 'remember', 'recall', 'update_memory', 'forget_memory', 'rate_memory'];
+export const RELAY_TOOLS = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'render_ui', 'list_agents', 'message_agent', 'message_agents', 'notify_user', 'use_folder', 'list_routines', 'manage_routine', 'remember', 'recall', 'update_memory', 'forget_memory', 'rate_memory'];
 
 export const withRelayInstructions = (base: string | undefined, ctx: RunContext) =>
   [base, ctx.relay?.instructions].filter(Boolean).join('\n\n') || undefined;

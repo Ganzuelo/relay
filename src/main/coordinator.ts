@@ -23,6 +23,7 @@ import { MemoryStore } from './memory';
 import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
 import { ProjectService } from './projects';
+import { insideFolder, suggestedFolder, tooBroad } from './risk';
 import { triggerLabel, validateRoutine } from '../shared/routines';
 import type { RoutineInput } from '../shared/types';
 
@@ -375,6 +376,38 @@ export class Coordinator implements AgentToolHost {
     const dir = path.join(app.getPath('userData'), 'relay', 'workspaces', bot.id);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
+  }
+
+  /** Where Auto may change files without asking: the working folder plus folders the user allowed for the current task. */
+  private writableFolders(bot: Bot): string[] {
+    return [this.workingFolder(bot), ...(activeSession(bot).folders ?? [])];
+  }
+
+  /** Lets the agent change files in `folder` for the rest of its current task; a new task starts without it. */
+  private grantFolder(bot: Bot, folder: string) {
+    const session = activeSession(bot);
+    session.folders = [...(session.folders ?? []).filter(f => !insideFolder(folder, f)), folder];
+    this.putBot(bot);
+    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', createdAt: Date.now(),
+      text: `${bot.name} can change files in ${folder} for this task without asking. Risky commands still ask.` });
+  }
+
+  /** The use_folder tool: an agent asks once to work in a folder for its current task, instead of the user approving every change there. */
+  async useFolder(agentId: string, requested: string, reason: string): Promise<string> {
+    const bot = this.bot(agentId);
+    if (bot.permissions === 'read-only') throw new Error("You have read-only permissions, so you can't change files in any folder.");
+    if (typeof requested !== 'string' || !path.isAbsolute(requested)) throw new Error('Give the absolute path of the folder.');
+    let folder: string;
+    try { folder = fs.realpathSync.native(requested); } catch { throw new Error(`${requested} doesn't exist.`); }
+    if (!fs.statSync(folder).isDirectory()) throw new Error(`${requested} is a file. Give the folder that holds the work, usually the repository root.`);
+    folder = suggestedFolder(folder);
+    if (tooBroad(folder)) throw new Error(`${folder} is too broad to allow. Ask for the specific project or repository folder.`);
+    if (this.writableFolders(bot).some(f => insideFolder(f, folder))) return `You can already change files in ${folder} for this task.`;
+    if (bot.permissions !== 'auto') return `Your permissions ask ${this.state.settings.userName || 'the user'} before every change anyway, so there's nothing to allow. Work in ${folder} with absolute paths.`;
+    await this.authorize(agentId, `${bot.name} wants to work in ${path.basename(folder)} for this task`,
+      `${folder}\n\n${reason.trim() || 'No reason given.'}\n\nWhile this task is open, ${bot.name} can change files there without asking. Risky commands still ask.`);
+    this.grantFolder(bot, folder);
+    return `Approved. For the rest of this task you can change files in ${folder} without approval prompts. Your shell still starts in your working folder, so use absolute paths or cd there.`;
   }
 
   /** Looks up a stored view for the relay-ui: scheme, with the agent's accent as a hex color. */
@@ -833,7 +866,7 @@ export class Coordinator implements AgentToolHost {
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
       mcpUrl: this.mcp.urlFor(bot.id),
-      instructions: [bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
+      instructions: [bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
     } : undefined;
     let prompt = caller
       ? `${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${this.state.settings.userName || 'the user'}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat. ${this.state.settings.userName || 'The user'} can read this chat in Relay; to get their attention, use the Relay tool notify_user.\n\n${text}`
@@ -856,14 +889,19 @@ export class Coordinator implements AgentToolHost {
         bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
-        requestApproval: ({ title, detail }) => new Promise<boolean>((resolve, reject) => {
+        writableFolders: () => this.writableFolders(bot),
+        requestApproval: ({ title, detail, folder }) => new Promise<boolean>((resolve, reject) => {
           const requestId = randomUUID();
-          const m: Message = { id: randomUUID(), botId, role: 'approval', text: '', createdAt: Date.now(), runId: run.id, approval: { requestId, title, detail, status: 'pending' } };
+          // An outside-folder change can widen Auto to that folder for the rest of the task, so one answer covers the work.
+          const offer = folder && bot.permissions === 'auto' && !tooBroad(folder) ? folder : undefined;
+          const m: Message = { id: randomUUID(), botId, role: 'approval', text: '', createdAt: Date.now(), runId: run.id, approval: { requestId, title, detail, status: 'pending',
+            ...(offer ? { canRemember: true, rememberLabel: `Allow ${path.basename(offer)} for this task`, rememberHint: `Don't ask again while this task is open when ${bot.name} changes files in ${offer}` } : {}) } };
           if (current) handle({ type: 'text-break' });
           this.putMessage(m);
           bot.status = 'waiting'; this.putBot(bot);
-          const finish = (ok: boolean) => {
+          const finish = (ok: boolean, keep?: boolean) => {
             run.approvals.delete(requestId);
+            if (ok && keep && offer) { this.grantFolder(bot, offer); m.approval!.remembered = true; }
             m.approval!.status = ok ? 'approved' : 'denied';
             this.putMessage(m);
             bot.status = 'working'; this.putBot(bot);
@@ -934,6 +972,14 @@ export class Coordinator implements AgentToolHost {
     return this.state.bots.filter(b => b.id !== agentId).map(b => ({ id: b.id, name: b.name, role: b.label || undefined, busy: this.runs.has(b.id) }));
   }
 
+  /** In Auto, tells the agent where it can change files freely and how to ask for another folder. */
+  private folderInstructions(bot: Bot): string {
+    if (bot.permissions !== 'auto') return '';
+    const [own, ...extra] = this.writableFolders(bot);
+    return [`Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${this.state.settings.userName || 'the user'}.`,
+      'When a task\'s files are somewhere else (for example a repository the user or another agent names), call the Relay tool use_folder with that folder before you edit anything, so the user approves it once instead of every change.'].join(' ');
+  }
+
   /** Tells an agent who else is on the team and how @mentions work. */
   private agentInstructions(bot: Bot, run: ActiveRun): string {
     const others = this.state.bots.filter(b => b.id !== bot.id);
@@ -944,7 +990,7 @@ export class Coordinator implements AgentToolHost {
       const user = this.state.settings.userName || 'the user';
       return [
         `You are ${user}'s primary agent: their main point of contact on this Relay team, coordinating work with the other agents.`,
-        'Your team:', ...roster,
+        'The other agents on your team (not you):', ...roster,
         'For requests that fit other agents\' roles, break the work into parts, delegate each part to the best-fitting agent (message_agents asks several in parallel; message_agent asks one), then check and combine their replies into one answer.',
         `Do work yourself when no agent fits better or delegating would only add delay. Agents can't see your chat or each other, so give each one self-contained context. Say who you delegated to.`,
         this.state.settings.primaryDelegation !== false
@@ -953,7 +999,7 @@ export class Coordinator implements AgentToolHost {
       ].join('\n');
     }
     return [
-      'Your Relay team. You can ask these agents with the message_agent tool (message_agents asks several in parallel):',
+      'The other agents on your Relay team (not you). You can ask them with the message_agent tool (message_agents asks several in parallel):',
       ...roster,
       "When the user @mentions an agent, ask that agent and use its reply. Agents can't see your chat, so give them the context they need. Asking an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
     ].join('\n');
@@ -1078,10 +1124,11 @@ function engineLabel(bot: Pick<Bot, 'runtime' | 'model'>): string {
   return `${RUNTIME_INFO[bot.runtime].title}${bot.model ? ` · ${bot.model}` : ' (default model)'}`;
 }
 
-/** Tells the model where it runs, and (after a switch) that earlier claims about its identity no longer hold. */
+/** Tells the model who it is and where it runs, and (after a switch) that earlier claims about its identity no longer hold. */
 function engineInstructions(bot: Bot, state: AppState): string {
   const current = engineOf(configuration(bot, state));
   const switched = bot.sessions?.some(s => engineOf(s.configuration) !== current);
-  return [`You are running in Relay on ${engineLabel(bot)}.`,
+  return [`Your name is ${bot.name}${bot.label ? `, the ${bot.label}` : ''} on ${state.settings.userName ? `${state.settings.userName}'s` : 'the user\'s'} Relay team; always refer to and sign as yourself by this name.`,
+    `You are running in Relay on ${engineLabel(bot)}.`,
     switched ? 'This agent used a different runtime or model in earlier tasks. Anything said there about which model you are no longer applies.' : ''].filter(Boolean).join(' ');
 }

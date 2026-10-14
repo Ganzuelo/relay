@@ -156,6 +156,8 @@ export interface TaskSession {
   /** Project and execution folder belong to the task, not the agent's defaults. */
   projectId?: string;
   workspace?: ProjectWorkspace;
+  /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
+  folders?: string[];
 }
 
 export type InstructionFilePolicy = 'allow' | 'ask' | 'never';
@@ -321,6 +323,9 @@ export interface ApprovalInfo {
   /** Offered for read-only app tools: the user may allow this exact tool for this agent from now on. */
   canRemember?: boolean;
   remembered?: boolean;
+  /** Replaces "Always allow" when remembering means something else, e.g. allowing a folder for this task. */
+  rememberLabel?: string;
+  rememberHint?: string;
 }
 
 export interface Message {

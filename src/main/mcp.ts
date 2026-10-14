@@ -34,6 +34,7 @@ export interface AgentToolHost {
   messageAgent(agentId: string, target: string, message: string, signal?: AbortSignal): Promise<string>;
   messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
   notifyUser(agentId: string, message: string): string;
+  useFolder(agentId: string, folder: string, reason: string): Promise<string>;
 }
 
 /** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
@@ -55,7 +56,7 @@ export interface SetupToolHost {
 }
 
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
-const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'manage_routine']);
+const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'manage_routine', 'use_folder']);
 
 export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
@@ -156,6 +157,13 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Ping the user: a desktop notification from you that opens your chat in Relay. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
+    server.registerTool('use_folder', {
+      description: "Ask to work in a folder outside your working folder for the rest of this task. The user approves once; then in Auto your file changes there don't ask each time. Call it before editing files in a repository or project folder you were pointed to. A folder inside a Git repository is widened to the repository root.",
+      inputSchema: {
+        folder: z.string().describe('Absolute path of the folder, usually the repository root'),
+        reason: z.string().describe('One sentence the user sees: what you will do there'),
+      },
+    }, async ({ folder, reason }) => { try { return text(await agents.useFolder(agentId, folder, reason)); } catch (e) { return fail(e); } });
   }
   if (memory?.enabled(agentId)) {
     const run = (fn: () => string) => { try { return text(fn()); } catch (e) { return fail(e); } };

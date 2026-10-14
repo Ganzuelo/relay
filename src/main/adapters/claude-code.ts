@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { RELAY_TOOLS, withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
-import { autoApprovalReason } from '../risk';
+import { autoApprovalReason, OUTSIDE_FOLDER, suggestedFolder, writeTarget } from '../risk';
 import { SETUP_TOOL_NAMES } from '../setup';
 
 // The SDK is ESM-only; load it lazily from the CommonJS main bundle.
@@ -111,11 +111,13 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
           return { behavior: 'deny', message: 'This agent has read-only permissions.' };
         }
         // Auto: everything runs except risky commands and writes outside the working folder.
-        const risk = bot.permissions === 'auto' ? autoApprovalReason(toolName, input, bot.cwd) : undefined;
+        const risk = bot.permissions === 'auto' ? autoApprovalReason(toolName, input, ctx.writableFolders?.() ?? [bot.cwd]) : undefined;
         if (bot.permissions === 'auto' && !risk) return { behavior: 'allow', updatedInput: input };
+        const target = risk === OUTSIDE_FOLDER ? writeTarget(toolName, input) : undefined;
         const ok = await ctx.requestApproval({
           title: `${bot.name} wants to use ${toolName}`,
           detail: summarizeToolInput(toolName, input) + (risk ? `\n\nAsking because this ${risk}.` : ''),
+          folder: target && suggestedFolder(target),
         }).catch(() => false);
         return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user declined this action.' };
       },

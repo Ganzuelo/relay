@@ -2,6 +2,7 @@
 // server over HTTP; each agent's "model" is a script. No vendor calls, isolated disk.
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -81,11 +82,11 @@ const last = (id, role) => msgs(id).filter(m => m.role === role).at(-1);
 const models = new Map();
 const prompts = new Map();
 globalThis.__modelRun = async ctx => { prompts.set(ctx.bot.id, ctx); const fn = models.get(ctx.bot.id); if (fn) await fn(ctx); };
-let approvals = []; let approve = true;
+let approvals = []; let approve = true; let rememberNext = false;
 c.onEvent(e => {
   if (e.type === 'message' && e.message.approval?.status === 'pending') {
     approvals.push(e.message);
-    queueMicrotask(() => c.respondApproval(e.message.botId, e.message.approval.requestId, approve));
+    queueMicrotask(() => c.respondApproval(e.message.botId, e.message.approval.requestId, approve, rememberNext && !!e.message.approval.canRemember));
   }
 });
 
@@ -109,7 +110,7 @@ try {
     const userMsg = last(A.id, 'user');
     assert.deepEqual(userMsg.mentions, [{ id: B.id, name: 'Bea' }]);
     assert.match(prompts.get(A.id).prompt, /@mentioned Bea.*message_agent/s);
-    assert.match(prompts.get(A.id).relay.instructions, /Your Relay team.*message_agent tool.*:\n- Dee\n- Cy\n- Bea\n/);
+    assert.match(prompts.get(A.id).relay.instructions, /other agents on your Relay team \(not you\).*message_agent tool.*:\n- Dee\n- Cy\n- Bea\n/);
     const ex = last(A.id, 'agent').exchange;
     assert.equal(ex.status, 'done'); assert.equal(ex.initiatedBy, 'user'); assert.equal(ex.reply, 'Four.\n\nDone.'); assert.equal(ex.agent.id, B.id);
     const inbound = last(B.id, 'user');
@@ -265,6 +266,41 @@ try {
     models.set(A.id, async () => { got = await ask(A.id, 'Ada', 'hi'); });
     await c.sendPrompt(A.id, 'hi');
     assert.match(textOf(got), /That's you/);
+  });
+
+  await check('task folders: use_folder and "allow folder for this task" widen Auto for the task only', async () => {
+    const repo = path.join(dir, 'repo'), other = path.join(dir, 'other');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true }); fs.mkdirSync(path.join(repo, 'src'), { recursive: true }); fs.mkdirSync(other);
+    const real = fs.realpathSync.native(repo);
+    c.updateBot(D.id, { permissions: 'auto' });
+    const use = async folder => textOf(await (await bridge(D.id)).callTool({ name: 'use_folder', arguments: { folder, reason: 'Build the sidebar' } }, undefined, { timeout: 60000 }));
+    let out = [], writable = [];
+    models.set(D.id, async ctx => {
+      out.push(await use(path.join(repo, 'src')), await use(repo), await use(os.homedir()));
+      // An outside-folder prompt offers the folder; answering with "Allow … for this task" grants it.
+      out.push(await ctx.requestApproval({ title: 'Dee wants to use Edit', detail: 'x', folder: other }));
+      writable = ctx.writableFolders();
+    });
+    approve = true; approvals = []; rememberNext = true;
+    await c.sendPrompt(D.id, 'Build it in the repo');
+    rememberNext = false;
+    assert.match(prompts.get(D.id).relay.instructions, /Your working folder is .*call the Relay tool use_folder/s);
+    assert.equal(approvals[0].approval.title, 'Dee wants to work in repo for this task', 'a subfolder widens to the repository root');
+    assert.match(out[0], /^Approved/); assert.match(out[1], /already change files/); assert.match(out[2], /too broad/);
+    assert.equal(out[3], true);
+    assert.equal(approvals[1].approval.rememberLabel, 'Allow other for this task');
+    assert.ok(writable.includes(real) && writable.includes(other), 'both grants apply live, mid-run');
+    assert.equal(last(D.id, 'approval').approval.remembered, true);
+    assert.ok(msgs(D.id).some(m => m.role === 'event' && m.text.startsWith(`Dee can change files in ${real} for this task`)));
+    c.startTask(D.id, true, 'Next job');
+    models.set(D.id, async ctx => { writable = ctx.writableFolders(); });
+    await c.sendPrompt(D.id, 'Next');
+    assert.equal(writable.length, 1, 'a new task starts with only the working folder');
+    c.updateBot(D.id, { permissions: 'read-only' });
+    models.set(D.id, async () => { out = [await use(repo)]; });
+    await c.sendPrompt(D.id, 'x');
+    assert.match(out[0], /read-only/);
+    c.updateBot(D.id, { permissions: 'standard' });
   });
 
   await check('runtime without Relay tools: Relay forwards the mention and passes the reply in', async () => {

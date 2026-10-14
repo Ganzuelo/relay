@@ -4,7 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import readline from 'node:readline';
 import { withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
-import { insideFolder, riskyCommand } from '../risk';
+import { insideFolder, OUTSIDE_FOLDER, riskyCommand, suggestedFolder } from '../risk';
 
 type Json = Record<string, any>;
 type Listener = (method: string, params: Json, id?: number | string) => void;
@@ -235,7 +235,7 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
           const isCmd = method.includes('commandExecution');
           const risk = bot.permissions !== 'auto' ? undefined
             : isCmd ? (params.command ? riskyCommand(params.command) : "runs a command Codex didn't show")
-            : params.grantRoot && !insideFolder(bot.cwd, params.grantRoot) ? 'changes files outside the working folder' : undefined;
+            : params.grantRoot && !(ctx.writableFolders?.() ?? [bot.cwd]).some(f => insideFolder(f, params.grantRoot)) ? OUTSIDE_FOLDER : undefined;
           if (bot.permissions === 'auto' && !risk) {
             if (id !== undefined) server.respond(id, { decision: 'accept' });
             break;
@@ -243,6 +243,7 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
           const ok = await ctx.requestApproval({
             title: isCmd ? `${bot.name} wants to run a command` : `${bot.name} wants to change files`,
             detail: ([params.command, params.reason, params.grantRoot].filter(Boolean).join('\n') || 'Details were not provided by Codex.') + (risk ? `\n\nAsking because this ${risk}.` : ''),
+            folder: risk === OUTSIDE_FOLDER ? suggestedFolder(params.grantRoot) : undefined,
           }).catch(() => false);
           if (id !== undefined) server.respond(id, { decision: ok ? 'accept' : 'decline' });
           break;

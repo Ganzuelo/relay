@@ -1,6 +1,8 @@
 // "Auto" permissions: agents act on their own, but risky actions still ask. This decides what counts as risky.
 // The check is a deliberately broad pattern list over the whole command line (chained commands included), so it
 // errs toward asking. It is a guard against mistakes, not a sandbox: an agent determined to hide a command can.
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const RISKY: [RegExp, string][] = [
@@ -39,12 +41,37 @@ export function riskyCommand(command: string): string | undefined {
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
+export const OUTSIDE_FOLDER = 'changes a file outside the working folder';
+
+/** The file a Claude Code write tool would change, if any. */
+export function writeTarget(toolName: string, input: Record<string, unknown>): string | undefined {
+  return WRITE_TOOLS.has(toolName) ? [input.file_path, input.notebook_path].find((v): v is string => typeof v === 'string') : undefined;
+}
+
 /** Why a Claude Code tool call needs approval in Auto mode, or undefined when it can go ahead. */
-export function autoApprovalReason(toolName: string, input: Record<string, unknown>, folder: string | undefined): string | undefined {
+export function autoApprovalReason(toolName: string, input: Record<string, unknown>, folders: (string | undefined)[]): string | undefined {
   if (typeof input.command === 'string') return riskyCommand(input.command);
-  const file = [input.file_path, input.notebook_path].find((v): v is string => typeof v === 'string');
-  if (WRITE_TOOLS.has(toolName) && file && !insideFolder(folder, file)) return 'changes a file outside the working folder';
+  const file = writeTarget(toolName, input);
+  if (file && !folders.some(f => insideFolder(f, file))) return OUTSIDE_FOLDER;
   return undefined;
+}
+
+/** The folder to offer for a task when an agent works on `target`: its Git repository root, else its own folder. */
+export function suggestedFolder(target: string): string {
+  let dir = path.resolve(target);
+  try { if (!fs.statSync(dir).isDirectory()) dir = path.dirname(dir); } catch { dir = path.dirname(dir); }
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return dir;
+  }
+}
+
+/** Folders too broad to let an agent change freely: drive roots, the home folder and its parents, and system folders. */
+export function tooBroad(folder: string): boolean {
+  const f = path.resolve(folder);
+  if (path.parse(f).root === f || insideFolder(f, os.homedir())) return true;
+  return [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData, '/etc', '/usr', '/bin', '/System', '/Library']
+    .some(sys => sys && insideFolder(sys, f));
 }
 
 /** Whether `file` (absolute or relative to `folder`) is inside the agent's working folder. */
