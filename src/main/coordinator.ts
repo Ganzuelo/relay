@@ -53,6 +53,7 @@ const MAX_MEMORY_WRITES = 10;
 const MEMORY_INSTRUCTIONS = [
   'Relay memory is shared by your Relay team across chats, tasks and runtimes. Relevant memories are listed in your instructions under "Relay memory" at the start of each turn.',
   "Call remember when you learn something that will still matter in later conversations: the user's preferences and corrections, decisions, project facts, people and how they work. Save one self-contained fact per call; skip one-off task details, things already in the project files, and anything secret.",
+  'Before finishing each reply, check whether the user taught you a durable fact worth saving. If so, call remember now; do not wait for the user to ask. When the user explicitly asks you to remember something, save it before confirming. Only claim it was saved after a successful tool result; if saving fails, explain the failure.',
   "Use recall to look further. When a memory is outdated or wrong, fix it with update_memory or forget_memory; after relying on one, rate_memory. Don't tell the user about routine saves: Relay shows them a card.",
 ].join(' ');
 const NOTIFY_INSTRUCTIONS = 'To ping or alert the user (when asked to, or when long work they are waiting on finishes), call the Relay tool notify_user. The user reads your chat in Relay, so do not use other notification tools.';

@@ -18,6 +18,7 @@ Data: `%APPDATA%\Relay\relay\memory.db` (separate from state.json). `Settings.me
 
 - **Turn start:** pinned facts plus the ones most relevant to the prompt (up to 12 facts / 2,000 chars) are appended to the agent's instructions under "Relay memory". This also reaches API-key agents, which can't call tools.
 - **Tools** (Claude Code / Codex / account chat): `remember`, `recall` (query or `about` a name), `update_memory`, `forget_memory`, `rate_memory`.
+- **Saving is model-driven:** there is no background extraction pass. Each turn instructs the agent to check for durable facts before finishing, save explicit requests before confirming, and report failed saves. API-key agents currently receive relevant saved facts but cannot write memories.
 - **Rules:** writes need an active run (so the card lands in the chat); max 10 writes per turn; facts are ≤ 500 chars; things that look like credentials are refused; near-duplicates (same normalized text or ≥ 80% word overlap) return the existing fact. Private facts are visible only to the agent that saved them. Agents can't change facts the user wrote, edited or pinned.
 - **Trust:** agent facts start at 0.5; `rate_memory` adds 0.05 (helpful) or subtracts 0.10. Facts under 0.2 stop reaching agents. Facts the user writes or edits are 1.0. Ranking = (0.6 × BM25 + 0.4 × word overlap) × (0.5 + trust/2), +0.25 if pinned.
 
@@ -35,3 +36,11 @@ Data: `%APPDATA%\Relay\relay\memory.db` (separate from state.json). `Settings.me
 - Embeddings for meaning-level recall if keyword search proves too literal.
 - Optional auto-extraction at task end (Hermes `auto_extract`), off by default because it costs a model call.
 - Memory scope per project/working folder.
+
+## Saving investigation (2026-10-14)
+
+The local profile had memory enabled, one fact in a healthy SQLite database, and one recorded successful memory tool call. There were no recorded memory tool failures. This establishes that persistence worked for that save; it does not establish why later models chose not to save.
+
+Fixed an omitted Claude SDK allowlist: all five memory tools were registered on the MCP server but absent from `RELAY_TOOLS`. Standard Claude runs could ask for approval and read-only runs denied memory calls. Memory tools are now allowed in both the SDK list and the permission callback; workspace writes and external tools retain their existing checks. Also strengthened the per-turn save instructions for all Relay-capable runtimes.
+
+`test:memory` now includes `test-memory-adapters.mjs`: the real Claude adapters, Coordinator, SQLite store and HTTP MCP server, with only the vendor SDK mocked. Six runtime/permission combinations cover all five tools, cards, resumed turns, context injection, the toggle and workspace/external-tool denial. The prior memory tests replaced the entire adapters and could not detect the omitted allowlist. Memory, roles, sessions, MCP and agent regressions, typecheck and build pass. Real model save frequency remains unverified; prompting alone does not guarantee automatic extraction. Restart Relay to load the rebuilt main process.

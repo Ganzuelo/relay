@@ -23,7 +23,7 @@
     "test:mcp-oauth": "node scripts/test-mcp-oauth.mjs",
     "test:mcp-ui": "node scripts/test-mcp-ui.cjs",
     "test:agents": "node scripts/test-agents.mjs",
-    "test:memory": "node scripts/test-memory.mjs",
+    "test:memory": "node scripts/test-memory.mjs && node scripts/test-memory-adapters.mjs",
     "test:models": "node scripts/test-models.mjs",
     "test:models-ui": "node scripts/test-models-ui.cjs"
   },

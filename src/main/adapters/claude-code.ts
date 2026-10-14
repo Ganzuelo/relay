@@ -102,6 +102,11 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
       disallowedTools: ['PushNotification'],
       ...(mode === 'agent' && bot.permissions === 'read-only' ? { tools: ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'], settingSources: [] } : {}),
       canUseTool: async (toolName, input) => {
+        // Memory writes use Relay's active-run limits and undo cards, rather
+        // than workspace permissions. Keep them usable in read-only chats.
+        if (ctx.relay && ['remember', 'recall', 'update_memory', 'forget_memory', 'rate_memory'].some(t => toolName === `mcp__relay__${t}`)) {
+          return { behavior: 'allow', updatedInput: input };
+        }
         if (bot.permissions === 'read-only' && !['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', ...relayTools].includes(toolName)) {
           return { behavior: 'deny', message: 'This agent has read-only permissions.' };
         }
