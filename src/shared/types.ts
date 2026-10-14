@@ -168,9 +168,21 @@ export interface Project {
   path: string;
   instructions: string;
   instructionFilePolicy: InstructionFilePolicy;
+  /** Lucide icon name from the renderer's PROJECT_ICONS; unknown names show `folder`. */
+  icon: string;
+  /** Index into the sidebar's PROJECT_TINT_COUNT muted tints. */
+  tint: number;
+  /** Pinned projects stay at the top of the Projects section. */
+  pinned: boolean;
+  /** Updated when a project task changes state; orders the Projects section. */
+  lastActivityAt: number;
   createdAt: number;
 }
-export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'>;
+export const PROJECT_TINT_COUNT = 8;
+export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'tint'>>;
+export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
+/** A project as listed for the sidebar, with whether its folder is still on disk. */
+export interface ProjectInfo extends Project { folderMissing: boolean }
 export interface ProjectWorkspace {
   id: string;
   projectId: string;
@@ -539,6 +551,13 @@ export interface RelayApi {
   detectRuntimes(): Promise<AppState['runtimes']>;
   updateSettings(patch: Partial<Settings>): Promise<void>;
   chooseDirectory(): Promise<string | null>;
+  // Projects
+  listProjects(): Promise<ProjectInfo[]>;
+  createProject(input: ProjectInput): Promise<Project>;
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>;
+  /** Forgets the project in Relay; never touches its folder, branches or worktrees. */
+  removeProject(id: string): Promise<void>;
+  openProjectFolder(id: string): Promise<void>;
   // Skills
   getSkillCatalog(refresh?: boolean): Promise<CatalogEntry[]>;
   readSkill(skillId: string): Promise<SkillDetail>;

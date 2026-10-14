@@ -5,6 +5,8 @@ import { BotAvatar } from './BotAvatar';
 import { UserAvatar } from './UserAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
+import { ProjectsSection } from './Projects';
+import { agentProject, type ProjectTask } from '../../shared/projectActivity';
 import appIcon from '../../../assets/icon.svg?url';
 
 function preview(state: AppState, bot: Bot) {
@@ -29,11 +31,16 @@ interface Props {
   /** Mark an agent unread; the open chat keeps it unread until the user opens it again. */
   onMarkUnread(id: string): void;
   onChoosePrimary(mode: 'intro' | 'choose'): void;
+  selectedProjectId: string | null;
+  /** Projects whose folder is missing on disk. */
+  missingFolders: Set<string>;
+  onOpenProject(id: string): void;
+  onOpenTask(task: ProjectTask): void;
 }
 
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAccount, onMarkUnread, onChoosePrimary }: Props) {
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAccount, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
   // Grok Bot pins the primary Bot; pinned agents follow it, then the rest by recent activity.
   const primary = state.settings.primaryAgentId;
   const rank = (b: Bot) => (b.id === primary ? 2 : b.pinned ? 1 : 0);
@@ -87,48 +94,57 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
         <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" size={20} /></button>
       </div>
-      <nav className="sidebar__list" aria-label="Agents">
-        {bots.map((bot, i) => {
-          const avatar = (
-            <span className="bot-row__avatar">
-              <BotAvatar bot={bot} messages={state.messages[bot.id]} size={36} />
-            </span>
-          );
-          // A hairline separates the primary and pinned agents from the rest.
-          const divider = i === lastPinned && i < bots.length - 1 ? <div className="sidebar__divider" role="separator" /> : null;
-          if (renaming === bot.id) return (
-            <div key={bot.id}>
-              <div className={'bot-row is-renaming' + (bot.id === selectedId ? ' is-selected' : '')}>
-                {avatar}
-                <RenameField bot={bot} onDone={() => setRenaming(null)} />
+      <div className="sidebar__list">
+        <nav className="sidebar__group" aria-label="Agents">
+          {bots.map((bot, i) => {
+            const avatar = (
+              <span className="bot-row__avatar">
+                <BotAvatar bot={bot} messages={state.messages[bot.id]} size={36} />
+              </span>
+            );
+            // A hairline separates the primary and pinned agents from the rest.
+            const divider = i === lastPinned && i < bots.length - 1 ? <div className="sidebar__divider" role="separator" /> : null;
+            const project = agentProject(state, bot);
+            if (renaming === bot.id) return (
+              <div key={bot.id}>
+                <div className={'bot-row is-renaming' + (bot.id === selectedId ? ' is-selected' : '')}>
+                  {avatar}
+                  <RenameField bot={bot} onDone={() => setRenaming(null)} />
+                </div>
+                {divider}
               </div>
-              {divider}
-            </div>
-          );
-          return (
-            <div key={bot.id}>
-              <button className={'bot-row' + (bot.id === selectedId ? ' is-selected' : '') + (menu?.botId === bot.id ? ' is-menu-open' : '')} onClick={() => onSelect(bot.id)}
-                onContextMenu={e => openMenu(bot, e)} onKeyDown={e => menuKey(bot, e)} aria-haspopup="menu"
-                aria-label={bot.name + (bot.id === primary ? ', Primary agent' : bot.pinned ? ', Pinned' : '') + (bot.unread ? ', Unread activity' : '')}>
-                {avatar}
-                <span className="bot-row__text">
-                  <span className="bot-row__title">
-                    <span className="bot-row__name">{bot.name}</span>
-                    {/* The primary agent's role chip is gold; it reads "Primary" if the agent has no role. */}
-                    {bot.id === primary
-                      ? <span className="chip chip--primary">{bot.label || 'Primary'}</span>
-                      : bot.label && <span className="chip">{bot.label}</span>}
+            );
+            return (
+              <div key={bot.id}>
+                <button className={'bot-row' + (bot.id === selectedId ? ' is-selected' : '') + (menu?.botId === bot.id ? ' is-menu-open' : '')} onClick={() => onSelect(bot.id)}
+                  onContextMenu={e => openMenu(bot, e)} onKeyDown={e => menuKey(bot, e)} aria-haspopup="menu"
+                  aria-label={bot.name + (bot.id === primary ? ', Primary agent' : bot.pinned ? ', Pinned' : '') + (project ? `, in ${project.name}` : '') + (bot.unread ? ', Unread activity' : '')}>
+                  {avatar}
+                  <span className="bot-row__text">
+                    <span className="bot-row__title">
+                      <span className="bot-row__name">{bot.name}</span>
+                      {/* The primary agent's role chip is gold; it reads "Primary" if the agent has no role. */}
+                      {bot.id === primary
+                        ? <span className="chip chip--primary">{bot.label || 'Primary'}</span>
+                        : bot.label && <span className="chip">{bot.label}</span>}
+                      {project && (
+                        // A span, not a button: the row is already a button. Clicking it opens the project instead of the chat.
+                        <span className="chip chip--project" role="link" tabIndex={-1} title={`Open ${project.name}`}
+                          onClick={e => { e.stopPropagation(); onOpenProject(project.id); }}>{project.name}</span>
+                      )}
+                    </span>
+                    <span className={'bot-row__preview' + (bot.status === 'error' ? ' is-error' : '')}>{preview(state, bot)}</span>
                   </span>
-                  <span className={'bot-row__preview' + (bot.status === 'error' ? ' is-error' : '')}>{preview(state, bot)}</span>
-                </span>
-                {bot.unread && (bot.id !== selectedId || bot.status === 'idle') && <span className="unread-dot" />}
-              </button>
-              {divider}
-            </div>
-          );
-        })}
-        {bots.length === 0 && <p className="sidebar__empty">No agents yet. Press + to create one.</p>}
-      </nav>
+                  {bot.unread && (bot.id !== selectedId || bot.status === 'idle') && <span className="unread-dot" />}
+                </button>
+                {divider}
+              </div>
+            );
+          })}
+          {bots.length === 0 && <p className="sidebar__empty">No agents yet. Press + to create one.</p>}
+        </nav>
+        <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
+      </div>
       <div className="sidebar__footer">
         <button className="account-button" aria-label="Open account menu" onClick={e => onAccount(e.currentTarget)}>
           <UserAvatar settings={state.settings} size={36} />

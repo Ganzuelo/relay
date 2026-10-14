@@ -26,14 +26,15 @@ const before = git(repo, 'status', '--porcelain=v1');
 const marker = path.join(fixture, 'hook-ran.txt').replaceAll('\\', '/');
 fs.writeFileSync(path.join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\necho ran > '${marker}'\n`, { mode: 0o755 });
 
-await build({ stdin: { contents: "export * from './src/main/projects'; export * from './src/main/sessions'; export {defaultState,loadState,saveState} from './src/main/store';", resolveDir: process.cwd() },
+await build({ stdin: { contents: "export * from './src/main/projects'; export * from './src/main/sessions'; export {defaultState,loadState,saveState} from './src/main/store'; export * from './src/shared/projectActivity';", resolveDir: process.cwd() },
   outfile: path.join(fixture, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', plugins: [{ name: 'profile', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'test' }));
     b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export const app={getPath:()=>globalThis.__projectsProfile}; export const safeStorage={};', loader: 'js' }));
   } }] });
 globalThis.__projectsProfile = fixture;
 const require = createRequire(import.meta.url);
-const { ProjectService, canonicalFolder, foldersOverlap, projectLocation, defaultState, loadState, saveState, configuration, initializeSessions } = require(path.join(fixture, 'test.cjs'));
+const { ProjectService, canonicalFolder, foldersOverlap, projectLocation, defaultState, loadState, saveState, configuration, initializeSessions,
+  projectActivity, projectTasks, sortProjects, agentProject } = require(path.join(fixture, 'test.cjs'));
 const state = defaultState();
 let changes = 0;
 const service = new ProjectService({ state, workspaceRoot: storage, changed: () => changes++ });
@@ -123,4 +124,85 @@ assert.deepEqual(restored.bots[0].sessions[0].workspace, first);
 const legacy = structuredClone(state); delete legacy.projects;
 fs.writeFileSync(path.join(fixture, 'relay', 'state.json'), JSON.stringify(legacy));
 assert.deepEqual(loadState().projects, []);
-console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence. No vendor calls.');
+
+// Sidebar fields: defaults, migration of older saved projects, and the list/update/remove API.
+assert.deepEqual([project.icon, project.tint, project.pinned, typeof project.lastActivityAt], ['folder', 0, false, 'number']);
+const older = structuredClone(state);
+for (const p of older.projects) { delete p.icon; delete p.tint; delete p.pinned; delete p.lastActivityAt; }
+older.projects[1].tint = 99;
+fs.writeFileSync(path.join(fixture, 'relay', 'state.json'), JSON.stringify(older));
+for (const p of loadState().projects) {
+  assert.deepEqual([p.icon, p.tint, p.pinned], ['folder', 0, false]);
+  assert.equal(p.lastActivityAt, p.createdAt, 'Older projects order by when they were added');
+}
+const styled = await service.save({ ...input, name: 'Styled', path: fs.mkdtempSync(path.join(os.tmpdir(), 'relay-project-styled-')), icon: 'rocket', tint: 3 });
+assert.deepEqual([styled.icon, styled.tint], ['rocket', 3]);
+await assert.rejects(() => service.update(styled.id, { tint: 8 }), /tint/);
+await assert.rejects(() => service.update(styled.id, { tint: 1.5 }), /tint/);
+await assert.rejects(() => service.update(styled.id, { icon: '<svg>' }), /icon/);
+await assert.rejects(() => service.update(styled.id, { name: 'a@b' }), /Project names/);
+await assert.rejects(() => service.update(styled.id, { name: 'example' }), /already exists/);
+await assert.rejects(() => service.update(styled.id, { name: 'Agent' }), /same name as an agent/);
+await assert.rejects(() => service.update(styled.id, { pinned: 'yes' }), /pinned/);
+const pinnedAt = styled.lastActivityAt;
+assert.equal((await service.update(styled.id, { pinned: true })).pinned, true);
+assert.equal((await service.update(styled.id, { icon: 'bug', tint: 7 })).pinned, true, 'Restyling keeps the pin');
+assert.equal(styled.lastActivityAt, pinnedAt, 'Pinning and restyling are not task activity');
+service.touch(styled.id);
+assert.ok(styled.lastActivityAt >= pinnedAt);
+assert.equal(service.list().find(p => p.id === styled.id).folderMissing, false);
+fs.rmSync(styled.path, { recursive: true });
+assert.equal(service.list().find(p => p.id === styled.id).folderMissing, true);
+assert.equal((await service.update(styled.id, { name: 'Styled renamed' })).name, 'Styled renamed', 'A project with a missing folder can still be renamed');
+await assert.rejects(() => service.save({ ...input, name: 'Gone', path: styled.path }), /ENOENT|no such file/i);
+const relocated = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-project-relocated-'));
+assert.equal((await service.update(styled.id, { path: relocated })).path, canonicalFolder(relocated), 'Locate folder works for a project without tasks');
+
+// Removing forgets the project only, and refuses while an agent is working in it.
+const notesFolder = notes.path, worktreeCount = git(repo, 'worktree', 'list').split('\n').length;
+bot.status = 'working';
+task.projectId = notes.id;
+assert.throws(() => service.remove(notes.id), /working in this project/);
+bot.status = 'idle';
+service.remove(notes.id);
+assert.equal(state.projects.some(p => p.id === notes.id), false);
+assert.ok(fs.existsSync(notesFolder), 'Removing a project never touches its folder');
+assert.equal(git(repo, 'worktree', 'list').split('\n').length, worktreeCount, 'Removing a project never touches worktrees');
+assert.throws(() => service.remove(notes.id), /not found/);
+task.projectId = project.id;
+
+// Live activity from sample tasks (nothing creates project tasks until stages 1–2).
+const sample = (id, name, status, sessions, extra = {}) => ({ id, name, label: '', runtime: 'codex', avatar: { shape: 'circle', color: 'blue' }, status, unread: false,
+  createdAt: 1, lastActivityAt: 1, sessions, activeSessionId: sessions[0]?.id, ...extra });
+const session = (id, projectId, createdAt, workspace) => ({ id, title: `Task ${id}`, createdAt, configuration: '', checkpoint: {}, carryover: '', projectId, workspace });
+const relay = { id: 'p-relay', name: 'Relay', pinned: false, lastActivityAt: 10 };
+const site = { id: 'p-site', name: 'Site', pinned: false, lastActivityAt: 50 };
+const pinned = { id: 'p-pinned', name: 'Pinned', pinned: true, lastActivityAt: 1 };
+const quiet = { bots: [sample('b0', 'Idle', 'idle', [session('s0', 'p-relay', 1)])] };
+assert.deepEqual(projectActivity(quiet, relay), { live: [], dot: null, subtitle: 'No active tasks', label: 'Relay project', unread: false });
+const bluey = sample('b1', 'Bluey', 'working', [session('s1', 'p-relay', 5)], { lastActivityAt: 100 });
+const reviewed = sample('b2', 'Chilli', 'idle', [session('s2', 'p-site', 9), session('s3', 'p-relay', 3, { mode: 'git-worktree', branch: 'relay/task/x' })]);
+const team = { bots: [bluey, reviewed], projects: [relay, site, pinned] };
+let activity = projectActivity(team, relay);
+assert.equal(activity.dot, 'working');
+assert.equal(activity.subtitle, 'Bluey working · 1 to review');
+assert.equal(activity.label, 'Relay project, 1 agent working, 1 to review');
+assert.deepEqual(activity.live.map(t => [t.session.id, t.status]), [['s1', 'working'], ['s3', 'review']]);
+assert.equal(projectActivity(team, site).subtitle, 'No active tasks', 'An idle task without a branch is finished');
+const bandit = sample('b3', 'Bandit', 'waiting', [session('s4', 'p-relay', 7)], { unread: true });
+team.bots.push(bandit);
+activity = projectActivity(team, relay);
+assert.equal(activity.dot, 'approval', 'Amber takes priority over green');
+assert.equal(activity.subtitle, 'Bandit needs approval · Bluey working · 1 to review');
+assert.equal(activity.label, 'Relay project, 1 agent working, 1 needs approval, 1 to review, Unread activity');
+assert.equal(activity.live[0].bot.name, 'Bandit', 'Approvals come first');
+assert.equal(activity.unread, true);
+team.bots.push(sample('b4', 'Muffin', 'working', [session('s5', 'p-relay', 8)]), sample('b5', 'Bingo', 'waiting', [session('s6', 'p-relay', 2)]));
+assert.equal(projectActivity(team, relay).subtitle, '2 need approval · 2 agents working · 1 to review');
+assert.equal(projectActivity(team, relay).label, 'Relay project, 2 agents working, 2 need approval, 1 to review, Unread activity');
+assert.deepEqual(projectTasks(team, 'p-site').map(t => [t.session.id, t.status]), [['s2', null]], 'Finished tasks appear on the project page');
+assert.deepEqual(sortProjects(team, [relay, site, pinned]).map(p => p.id), ['p-pinned', 'p-relay', 'p-site'], 'Pinned first, then the latest agent activity');
+assert.equal(agentProject(team, bluey)?.name, 'Relay');
+assert.equal(agentProject(team, reviewed)?.name, 'Site');
+assert.equal(agentProject({ projects: [] }, bluey), undefined);
+console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks. No vendor calls.');

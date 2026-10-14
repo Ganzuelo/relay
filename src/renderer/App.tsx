@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { RuntimeKind } from '../shared/types';
+import type { Project, RuntimeKind } from '../shared/types';
 import { api } from './lib/ui';
 import { useAppState } from './lib/useAppState';
 import { Sidebar } from './components/Sidebar';
@@ -13,6 +13,10 @@ import { ConnectDialog, type ConnectView } from './components/ConnectApps';
 import { SkillBrowser, SkillViewer } from './components/Skills';
 import { Onboarding } from './components/Onboarding';
 import { PrimaryAgentDialog } from './components/PrimaryAgent';
+import { ProjectPage, useMissingFolders } from './components/Projects';
+import type { ProjectTask } from '../shared/projectActivity';
+
+const NO_PROJECTS: Project[] = [];
 
 type Overlay = { kind: 'settings'; section?: SettingsSection } | { kind: 'search' } | { kind: 'connect'; view: ConnectView; initial?: RuntimeKind } | null;
 
@@ -30,6 +34,8 @@ export function App() {
   const [skillView, setSkillView] = useState<{ id: string; botId?: string } | null>(null);
   // Stacks above Settings, which can open it.
   const [primaryDialog, setPrimaryDialog] = useState<'intro' | 'choose' | null>(null);
+  // The project page in the main pane, opened from the Projects section.
+  const [projectId, setProjectId] = useState<string | null>(null);
 
   // Default to the most recent Bot; fall back when the selected one is deleted.
   useEffect(() => {
@@ -64,7 +70,15 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); }, []);
+  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); }, []);
+  const openProject = useCallback((id: string) => { setProjectId(id); setNewChat(false); setCreating(null); }, []);
+  // A task row opens its agent's chat at that task; switching only applies to a different, idle task.
+  const openTask = useCallback((task: ProjectTask) => {
+    if (task.bot.activeSessionId !== task.session.id && task.bot.status === 'idle') api().switchTask(task.bot.id, task.session.id).catch(() => {});
+    openBot(task.bot.id);
+  }, [openBot]);
+  const project = state?.projects.find(p => p.id === projectId) ?? null;
+  const missingFolders = useMissingFolders(state?.projects ?? NO_PROJECTS);
   useEffect(() => api().onEvent(e => { if (e.type === 'open-bot') openBot(e.botId); }), [openBot]);
 
   // Grok Bot introduces the primary Bot once there is a team to coordinate; shown once, then from Settings.
@@ -100,12 +114,15 @@ export function App() {
   return (
     <div className="app">
         <div className="titlebar" aria-hidden />
-      <Sidebar state={state} selectedId={newChat || creating ? null : selectedId} onSelect={openBot}
-        onSearch={() => setOverlay({ kind: 'search' })} onNewChat={() => setNewChat(true)}
+      <Sidebar state={state} selectedId={newChat || creating || project ? null : selectedId} onSelect={openBot}
+        onSearch={() => setOverlay({ kind: 'search' })} onNewChat={() => { setProjectId(null); setNewChat(true); }}
         onAccount={setAccountMenu}
-        onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog} />
+        onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog}
+        selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
       <main className="main">
-        {creating ? (
+        {project && !creating && !newChat ? (
+          <ProjectPage key={project.id} state={state} project={project} folderMissing={missingFolders.has(project.id)} onOpenTask={openTask} />
+        ) : creating ? (
           <Onboarding mode="new-agent" initialName={creating.name} state={state} onDone={id => id && openBot(id)} onCancel={() => setCreating(null)}
             onSetUp={runtime => setOverlay({ kind: 'connect', view: 'providers', initial: runtime })} />
         ) : newChat || !bot ? (
@@ -117,7 +134,7 @@ export function App() {
             onReviewMemory={() => setOverlay({ kind: 'settings', section: 'memory' })} />
         )}
       </main>
-      {detailsOpen && bot && !newChat && !creating && (
+      {detailsOpen && bot && !newChat && !creating && !project && (
         <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []}
           onChoosePrimary={setPrimaryDialog}
           onOpenConnect={() => setOverlay({ kind: 'connect', view: 'providers', initial: bot.runtime })}

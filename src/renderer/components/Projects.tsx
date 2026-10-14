@@ -1,0 +1,438 @@
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import type { AppState, InstructionFilePolicy, Project, ProjectInput, ProjectPatch } from '../../shared/types';
+import { PROJECT_TINT_COUNT } from '../../shared/types';
+import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
+import { api, Icon } from '../lib/ui';
+import { PROJECT_ICONS, projectIcon } from '../lib/icons';
+import { BotAvatar } from './BotAvatar';
+import { Menu, type MenuItem } from './Menu';
+import { Modal } from './Modal';
+import { Select } from './controls';
+
+/** Muted tile backgrounds; a project stores the index. */
+export const PROJECT_TINTS = ['#3a3f4a', '#2c4766', '#2a5652', '#355a34', '#62542a', '#673a2e', '#5b3150', '#45396a'];
+if (PROJECT_TINTS.length !== PROJECT_TINT_COUNT) throw new Error('PROJECT_TINTS must match PROJECT_TINT_COUNT');
+
+const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
+  { value: 'ask', label: 'Ask first' },
+  { value: 'allow', label: 'Allow' },
+  { value: 'never', label: 'Never' },
+];
+
+const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const folderName = (folder: string) => folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+
+/** Projects whose folder is no longer on disk; rechecked when projects change and when the window regains focus. */
+export function useMissingFolders(projects: Project[]): Set<string> {
+  const [missing, setMissing] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let live = true;
+    const check = () => api().listProjects().then(list => { if (live) setMissing(new Set(list.filter(p => p.folderMissing).map(p => p.id))); }, () => {});
+    check();
+    window.addEventListener('focus', check);
+    return () => { live = false; window.removeEventListener('focus', check); };
+  }, [projects]);
+  return missing;
+}
+
+/** Expanded projects, remembered on this computer. */
+function useExpanded(): [Set<string>, (id: string) => void] {
+  const key = 'relay.projects.expanded';
+  const [ids, setIds] = useState<Set<string>>(() => { try { return new Set(JSON.parse(localStorage.getItem(key) ?? '[]')); } catch { return new Set(); } });
+  const toggle = (id: string) => setIds(prev => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    localStorage.setItem(key, JSON.stringify([...next]));
+    return next;
+  });
+  return [ids, toggle];
+}
+
+export function ProjectTile({ project, dot, size = 36, onClick, label }: { project: Pick<Project, 'icon' | 'tint'>; dot?: 'working' | 'approval' | null; size?: number; onClick?(): void; label?: string }) {
+  const body = (
+    <>
+      <Icon name={projectIcon(project.icon)} size={Math.round(size * 0.53)} strokeWidth={1.75} />
+      {dot && <span className={'project-tile__dot is-' + dot} />}
+    </>
+  );
+  const style = { width: size, height: size, borderRadius: size * 10 / 36, background: PROJECT_TINTS[project.tint] ?? PROJECT_TINTS[0] };
+  return onClick
+    ? <button type="button" className="project-tile is-button" style={style} onClick={onClick} aria-label={label}>{body}</button>
+    : <span className="project-tile" style={style} aria-hidden>{body}</span>;
+}
+
+type RowMenu = { projectId: string; anchor: HTMLElement; point: { x: number; y: number } };
+
+interface SectionProps {
+  state: AppState;
+  selectedProjectId: string | null;
+  missing: Set<string>;
+  onOpenProject(id: string): void;
+  onOpenTask(task: ProjectTask): void;
+}
+
+export function ProjectsSection({ state, selectedProjectId, missing, onOpenProject, onOpenTask }: SectionProps) {
+  const projects = sortProjects(state, state.projects);
+  const [expanded, toggle] = useExpanded();
+  const [menu, setMenu] = useState<RowMenu | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [picking, setPicking] = useState<Project | null>(null);
+  const [removing, setRemoving] = useState<Project | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const openMenu = (project: Project, e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    setMenu({ projectId: project.id, anchor: e.currentTarget, point: { x: e.clientX, y: e.clientY } });
+  };
+  const menuKey = (project: Project, e: KeyboardEvent<HTMLElement>) => {
+    if (!(e.shiftKey && e.key === 'F10') && e.key !== 'ContextMenu') return;
+    e.preventDefault();
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu({ projectId: project.id, anchor: e.currentTarget, point: { x: r.left + 24, y: r.bottom - 6 } });
+  };
+  const items = (project: Project): MenuItem[] => [
+    { icon: project.pinned ? 'pin-off' : 'pin', label: project.pinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateProject(project.id, { pinned: !project.pinned }); } },
+    { icon: 'pencil', label: 'Rename', onSelect: () => setRenaming(project.id) },
+    { icon: 'palette', label: 'Change icon…', onSelect: () => setPicking(project) },
+    { icon: 'pencil-square', label: 'Start task', disabled: true, hint: START_TASK_HINT },
+    { icon: 'folder-open', label: 'Open folder', disabled: missing.has(project.id), hint: missing.has(project.id) ? 'Folder not found' : undefined,
+      onSelect: () => { api().openProjectFolder(project.id).catch(() => {}); } },
+    { separator: true },
+    { icon: 'trash', label: 'Remove project…', danger: true, onSelect: () => setRemoving(project) },
+  ];
+  const menuProject = menu && state.projects.find(p => p.id === menu.projectId);
+
+  return (
+    <section className="sidebar__section" aria-label="Projects">
+      <div className="sidebar__section-header">
+        <h2 className="sidebar__section-title">Projects</h2>
+        <button className="icon-button icon-button--ghost icon-button--small" aria-label="New project" title="New project" onClick={() => setCreating(true)}><Icon name="plus" size={16} /></button>
+      </div>
+      {projects.map((project, i) => {
+        // A hairline separates pinned projects from the rest, as for agents.
+        const divider = project.pinned && i < projects.length - 1 && !projects[i + 1].pinned ? <div className="sidebar__divider" role="separator" /> : null;
+        const activity = projectActivity(state, project);
+        const isMissing = missing.has(project.id);
+        const open = expanded.has(project.id) && activity.live.length > 0;
+        const selected = project.id === selectedProjectId;
+        const tile = <span className="bot-row__avatar"><ProjectTile project={project} dot={activity.dot} /></span>;
+        if (renaming === project.id) return (
+          <div key={project.id}>
+            <div className={'bot-row project-row is-renaming' + (selected ? ' is-selected' : '')}>
+              {tile}
+              <ProjectRenameField project={project} onDone={() => setRenaming(null)} />
+            </div>
+            {divider}
+          </div>
+        );
+        return (
+          <div key={project.id} className="project-group">
+            <div className="project-row__wrap">
+              <button className={'bot-row project-row' + (selected ? ' is-selected' : '') + (menu?.projectId === project.id ? ' is-menu-open' : '') + (activity.live.length ? ' has-toggle' : '')}
+                onClick={() => onOpenProject(project.id)} onContextMenu={e => openMenu(project, e)} onKeyDown={e => menuKey(project, e)} aria-haspopup="menu"
+                aria-label={activity.label + (isMissing ? ', Folder not found' : '')}>
+                {tile}
+                <span className="bot-row__text">
+                  <span className="bot-row__title"><span className="bot-row__name">{project.name}</span></span>
+                  <span className={'bot-row__preview' + (isMissing ? ' is-error' : '')}>{isMissing ? 'Folder not found' : activity.subtitle}</span>
+                </span>
+                {activity.unread && !selected && <span className="unread-dot" />}
+              </button>
+              {activity.live.length > 0 && (
+                <button className="project-row__toggle" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} ${project.name} tasks`} onClick={() => toggle(project.id)}>
+                  <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14} />
+                </button>
+              )}
+            </div>
+            {open && (
+              <ul className="project-tasks" aria-label={`${project.name} live tasks`}>
+                {activity.live.map(task => (
+                  <li key={task.session.id}>
+                    <button className="project-task" onClick={() => onOpenTask(task)} aria-label={`${task.session.title}, ${task.bot.name}, ${STATUS_TEXT[task.status!]}`}>
+                      <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={20} />
+                      <span className="project-task__text">
+                        <span className="project-task__title">{task.session.title}</span>
+                        <span className="project-task__meta">{task.bot.name} · {STATUS_TEXT[task.status!]}</span>
+                      </span>
+                      <span className={'status-dot is-' + task.status} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {divider}
+          </div>
+        );
+      })}
+      {projects.length === 0 && <p className="sidebar__hint">Group work on a folder. Press + to add a project.</p>}
+      {menu && menuProject && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={220}
+        items={items(menuProject)} onClose={() => {
+          const anchor = menu.anchor;
+          requestAnimationFrame(() => { if (document.activeElement === document.body && anchor.isConnected) anchor.focus(); });
+          setMenu(null);
+        }} />}
+      {picking && <IconPickerDialog project={picking} onClose={() => setPicking(null)} />}
+      {removing && <RemoveProjectDialog project={removing} onClose={() => setRemoving(null)} />}
+      {creating && <NewProjectDialog onClose={() => setCreating(false)} onCreated={id => { setCreating(false); onOpenProject(id); }} />}
+    </section>
+  );
+}
+
+/** Renames a project in place: Enter or leaving the field saves, Escape cancels. A rejected name keeps the field open. */
+function ProjectRenameField({ project, onDone }: { project: Project; onDone(): void }) {
+  const [name, setName] = useState(project.name);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const finish = (save: boolean) => {
+    if (saving) return;
+    const next = name.trim();
+    if (!save || !next || next === project.name) { onDone(); return; }
+    setSaving(true);
+    api().updateProject(project.id, { name: next }).then(onDone, e => {
+      setSaving(false);
+      const message = cleanError(e);
+      setError(message);
+      // Show the reason beside the field (a name clash, or @ in the name).
+      input.current?.setCustomValidity(message);
+      input.current?.reportValidity();
+    });
+  };
+  return (
+    <input ref={input} className={'field bot-row__rename' + (error ? ' is-invalid' : '')} autoFocus value={name} maxLength={40} aria-label={`Rename ${project.name}`}
+      aria-invalid={!!error} onFocus={e => e.currentTarget.select()} onChange={e => { setName(e.target.value); setError(''); e.currentTarget.setCustomValidity(''); }}
+      // Leaving a rejected name cancels the rename.
+      onBlur={() => { if (error) onDone(); else finish(true); }}
+      onKeyDown={e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') { e.preventDefault(); onDone(); } }} />
+  );
+}
+
+function IconGrid({ icon, tint, onIcon, onTint }: { icon: string; tint: number; onIcon(name: string): void; onTint(index: number): void }) {
+  const current = projectIcon(icon);
+  return (
+    <div className="icon-picker">
+      <div className="icon-picker__tints" role="radiogroup" aria-label="Tint">
+        {PROJECT_TINTS.map((color, i) => (
+          <button key={color} type="button" role="radio" aria-checked={i === tint} aria-label={`Tint ${i + 1}`}
+            className={'icon-picker__tint' + (i === tint ? ' is-selected' : '')} style={{ background: color }} onClick={() => onTint(i)} />
+        ))}
+      </div>
+      <div className="icon-picker__grid" role="radiogroup" aria-label="Icon">
+        {PROJECT_ICONS.map(name => (
+          <button key={name} type="button" role="radio" aria-checked={name === current} aria-label={name.replace(/-\d+$/, '').replace(/-/g, ' ')} title={name}
+            className={'icon-picker__icon' + (name === current ? ' is-selected' : '')} style={name === current ? { background: PROJECT_TINTS[tint] } : undefined} onClick={() => onIcon(name)}>
+            <Icon name={name} size={18} strokeWidth={1.75} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function IconPickerDialog({ project, onClose }: { project: Project; onClose(): void }) {
+  const [icon, setIcon] = useState(project.icon);
+  const [tint, setTint] = useState(project.tint);
+  const [error, setError] = useState('');
+  const save = () => api().updateProject(project.id, { icon, tint }).then(onClose, e => setError(cleanError(e)));
+  return (
+    <Modal className="confirm-dialog project-dialog" onClose={onClose} ariaLabel={`Change ${project.name} icon`}>
+      <div className="project-dialog__heading">
+        <ProjectTile project={{ icon, tint }} size={36} />
+        <h2 className="confirm-dialog__title">Change icon</h2>
+      </div>
+      <IconGrid icon={icon} tint={tint} onIcon={setIcon} onTint={setTint} />
+      {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+      <div className="confirm-dialog__actions">
+        <button className="pill-button" onClick={onClose}>Cancel</button>
+        <button className="pill-button pill-button--primary" onClick={save}>Save</button>
+      </div>
+    </Modal>
+  );
+}
+
+function RemoveProjectDialog({ project, onClose }: { project: Project; onClose(): void }) {
+  const [error, setError] = useState('');
+  const remove = () => api().removeProject(project.id).then(onClose, e => setError(cleanError(e)));
+  return (
+    <Modal className="confirm-dialog" onClose={onClose} ariaLabel={`Remove ${project.name}`}>
+      <h2 className="confirm-dialog__title">Remove {project.name}?</h2>
+      <p className="confirm-dialog__text">This removes the project from Relay. Its folder, files, branches and Git history stay exactly as they are.</p>
+      {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+      <div className="confirm-dialog__actions">
+        <button className="pill-button" autoFocus onClick={onClose}>Cancel</button>
+        <button className="pill-button pill-button--danger" onClick={remove}>Remove</button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Which field an error from ProjectService belongs to. */
+function errorField(message: string): 'name' | 'path' | 'instructions' | 'form' {
+  if (/name/i.test(message)) return 'name';
+  if (/folder|repository|ENOENT|no such file/i.test(message)) return 'path';
+  if (/instructions/i.test(message)) return 'instructions';
+  return 'form';
+}
+
+export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCreated(id: string): void }) {
+  const [form, setForm] = useState<Required<ProjectInput>>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', tint: 0 });
+  const [nameEdited, setNameEdited] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'instructions' | 'form', string>>>({});
+  const [saving, setSaving] = useState(false);
+  const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
+
+  const choose = async () => {
+    const folder = await api().chooseDirectory();
+    if (!folder) return;
+    set({ path: folder, ...(nameEdited ? {} : { name: folderName(folder).slice(0, 40) }) });
+    setErrors(e => ({ ...e, path: undefined, ...(nameEdited ? {} : { name: undefined }) }));
+  };
+  const nameProblem = (name: string) => name.includes('@') ? 'Project names can’t contain @.' : '';
+  const create = () => {
+    const local = { path: form.path ? undefined : 'Choose a folder.', name: form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.' };
+    if (local.path || local.name) { setErrors(local); return; }
+    setSaving(true);
+    api().createProject({ ...form, name: form.name.trim() }).then(p => onCreated(p.id), e => {
+      setSaving(false);
+      const message = cleanError(e);
+      setErrors({ [errorField(message)]: /ENOENT|no such file/i.test(message) ? 'This folder doesn’t exist.' : message });
+    });
+  };
+
+  return (
+    <Modal className="confirm-dialog project-dialog" onClose={onClose} ariaLabel="New project">
+      <div className="project-dialog__heading">
+        <ProjectTile project={form} size={36} />
+        <h2 className="confirm-dialog__title">New project</h2>
+      </div>
+      <div className="project-field">
+        <span className="project-field__label">Folder</span>
+        <span className="project-field__row">
+          <span className={'field project-field__path' + (form.path ? '' : ' is-empty') + (errors.path ? ' is-invalid' : '')} title={form.path}>{form.path || 'No folder chosen'}</span>
+          <button type="button" className="pill-button pill-button--small" onClick={choose} autoFocus aria-label={form.path ? `Folder: ${form.path}. Choose another` : 'Choose folder'}>Choose…</button>
+        </span>
+        {errors.path && <span className="project-field__error" role="alert">{errors.path}</span>}
+      </div>
+      <label className="project-field">
+        <span className="project-field__label">Name</span>
+        <input className={'field' + (errors.name ? ' is-invalid' : '')} value={form.name} maxLength={40} aria-invalid={!!errors.name}
+          onChange={e => { set({ name: e.target.value }); setNameEdited(true); setErrors(x => ({ ...x, name: nameProblem(e.target.value) || undefined })); }} />
+        {errors.name && <span className="project-field__error" role="alert">{errors.name}</span>}
+      </label>
+      <div className="project-field">
+        <span className="project-field__label">Icon</span>
+        <IconGrid icon={form.icon} tint={form.tint} onIcon={icon => set({ icon })} onTint={tint => set({ tint })} />
+      </div>
+      <label className="project-field">
+        <span className="project-field__label">Instructions <span className="text-tertiary">(optional)</span></span>
+        <textarea className={'field field--area' + (errors.instructions ? ' is-invalid' : '')} value={form.instructions} maxLength={8000} rows={3}
+          placeholder="What agents should know when working in this folder" onChange={e => set({ instructions: e.target.value })} />
+        {errors.instructions && <span className="project-field__error" role="alert">{errors.instructions}</span>}
+      </label>
+      {errors.form && <p className="confirm-dialog__error" role="alert">{errors.form}</p>}
+      <div className="confirm-dialog__actions">
+        <button className="pill-button" onClick={onClose}>Cancel</button>
+        <button className="pill-button pill-button--primary" disabled={saving} onClick={create}>Create project</button>
+      </div>
+    </Modal>
+  );
+}
+
+interface PageProps {
+  state: AppState;
+  project: Project;
+  folderMissing: boolean;
+  onOpenTask(task: ProjectTask): void;
+}
+
+export function ProjectPage({ state, project, folderMissing, onOpenTask }: PageProps) {
+  const tasks = projectTasks(state, project.id);
+  const activity = projectActivity(state, project);
+  const [instructions, setInstructions] = useState(project.instructions);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  useEffect(() => { setError(''); setSaved(false); }, [project.id]);
+  useEffect(() => { setInstructions(project.instructions); }, [project.id, project.instructions]);
+
+  const update = (patch: ProjectPatch) =>
+    api().updateProject(project.id, patch).then(() => { setError(''); return true; }, e => { setError(cleanError(e)); return false; });
+  const locate = async () => { const folder = await api().chooseDirectory(); if (folder) await update({ path: folder }); };
+
+  return (
+    <section className="project-page" aria-label={`${project.name} project`}>
+      <div className="project-page__content">
+        <header className="project-page__header">
+          <ProjectTile project={project} dot={activity.dot} size={52} onClick={() => setPicking(true)} label="Change icon" />
+          <div className="project-page__title">
+            <h1 className="project-page__name">{project.name}</h1>
+            <span className={'project-page__path' + (folderMissing ? ' is-error' : '')} title={project.path}>{folderMissing ? `Folder not found: ${project.path}` : project.path}</span>
+          </div>
+          {folderMissing ? (
+            <>
+              <button className="pill-button pill-button--small" onClick={locate}>Locate folder…</button>
+              <button className="pill-button pill-button--small" onClick={() => setRemoving(true)}>Remove</button>
+            </>
+          ) : (
+            <button className="pill-button pill-button--small" onClick={() => api().openProjectFolder(project.id).catch(e => setError(cleanError(e)))}>
+              <Icon name="folder-open" size={14} />Open folder
+            </button>
+          )}
+        </header>
+        {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+
+        <div className="settings-section">
+          <h2 className="settings-section__title">Instructions</h2>
+          <div className="settings-card project-page__card">
+            <textarea className="field field--area" aria-label="Project instructions" value={instructions} maxLength={8000}
+              placeholder="What agents should know when working in this folder" onChange={e => { setInstructions(e.target.value); setSaved(false); }} />
+            <div className="project-page__card-actions">
+              {saved && <span className="text-tertiary">Saved</span>}
+              <button className="pill-button pill-button--small" disabled={instructions.trim() === project.instructions}
+                onClick={() => update({ instructions }).then(ok => setSaved(ok))}>Save</button>
+            </div>
+          </div>
+          <div className="settings-card">
+            <div className="settings-row">
+              <span className="settings-row__stack">
+                <span>Edit AGENTS.md and CLAUDE.md</span>
+                <span className="text-secondary">Whether agents may change the instruction files in this folder.</span>
+              </span>
+              <Select ariaLabel="Edit AGENTS.md and CLAUDE.md" value={project.instructionFilePolicy} options={POLICIES}
+                onChange={value => { update({ instructionFilePolicy: value }); }} />
+            </div>
+          </div>
+        </div>
+
+        <div className="settings-section">
+          <div className="project-page__section-head">
+            <h2 className="settings-section__title">Tasks</h2>
+            <button className="pill-button pill-button--small" disabled title={START_TASK_HINT}><Icon name="plus" size={14} />Start task</button>
+          </div>
+          <p className="settings-section__note">{START_TASK_HINT}.</p>
+          <div className="settings-card">
+            {tasks.length === 0 && <div className="settings-row text-tertiary">No tasks yet.</div>}
+            {tasks.map(task => (
+              <button key={task.session.id} className="settings-row project-page__task" onClick={() => onOpenTask(task)}>
+                <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
+                <span className="settings-row__stack project-page__task-text">
+                  <span className="project-task__title">{task.session.title}</span>
+                  <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}</span>
+                </span>
+                {task.status && <span className={'status-dot is-' + task.status} />}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-section">
+          <h2 className="settings-section__title">Branches waiting for review</h2>
+          <div className="settings-card"><div className="settings-row text-tertiary">Reviewing and merging task branches arrives in a later update.</div></div>
+        </div>
+      </div>
+      {picking && <IconPickerDialog project={project} onClose={() => setPicking(false)} />}
+      {removing && <RemoveProjectDialog project={project} onClose={() => setRemoving(false)} />}
+    </section>
+  );
+}

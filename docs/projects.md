@@ -12,7 +12,9 @@ Projects associate a folder and instructions with a task. Agents retain their ow
 - Non-Git writing assignments require serialized mode. Read-only assignments do not create branches/worktrees.
 - Canonical repository identity is shared across its worktrees and subfolder projects. Concurrent preparation of the same task is deduplicated. Invalid paths, branch changes, unrecorded leftover worktrees, unborn repositories and missing committed subfolders fail closed.
 
-The service prepares workspaces only. It does **not** implement a writer scheduler, an OS write sandbox, merge ownership or an agent inbox. Project execution is gated in the coordinator until those safeguards are integrated and verified. No sidebar or project mention UI is exposed yet.
+The service prepares workspaces only. It does **not** implement a writer scheduler, an OS write sandbox, merge ownership or an agent inbox. Project execution is gated in the coordinator until those safeguards are integrated and verified.
+
+The sidebar part of stage 3 is built (see `docs/projects-sidebar.md`): a Projects section with create, pin, rename, restyle and remove, a project page, and agent-row project chips. Start task stays disabled while execution is gated, so live dots and task rows stay empty in real use; they are derived from `TaskSession.projectId` and agent status, and covered with sample tasks. Until reviewed merges (stage 4), any task with a Git worktree branch counts as "ready to review" once its agent stops. `ProjectService.touch` updates `lastActivityAt`, but nothing calls it yet: the coordinator should call it when a project task changes state once execution is enabled. In the meantime the sidebar orders projects by the latest activity of agents on their tasks. Project mentions are still to come.
 
 ## Next implementation stages
 

@@ -123,6 +123,15 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0];
   });
+  // Projects
+  handle('listProjects', () => coordinator.projects.list());
+  handle('createProject', input => coordinator.projects.save(input));
+  handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
+  handle('removeProject', id => coordinator.projects.remove(id));
+  handle('openProjectFolder', async id => {
+    const error = await shell.openPath(coordinator.projects.get(id).path);
+    if (error) throw new Error(error);
+  });
   // Skills
   const skills = coordinator.skills;
   handle('getSkillCatalog', refresh => skills.getCatalog(!!refresh));

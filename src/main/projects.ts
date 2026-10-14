@@ -3,7 +3,19 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AppState, Project, ProjectInput, ProjectWorkspace } from '../shared/types';
+import type { AppState, Project, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
+import { PROJECT_TINT_COUNT } from '../shared/types';
+
+/** Fills sidebar fields that projects saved before them don't have. */
+export function withProjectDefaults(project: Project): Project {
+  if (typeof project.icon !== 'string') project.icon = 'folder';
+  if (!(Number.isInteger(project.tint) && project.tint >= 0 && project.tint < PROJECT_TINT_COUNT)) project.tint = 0;
+  if (typeof project.pinned !== 'boolean') project.pinned = false;
+  if (typeof project.lastActivityAt !== 'number') project.lastActivityAt = project.createdAt ?? Date.now();
+  return project;
+}
+
+const isFolder = (folder: string) => { try { return fs.statSync(folder).isDirectory(); } catch { return false; } };
 
 export function canonicalFolder(input: string): string {
   if (typeof input !== 'string' || !path.isAbsolute(input)) throw new Error('Choose an absolute project folder.');
@@ -89,18 +101,25 @@ export class ProjectService {
     const name = this.validateName(input.name, id);
     if (typeof input.instructions !== 'string' || input.instructions.length > 8000) throw new Error('Project instructions must be 8,000 characters or fewer.');
     if (!['allow', 'ask', 'never'].includes(input.instructionFilePolicy)) throw new Error('Invalid instruction-file policy.');
+    if (input.icon !== undefined && (typeof input.icon !== 'string' || !/^[a-z0-9-]{1,40}$/.test(input.icon))) throw new Error('Invalid project icon.');
+    if (input.tint !== undefined && !(Number.isInteger(input.tint) && input.tint >= 0 && input.tint < PROJECT_TINT_COUNT)) throw new Error('Invalid project tint.');
     const existing = id ? this.host.state.projects.find(p => p.id === id) : undefined;
     if (id && !existing) throw new Error('Project not found.');
     const reservation = id ?? name.toLowerCase();
     if (this.creatingProjects.has(reservation)) throw new Error('This project is already being saved.');
     this.creatingProjects.add(reservation);
     try {
-      const location = await projectLocation(input.path);
+      // An unchanged folder was validated when it was added; skipping discovery lets a project whose folder
+      // went missing still be renamed or restyled.
+      const location = existing && input.path === existing.path ? { folder: existing.path } : await projectLocation(input.path);
       // Revalidate after async repository discovery, so concurrent saves/renames cannot race.
       this.validateName(name, id);
       if (this.host.state.projects.some(p => p.id !== id && identity(p.path) === identity(location.folder))) throw new Error('This project folder has already been added.');
       if (existing && identity(existing.path) !== identity(location.folder) && this.host.state.bots.some(b => b.sessions?.some(s => s.projectId === id))) throw new Error('This project has tasks. Add the new folder as a separate project.');
-      const project: Project = { id: id ?? randomUUID(), name, path: location.folder, instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy, createdAt: existing?.createdAt ?? Date.now() };
+      const now = Date.now();
+      const project: Project = { id: id ?? randomUUID(), name, path: location.folder, instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
+        icon: input.icon ?? existing?.icon ?? 'folder', tint: input.tint ?? existing?.tint ?? 0, pinned: existing?.pinned ?? false,
+        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now };
       if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
       this.host.changed();
       return existing ?? project;
@@ -111,6 +130,38 @@ export class ProjectService {
     const project = this.host.state.projects.find(p => p.id === id);
     if (!project) throw new Error('Project not found.');
     return project;
+  }
+
+  list(): ProjectInfo[] {
+    return this.host.state.projects.map(p => ({ ...p, folderMissing: !isFolder(p.path) }));
+  }
+
+  /** Pinning applies directly; other fields go through save's validation. */
+  async update(id: string, patch: ProjectPatch): Promise<Project> {
+    const existing = this.get(id);
+    const { pinned, ...fields } = patch ?? {};
+    if (pinned !== undefined && typeof pinned !== 'boolean') throw new Error('Invalid pinned value.');
+    const project = Object.keys(fields).length ? await this.save({ name: existing.name, path: existing.path, instructions: existing.instructions,
+      instructionFilePolicy: existing.instructionFilePolicy, icon: existing.icon, tint: existing.tint, ...fields }, id) : existing;
+    if (pinned !== undefined && project.pinned !== pinned) { project.pinned = pinned; this.host.changed(); }
+    return project;
+  }
+
+  /** Forgets the project in Relay. Its folder, branches and task worktrees are never touched. */
+  remove(id: string) {
+    this.get(id);
+    if (this.host.state.bots.some(b => (b.status === 'working' || b.status === 'waiting') && b.sessions?.find(s => s.id === b.activeSessionId)?.projectId === id))
+      throw new Error('An agent is working in this project. Stop it before removing the project.');
+    this.host.state.projects = this.host.state.projects.filter(p => p.id !== id);
+    this.host.changed();
+  }
+
+  /** Records that a task in the project changed state. */
+  touch(id: string) {
+    const project = this.host.state.projects.find(p => p.id === id);
+    if (!project) return;
+    project.lastActivityAt = Date.now();
+    this.host.changed();
   }
 
   /** Idempotent per task; concurrent preparation cannot create two branches/worktrees. */

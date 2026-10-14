@@ -1,0 +1,82 @@
+# Projects in the sidebar: design spec
+
+Status: design approved by Josh, 2026-10-14. Implements stage 3 of `docs/projects.md` (sidebar, creation, project page). Backend context: `ProjectService` and the `Project` / `ProjectWorkspace` types exist; there is no IPC, preload API or UI yet, and the coordinator refuses to execute project tasks until stages 1–2 land.
+
+## Layout
+
+The Agents list stays exactly as it is today (primary first, then pinned, then by recent activity). A **Projects** section sits below it, with a small uppercase header and a **+** button that opens New project.
+
+Rejected alternatives: grouping agents under projects (agents jump between groups as their task changes, and an agent can have tasks in two projects); an Agents / Projects tab switch (hides approvals in the other tab).
+
+## Project row
+
+- **Tile:** 36×36 rounded square, `border-radius: 10px` (matches `ProviderMark`), same size and alignment as `.bot-row__avatar`. A Lucide icon, about 19px and light-coloured, is centred on a tinted background. The square shape tells projects apart from agents, which are round or shaped.
+- **Tint:** the user picks 1 of 8 muted tints. Default: the first tint.
+- **Icon:** the user picks from a curated set of about 60 Lucide icons (a grid, no search). Default: `folder`. Add the paths to `src/renderer/lib/icons.tsx` the same way as the existing icons (lucide-static 0.460.0, ISC). Store the icon name on the project. If a saved name is unknown, show `folder`.
+- **Activity dot:** bottom-right corner of the tile, `right: -2px; bottom: -2px`, 10px, with a 2px ring in the row background colour (the ring switches colour on hover and when the row is selected). Colours:
+  - green `#30d158`: at least one agent is working on a task in this project
+  - amber `#ff9f0a`: an agent in this project needs approval (takes priority over green)
+  - no dot: nothing is running
+
+  No animation. The agent avatars already move.
+- **Name:** same style as `.bot-row__name`.
+- **Subtitle:** same style as `.bot-row__preview`. It summarises live tasks, e.g. "Bluey working · 1 to review", "Bandit needs approval", or "No active tasks".
+- **Unread dot:** reuse `.unread-dot` on the right when a project task finishes or needs review while you're not looking at it.
+- **Accessible name:** e.g. "Relay project, 1 agent working, 1 needs approval".
+
+The primary agent's star badge has been removed (`d772ef4`). The primary agent now has a gold role chip, so nothing else uses that corner.
+
+## Live tasks under a project
+
+Each project row can collapse and expand (chevron, keyboard accessible, state remembered per project). When expanded, it lists only **live** tasks: working, needs approval, ready to review. Each task row is indented and shows a 20px agent avatar, the task title, "Agent · status" and a status dot. Clicking a task row opens that agent's chat at that task. Finished tasks appear only on the project page.
+
+## Order and pinning
+
+Projects are sorted with pinned projects first, then by most recent activity (`lastActivityAt`, updated when a project task changes state). Pin and Unpin work the same way as for agents.
+
+## Agent rows
+
+When an agent's current task belongs to a project, its row shows a small chip with the project name. Clicking the chip opens the project page.
+
+## Project page (main pane)
+
+Opened by clicking a project row. It shows:
+- a header with the tile, the name and the folder path (with an "Open folder" button)
+- instructions and the AGENTS.md/CLAUDE.md edit setting (editable)
+- all tasks, live and finished
+- branches waiting for review (placeholder until stage 4)
+- a **Start task** button: choose an agent, describe the work
+
+Clicking the tile in the header opens the icon and tint picker.
+
+## Starting work
+
+v1 entry point: **Start task** on the project page. `@project` mentions in chat come later.
+
+While the coordinator still refuses project tasks, keep Start task visible but disabled, with the hint "Project tasks unlock once writer scheduling ships", so nothing appears to work and then silently fails.
+
+## Right-click menu (project row)
+
+Pin / Unpin · Rename · Change icon… · Start task · Open folder · separator · Remove project… (danger)
+
+Removing a project never touches the folder or git. The confirmation says so. Follow the existing rules: a project with tasks can't change folders, and project names must not clash with agent names or contain `@`.
+
+## New project dialog
+
+Fields: folder (picker), name (defaults to the folder name), icon and tint (defaults: folder, first tint), and optional instructions. Show validation errors inline (name clash, `@` in the name, folder doesn't exist).
+
+## States
+
+- **No projects:** the header and + button stay visible, with the hint "Group work on a folder. Press + to add a project."
+- **Project with no live tasks:** no dot, subtitle "No active tasks", nothing to expand.
+- **Long names:** truncate with an ellipsis, like agent names.
+- **Many projects:** the section scrolls with the sidebar. Re-check if people commonly have more than about 15.
+- **Folder missing on disk:** the subtitle reads "Folder not found" in the error colour, and the project page offers Locate folder… or Remove.
+
+## Data changes
+
+Add `icon: string`, `tint: number`, `pinned: boolean`, `lastActivityAt: number` to `Project`, with defaults when older saved data is loaded. Add IPC and preload methods to list, create, update and remove projects. Derive live tasks and dot state from `Task.projectId` and bot status in the renderer.
+
+## Known limitation in v1
+
+Until stages 1–2 ship, nothing creates project tasks, so the dots, task rows and subtitles will stay empty. Build them against the data model and cover them with tests using sample tasks.

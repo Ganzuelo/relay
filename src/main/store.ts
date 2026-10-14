@@ -6,6 +6,7 @@ import type { AppState, AvatarShape, ProviderKind } from '../shared/types';
 import { AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, LEGACY_AVATAR_SHAPES } from '../shared/types';
 import { starterRoles, roleTitleKey } from '../shared/roles';
 import { initializeSessions } from './sessions';
+import { withProjectDefaults } from './projects';
 import { randomUUID } from 'node:crypto';
 
 const dir = () => path.join(app.getPath('userData'), 'relay');
@@ -41,7 +42,7 @@ export function loadState(): AppState {
     const saved = JSON.parse(fs.readFileSync(statePath(), 'utf8')) as Partial<AppState>;
     // Runtime detection and account status are always read live, never trusted from disk.
     const state: AppState = { ...base, ...saved, runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
-    state.projects = state.projects ?? [];
+    state.projects = (state.projects ?? []).map(withProjectDefaults);
     // Profiles from before onboarding existed already have their agents; don't walk them through it again.
     if (saved.settings?.onboarded === undefined && state.bots.length) state.settings.onboarded = true;
     // Legacy labels become ad-hoc templates without changing runtime, instructions, skills or permissions.
