@@ -44,7 +44,20 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  useEffect(() => { pinned.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [bot.id, bot.activeSessionId]);
+  const toBottom = () => { pinned.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; };
+  useEffect(toBottom, [bot.id, bot.activeSessionId]);
+  // Sending a message always jumps back to the bottom, even if the user had scrolled up.
+  const last = messages[messages.length - 1];
+  const lastUserId = last?.role === 'user' && !last.fromAgent ? last.id : undefined;
+  useLayoutEffect(() => { if (lastUserId) toBottom(); }, [lastUserId]);
+  // Only an upward scroll unpins. Content growing between our scrollTop write and its (next-frame) scroll
+  // event must not count as "the user scrolled away", or a large reply would stop the follow.
+  const lastTop = useRef(0);
+  const onScroll = (el: HTMLDivElement) => {
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) pinned.current = true;
+    else if (el.scrollTop < lastTop.current - 1) pinned.current = false;
+    lastTop.current = el.scrollTop;
+  };
 
   // Right-click on a chat bubble (Grok Bot's message actions, trimmed to what Relay supports).
   const [menu, setMenu] = useState<{ message: Message; anchor: HTMLElement; point: { x: number; y: number }; selection: string } | null>(null);
@@ -84,7 +97,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       </button>
       <TaskSessions key={bot.id} bot={bot} />
       <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller}
-        onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+        onScroll={e => onScroll(e.currentTarget)}>
         <div className="transcript__inner" ref={inner}>{items}</div>
       </div>
       <Composer bot={bot} agents={state.bots.filter(b => b.id !== bot.id)} spellcheck={spellcheck} neutral={neutral} />
