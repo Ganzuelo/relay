@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AppState, Project, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
-import { PROJECT_TINT_COUNT } from '../shared/types';
+import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectTodo, ProjectWorkspace, TodoInput } from '../shared/types';
+import { PROJECT_TINT_COUNT, TODO_STATUSES } from '../shared/types';
 import { comparablePath, realFolderPath } from './paths';
 
 /** Fills sidebar fields that projects saved before them don't have. */
@@ -13,6 +13,7 @@ export function withProjectDefaults(project: Project): Project {
   if (!(Number.isInteger(project.tint) && project.tint >= 0 && project.tint < PROJECT_TINT_COUNT)) project.tint = 0;
   if (typeof project.pinned !== 'boolean') project.pinned = false;
   if (typeof project.lastActivityAt !== 'number') project.lastActivityAt = project.createdAt ?? Date.now();
+  if (!Array.isArray(project.todos)) project.todos = [];
   return project;
 }
 
@@ -73,6 +74,57 @@ export async function trustRepository(folder: string): Promise<void> {
   await new Promise<void>((resolve, reject) =>
     execFile('git', ['config', '--global', '--add', 'safe.directory', entry], { windowsHide: true, timeout: 30000, encoding: 'utf8' }, (error, _stdout, err) =>
       error ? reject(new Error(err.trim() || error.message)) : resolve()));
+}
+
+const MAX_TODOS = 300;
+const MAX_BRANCHES = 12;
+const SEP = '\x1f';
+const MAX_DOCS = 60;
+const MAX_CHANGES = 1000;
+/** Folders searched for Markdown besides the project root. */
+const DOC_FOLDERS = ['docs', 'doc', 'documentation', 'research', 'notes', 'design', '.github'];
+
+/** `origin` as a browsable https link; credentials are dropped and anything that isn't a host/owner/repo URL is ignored. */
+export function remoteLink(remote: string): ProjectGit['remote'] {
+  if (/^file:/i.test(remote)) return undefined;
+  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/\s]+@)?([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?[:/]+([\w.~-]+(?:\/[\w.~-]+)+)\/?$/i.exec(remote.trim());
+  if (!m) return undefined;
+  const host = m[1].toLowerCase(), label = m[2].replace(/\.git$/i, '');
+  return { url: `https://${host}/${label}`, label, github: host === 'github.com' };
+}
+
+/** Markdown files in the project root and docs-like folders, newest first. */
+function findDocs(root: string): ProjectDoc[] {
+  const found: ProjectDoc[] = [];
+  const visit = (dir: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { if (depth > 0 && depth < 4 && !e.name.startsWith('.') && e.name !== 'node_modules') visit(full, depth + 1); continue; }
+      if (!e.isFile() || !/\.md$/i.test(e.name)) continue;
+      try {
+        const stat = fs.statSync(full);
+        const head = fs.readFileSync(full, 'utf8').slice(0, 4000);
+        const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(head)?.[1];
+        found.push({ path: path.relative(root, full).split(path.sep).join('/'), title: heading ?? e.name.replace(/\.md$/i, ''), modifiedAt: stat.mtimeMs });
+      } catch { /* unreadable; skip */ }
+    }
+  };
+  visit(root, 0);
+  for (const name of DOC_FOLDERS) visit(path.join(root, name), 1);
+  return found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_DOCS);
+}
+
+async function commits(folder: string, range: string[]): Promise<GitCommit[]> {
+  const out = await git(folder, ['log', `--format=%h${SEP}%s${SEP}%an${SEP}%ct`, ...range, '--']);
+  return out.split('\n').filter(Boolean).map(line => { const [hash, subject, author, at] = line.split(SEP); return { hash, subject, author, at: Number(at) * 1000 }; });
+}
+
+/** The branch others are compared with: the remote's default branch when known, else main/master, else the current one. */
+async function baseBranch(folder: string, names: Set<string>, current?: string): Promise<string | undefined> {
+  const remote = (await git(folder, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).replace(/^origin\//, '');
+  return [remote, 'main', 'master', current].find(n => n && names.has(n));
 }
 
 export interface ProjectLocation { folder: string; repositoryRoot?: string; resourceKey: string }
@@ -136,7 +188,7 @@ export class ProjectService {
       const now = Date.now();
       const project: Project = { id: id ?? randomUUID(), name, path: location.folder, instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
         icon: input.icon ?? existing?.icon ?? 'folder', tint: input.tint ?? existing?.tint ?? 0, pinned: existing?.pinned ?? false,
-        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now };
+        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, todos: existing?.todos ?? [] };
       if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
       this.host.changed();
       return existing ?? project;
@@ -179,6 +231,149 @@ export class ProjectService {
     if (!project) return;
     project.lastActivityAt = Date.now();
     this.host.changed();
+  }
+
+  // ---- Task list: planning and assignment only; nothing here starts work ----
+
+  /** Adds a task. `by` is 'user' or the agent's id; only the user and the managing agent call this. */
+  addTodo(projectId: string, input: TodoInput, by: string): ProjectTodo {
+    const project = this.get(projectId);
+    if (project.todos.length >= MAX_TODOS) throw new Error(`A project can hold up to ${MAX_TODOS} tasks. Remove finished ones first.`);
+    const now = Date.now();
+    const todo: ProjectTodo = { id: randomUUID().slice(0, 8), title: '', notes: '', status: 'todo', createdBy: by, createdAt: now, updatedAt: now, updatedBy: by };
+    this.applyTodo(todo, { ...input, title: input.title ?? '' });
+    project.todos.push(todo);
+    project.lastActivityAt = now;
+    this.host.changed();
+    return todo;
+  }
+
+  todo(projectId: string, id: string): ProjectTodo {
+    const todo = this.get(projectId).todos.find(t => t.id === id);
+    if (!todo) throw new Error(`There's no task ${id} in this project.`);
+    return todo;
+  }
+
+  updateTodo(projectId: string, id: string, input: TodoInput, by: string): ProjectTodo {
+    const todo = this.todo(projectId, id);
+    const before = JSON.stringify(todo);
+    this.applyTodo(todo, input);
+    if (JSON.stringify(todo) !== before) {
+      Object.assign(todo, { updatedAt: Date.now(), updatedBy: by });
+      this.get(projectId).lastActivityAt = todo.updatedAt;
+      this.host.changed();
+    }
+    return todo;
+  }
+
+  removeTodo(projectId: string, id: string) {
+    const project = this.get(projectId);
+    this.todo(projectId, id);
+    project.todos = project.todos.filter(t => t.id !== id);
+    this.host.changed();
+  }
+
+  private applyTodo(todo: ProjectTodo, input: TodoInput) {
+    if (input.title !== undefined) {
+      const title = typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
+      if (!title || title.length > 200) throw new Error('Task titles must be 1–200 characters.');
+      todo.title = title;
+    }
+    if (input.notes !== undefined) {
+      if (typeof input.notes !== 'string' || input.notes.length > 4000) throw new Error('Task notes must be 4,000 characters or fewer.');
+      todo.notes = input.notes.trim();
+    }
+    if (input.status !== undefined) {
+      if (!TODO_STATUSES.includes(input.status)) throw new Error(`Status must be one of: ${TODO_STATUSES.join(', ')}.`);
+      todo.status = input.status;
+    }
+    if (input.assigneeId === null || input.assigneeId === '') delete todo.assigneeId;
+    else if (input.assigneeId !== undefined) {
+      if (!this.host.state.bots.some(b => b.id === input.assigneeId)) throw new Error('That agent no longer exists.');
+      todo.assigneeId = input.assigneeId;
+    }
+  }
+
+  // ---- Git overview for the project page (read-only) ----
+
+  async gitOverview(projectId: string): Promise<ProjectGit> {
+    const empty: ProjectGit = { repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] };
+    const folder = this.get(projectId).path;
+    if (!isFolder(folder)) return { ...empty, error: 'The project folder wasn’t found.' };
+    try {
+      const location = await projectLocation(folder);
+      if (!location.repositoryRoot) return empty;
+      const current = await git(folder, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => undefined);
+      const refs = (await git(folder, ['for-each-ref', '--sort=-committerdate', 'refs/heads',
+        `--format=%(refname:short)${SEP}%(objectname:short)${SEP}%(subject)${SEP}%(authorname)${SEP}%(committerdate:unix)`])).split('\n').filter(Boolean)
+        .map(line => { const [name, hash, subject, author, at] = line.split(SEP); return { name, last: { hash, subject, author, at: Number(at) * 1000 } }; });
+      const names = new Set(refs.map(r => r.name));
+      const base = await baseBranch(folder, names, current);
+      const shown = refs.slice(0, MAX_BRANCHES);
+      const branches: GitBranch[] = await Promise.all(shown.map(async r => {
+        const branch: GitBranch = { ...r, current: r.name === current, relayTask: r.name.startsWith('relay/task/') };
+        if (base && r.name !== base) {
+          const counts = await git(folder, ['rev-list', '--left-right', '--count', `${base}...${r.name}`]).catch(() => '');
+          const [behind, ahead] = counts.split(/\s+/).map(Number);
+          if (Number.isFinite(ahead)) Object.assign(branch, { ahead, behind });
+        }
+        return branch;
+      }));
+      const [status, recent, origin] = await Promise.all([
+        git(folder, ['status', '--porcelain=v1', '--untracked-files=normal', '--', '.']),
+        refs.length ? commits(folder, ['-n', '10', 'HEAD']).catch(() => []) : Promise.resolve([]),
+        git(folder, ['remote', 'get-url', 'origin']).catch(() => ''),
+      ]);
+      const remote = origin ? remoteLink(origin) : undefined;
+      return { repo: true, current, base, uncommitted: status ? status.split('\n').length : 0, branches, branchCount: refs.length, recent, ...(remote ? { remote } : {}) };
+    } catch (e) {
+      return { ...empty, repo: true, error: (e as Error).message };
+    }
+  }
+
+  async branchCommits(projectId: string, branch: string): Promise<GitCommit[]> {
+    const folder = this.get(projectId).path;
+    if (typeof branch !== 'string' || !branch || branch.startsWith('-')) throw new Error('Invalid branch name.');
+    const names = new Set((await git(folder, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).split('\n').filter(Boolean));
+    if (!names.has(branch)) throw new Error(`There's no branch ${branch} any more.`);
+    const base = await baseBranch(folder, names, await git(folder, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => undefined));
+    return base && base !== branch ? commits(folder, ['-n', '20', `refs/heads/${base}..refs/heads/${branch}`]) : commits(folder, ['-n', '10', `refs/heads/${branch}`]);
+  }
+
+  /** The files `gitOverview` counts as uncommitted, read with `git status --porcelain=v2 -z` (paths are repository-relative). */
+  async uncommittedChanges(projectId: string): Promise<{ changes: GitChange[]; total: number }> {
+    const folder = this.get(projectId).path;
+    const parts = (await git(folder, ['status', '--porcelain=v2', '-z', '--untracked-files=normal', '--', '.'])).split('\0');
+    const changes: GitChange[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const entry = parts[i];
+      if (entry.startsWith('? ')) { changes.push({ path: entry.slice(2), kind: 'untracked', staged: false }); continue; }
+      const fields = entry.split(' ');
+      const xy = fields[1] ?? '';
+      const staged = xy[0] !== '.';
+      if (entry.startsWith('1 ')) {
+        changes.push({ path: fields.slice(8).join(' '), kind: xy.includes('D') ? 'deleted' : xy.includes('A') ? 'added' : 'modified', staged });
+      } else if (entry.startsWith('2 ')) {
+        changes.push({ path: fields.slice(9).join(' '), from: parts[++i], kind: 'renamed', staged });
+      } else if (entry.startsWith('u ')) {
+        changes.push({ path: fields.slice(10).join(' '), kind: 'conflict', staged: false });
+      }
+    }
+    return { changes: changes.slice(0, MAX_CHANGES), total: changes.length };
+  }
+
+  docs(projectId: string): ProjectDoc[] {
+    const folder = this.get(projectId).path;
+    return isFolder(folder) ? findDocs(folder) : [];
+  }
+
+  /** The absolute path of one of the project's Markdown files; refuses anything outside the folder. */
+  docPath(projectId: string, rel: string): string {
+    const folder = this.get(projectId).path;
+    if (typeof rel !== 'string' || !/\.md$/i.test(rel)) throw new Error('Only Markdown files can be opened.');
+    const full = path.resolve(folder, rel);
+    if (!folderContains(folder, full) || !fs.existsSync(full)) throw new Error(`${rel} isn't in this project any more.`);
+    return full;
   }
 
   /** Idempotent per task; concurrent preparation cannot create two branches/worktrees. */

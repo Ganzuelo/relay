@@ -8,6 +8,7 @@ import { BotAvatar } from './BotAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { Select } from './controls';
+import { ProjectDocs, ProjectGitSection, ProjectTodos, useProjectGit } from './ProjectPanels';
 
 /** Muted tile backgrounds; a project stores the index. */
 export const PROJECT_TINTS = ['#3a3f4a', '#2c4766', '#2a5652', '#355a34', '#62542a', '#673a2e', '#5b3150', '#45396a'];
@@ -250,6 +251,35 @@ export function IconPickerDialog({ project, onClose }: { project: Project; onClo
   );
 }
 
+/** Project instructions and whether agents may edit the folder's AGENTS.md/CLAUDE.md, opened from the page header. */
+function InstructionsDialog({ project, onClose }: { project: Project; onClose(): void }) {
+  const [instructions, setInstructions] = useState(project.instructions);
+  const [policy, setPolicy] = useState(project.instructionFilePolicy);
+  const [error, setError] = useState('');
+  const changed = instructions.trim() !== project.instructions || policy !== project.instructionFilePolicy;
+  const save = () => api().updateProject(project.id, { instructions, instructionFilePolicy: policy }).then(onClose, e => setError(cleanError(e)));
+  return (
+    <Modal className="confirm-dialog project-dialog project-instructions" onClose={onClose} ariaLabel={`${project.name} instructions`}>
+      <h2 className="confirm-dialog__title">Project instructions</h2>
+      <p className="text-secondary project-instructions__lede">Agents read these whenever they work in {project.name}, on top of the folder’s own AGENTS.md or CLAUDE.md.</p>
+      <textarea className="field field--area project-instructions__text" aria-label="Project instructions" value={instructions} maxLength={8000} autoFocus
+        placeholder="What agents should know when working in this folder" onChange={e => setInstructions(e.target.value)} />
+      <div className="settings-row project-instructions__policy">
+        <span className="settings-row__stack">
+          <span>Edit AGENTS.md and CLAUDE.md</span>
+          <span className="text-secondary">Whether agents may change the instruction files in this folder.</span>
+        </span>
+        <Select ariaLabel="Edit AGENTS.md and CLAUDE.md" value={policy} options={POLICIES} onChange={v => setPolicy(v as InstructionFilePolicy)} />
+      </div>
+      {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+      <div className="confirm-dialog__actions">
+        <button className="pill-button" onClick={onClose}>Cancel</button>
+        <button className="pill-button pill-button--primary" disabled={!changed} onClick={save}>Save</button>
+      </div>
+    </Modal>
+  );
+}
+
 function RemoveProjectDialog({ project, onClose }: { project: Project; onClose(): void }) {
   const [error, setError] = useState('');
   const remove = () => api().removeProject(project.id).then(onClose, e => setError(cleanError(e)));
@@ -363,13 +393,12 @@ interface PageProps {
 export function ProjectPage({ state, project, folderMissing, onOpenTask }: PageProps) {
   const tasks = projectTasks(state, project.id);
   const activity = projectActivity(state, project);
-  const [instructions, setInstructions] = useState(project.instructions);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
   const [picking, setPicking] = useState(false);
   const [removing, setRemoving] = useState(false);
-  useEffect(() => { setError(''); setSaved(false); }, [project.id]);
-  useEffect(() => { setInstructions(project.instructions); }, [project.id, project.instructions]);
+  const [editing, setEditing] = useState(false);
+  const git = useProjectGit(project.id, folderMissing);
+  useEffect(() => { setError(''); }, [project.id]);
 
   const update = (patch: ProjectPatch) =>
     api().updateProject(project.id, patch).then(() => { setError(''); return true; }, e => { setError(cleanError(e)); return false; });
@@ -384,68 +413,49 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask }: PageP
             <h1 className="project-page__name">{project.name}</h1>
             <span className={'project-page__path' + (folderMissing ? ' is-error' : '')} title={project.path}>{folderMissing ? `Folder not found: ${project.path}` : project.path}</span>
           </div>
-          {folderMissing ? (
-            <>
-              <button className="pill-button pill-button--small" onClick={locate}>Locate folder…</button>
-              <button className="pill-button pill-button--small" onClick={() => setRemoving(true)}>Remove</button>
-            </>
-          ) : (
-            <button className="pill-button pill-button--small" onClick={() => api().openProjectFolder(project.id).catch(e => setError(cleanError(e)))}>
-              <Icon name="folder-open" size={14} />Open folder
+          <div className="project-page__actions">
+            <button className={'pill-button pill-button--small' + (project.instructions ? '' : ' is-empty')} title={project.instructions ? 'Project instructions' : 'No instructions yet'}
+              onClick={() => setEditing(true)}>
+              <Icon name="notebook-pen" size={14} />Instructions
             </button>
-          )}
+            {folderMissing ? (
+              <>
+                <button className="pill-button pill-button--small" onClick={locate}>Locate folder…</button>
+                <button className="pill-button pill-button--small" onClick={() => setRemoving(true)}>Remove</button>
+              </>
+            ) : (
+              <button className="pill-button pill-button--small" onClick={() => api().openProjectFolder(project.id).catch(e => setError(cleanError(e)))}>
+                <Icon name="folder-open" size={14} />Open folder
+              </button>
+            )}
+          </div>
         </header>
         {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
 
-        <div className="settings-section">
-          <h2 className="settings-section__title">Instructions</h2>
-          <div className="settings-card project-page__card">
-            <textarea className="field field--area" aria-label="Project instructions" value={instructions} maxLength={8000}
-              placeholder="What agents should know when working in this folder" onChange={e => { setInstructions(e.target.value); setSaved(false); }} />
-            <div className="project-page__card-actions">
-              {saved && <span className="text-tertiary">Saved</span>}
-              <button className="pill-button pill-button--small" disabled={instructions.trim() === project.instructions}
-                onClick={() => update({ instructions }).then(ok => setSaved(ok))}>Save</button>
+        {!folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
+        <ProjectTodos state={state} project={project} />
+        <ProjectDocs project={project} folderMissing={folderMissing} />
+
+
+        {tasks.length > 0 && (
+          <div className="settings-section">
+            <h2 className="settings-section__title">Agent sessions</h2>
+            <div className="settings-card">
+              {tasks.map(task => (
+                <button key={task.session.id} className="settings-row project-page__task" onClick={() => onOpenTask(task)}>
+                  <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
+                  <span className="settings-row__stack project-page__task-text">
+                    <span className="project-task__title">{task.session.title}</span>
+                    <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}</span>
+                  </span>
+                  {task.status && <span className={'status-dot is-' + task.status} />}
+                </button>
+              ))}
             </div>
           </div>
-          <div className="settings-card">
-            <div className="settings-row">
-              <span className="settings-row__stack">
-                <span>Edit AGENTS.md and CLAUDE.md</span>
-                <span className="text-secondary">Whether agents may change the instruction files in this folder.</span>
-              </span>
-              <Select ariaLabel="Edit AGENTS.md and CLAUDE.md" value={project.instructionFilePolicy} options={POLICIES}
-                onChange={value => { update({ instructionFilePolicy: value }); }} />
-            </div>
-          </div>
-        </div>
-
-        <div className="settings-section">
-          <div className="project-page__section-head">
-            <h2 className="settings-section__title">Tasks</h2>
-            <button className="pill-button pill-button--small" disabled title={START_TASK_HINT}><Icon name="plus" size={14} />Start task</button>
-          </div>
-          <p className="settings-section__note">{START_TASK_HINT}.</p>
-          <div className="settings-card">
-            {tasks.length === 0 && <div className="settings-row text-tertiary">No tasks yet.</div>}
-            {tasks.map(task => (
-              <button key={task.session.id} className="settings-row project-page__task" onClick={() => onOpenTask(task)}>
-                <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
-                <span className="settings-row__stack project-page__task-text">
-                  <span className="project-task__title">{task.session.title}</span>
-                  <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}</span>
-                </span>
-                {task.status && <span className={'status-dot is-' + task.status} />}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="settings-section">
-          <h2 className="settings-section__title">Branches waiting for review</h2>
-          <div className="settings-card"><div className="settings-row text-tertiary">Reviewing and merging task branches arrives in a later update.</div></div>
-        </div>
+        )}
       </div>
+      {editing && <InstructionsDialog project={project} onClose={() => setEditing(false)} />}
       {picking && <IconPickerDialog project={project} onClose={() => setPicking(false)} />}
       {removing && <RemoveProjectDialog project={project} onClose={() => setRemoving(false)} />}
     </section>

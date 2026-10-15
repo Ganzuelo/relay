@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project, RuntimeKind } from '../shared/types';
 import { api } from './lib/ui';
 import { useAppState } from './lib/useAppState';
+import { playChime } from './lib/sound';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { DetailsPanel } from './components/DetailsPanel';
@@ -80,6 +81,9 @@ export function App() {
   const project = state?.projects.find(p => p.id === projectId) ?? null;
   const missingFolders = useMissingFolders(state?.projects ?? NO_PROJECTS);
   useEffect(() => api().onEvent(e => { if (e.type === 'open-bot') openBot(e.botId); }), [openBot]);
+  const soundOn = useRef(true);
+  soundOn.current = state?.settings.notificationSound !== false;
+  useEffect(() => api().onEvent(e => { if (e.type === 'notify' && soundOn.current) playChime(); }), []);
 
   // Grok Bot introduces the primary Bot once there is a team to coordinate; shown once, then from Settings.
   const primaryMissing = !!state && state.settings.onboarded && !state.settings.primaryIntroSeen && state.bots.length >= 2
@@ -143,8 +147,8 @@ export function App() {
 
       {accountMenu && (
         <Menu anchor={accountMenu} placement="above-start" width={228} onClose={() => setAccountMenu(null)} items={[
-          { icon: 'plug', label: 'Providers', onSelect: () => setOverlay({ kind: 'connect', view: 'providers' }) },
-          { icon: 'link', label: 'Connectors', onSelect: () => setOverlay({ kind: 'connect', view: 'connectors' }) },
+          { icon: 'cpu', label: 'Models', onSelect: () => setOverlay({ kind: 'connect', view: 'providers' }) },
+          { icon: 'plug', label: 'Extensions', onSelect: () => setOverlay({ kind: 'connect', view: 'connectors' }) },
           { icon: 'cube', label: 'Skills', onSelect: () => setSkillBrowser({}) },
           { icon: 'brain', label: 'Memory', onSelect: () => setOverlay({ kind: 'settings', section: 'memory' }) },
           { icon: 'settings-gear', label: 'Settings', onSelect: () => setOverlay({ kind: 'settings' }) },

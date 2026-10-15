@@ -1,10 +1,10 @@
 # Connecting services to Relay
 
-Open **Connect Apps > Add MCP server**. Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection.
+MCP connections are called **Extensions** in the app (account menu › Extensions, plug icon; internally still MCP connections, view id `connectors`). Open **Extensions › Add custom extension**. Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection.
 
 ## Suggested services
 
-Connect Apps lists **Suggested** services above the provider cards (`src/shared/mcpPresets.ts`). Each opens a guided setup: browser sign-in for OAuth services, one token field for token services, or a single Connect for public/local ones. Connections remember their `presetId`, and added services leave the Suggested list.
+Extensions lists **Suggested** services (`src/shared/mcpPresets.ts`) with their bundled logos (`src/renderer/assets/connectors`, see its `SOURCES.md`). Each card's **+** button ("Add <service>") opens a guided setup whose main action sits at the upper right of the header, across from the logo and name: **Sign in with <service>** for OAuth services (browser sign-in), **Connect** for token services (after pasting the key in the field below; later **Save and test**) and for public/local ones (later **Test connection**). Signed-in OAuth services show Signed in · Test · Sign out there instead. Connections remember their `presetId`, and added services leave the Suggested list.
 
 To add a suggested service, append an entry to `MCP_PRESETS`:
 

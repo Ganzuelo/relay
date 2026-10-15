@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 const DURATION_MS = 260;
 const EASING = 'cubic-bezier(0.2, 0, 0, 1)';
@@ -11,6 +11,13 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
  */
 export function useReorderAnimation(container: RefObject<HTMLElement | null>) {
   const tops = useRef(new Map<string, number>());
+  useEffect(() => {
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
+    const cancel = () => { for (const el of container.current?.querySelectorAll('[data-reorder-key]') ?? []) el.getAnimations().forEach(a => a.cancel()); };
+    const changed = () => { if (media.matches) cancel(); };
+    media.addEventListener('change', changed);
+    return () => { media.removeEventListener('change', changed); cancel(); };
+  }, [container]);
 
   useLayoutEffect(() => {
     const root = container.current;
@@ -29,7 +36,7 @@ export function useReorderAnimation(container: RefObject<HTMLElement | null>) {
       const drawnShift = running.length ? el.getBoundingClientRect().top : 0;
       running.forEach(a => a.cancel());
       const shift = running.length ? drawnShift - el.getBoundingClientRect().top : 0;
-      const dy = was + shift - top;
+      const dy = running.length ? shift : was - top;
       el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: DURATION_MS, easing: EASING });
     }
     tops.current = next;

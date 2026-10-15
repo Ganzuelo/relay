@@ -223,15 +223,15 @@ function ChangeModelDialog({ state, bot, onClose }: { state: AppState; bot: Bot;
   const [error, setError] = useState('');
   const ready = runtimeReady(state, runtime);
   const provider = state.providers[runtime as keyof typeof state.providers];
-  const account = state.accounts[runtime as keyof typeof state.accounts];
+  const account = runtime === 'codex' ? state.accounts.openai : state.accounts[runtime as keyof typeof state.accounts];
   // Keyed by connection so a model list for one runtime never fills in another's.
-  const connection = JSON.stringify([bot.id, runtime, provider?.authMode, provider?.baseUrl, provider?.protocol, provider?.hasKey, provider?.status, account?.signedIn, account?.email]);
+  const connection = JSON.stringify([bot.id, runtime, provider?.authMode, provider?.baseUrl, provider?.protocol, provider?.hasKey, provider?.status, account?.signedIn, account?.email, account?.registrationId, account?.planEnabled]);
   const unchanged = runtime === bot.runtime && model === bot.model;
   const save = () => api().updateBot(bot.id, { runtime, model }).then(onClose, e => setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')));
   return (
     <Modal className="confirm-dialog change-model" onClose={onClose} ariaLabel={`Change ${bot.name}'s model`}>
       <h2 className="confirm-dialog__title">Change {bot.name}'s model</h2>
-      <p className="confirm-dialog__text">{bot.name} keeps its role, instructions, skills, memories and connectors. Switching starts a new task from the current checkpoint; the conversation so far stays in Task sessions but isn't carried over.</p>
+      <p className="confirm-dialog__text">{bot.name} keeps its role, instructions, skills, memories and extensions. Switching starts a new task from the current checkpoint; the conversation so far stays in Task sessions but isn't carried over.</p>
       <div className="settings-card">
         <div className="settings-row">
           <span>Runtime</span>
@@ -252,7 +252,10 @@ function ChangeModelDialog({ state, bot, onClose }: { state: AppState; bot: Bot;
 }
 
 export function runtimeReady(state: AppState, runtime: RuntimeKind): { ok: boolean; detail: string } {
-  if (runtime === 'codex') return state.runtimes.codex.available ? { ok: true, detail: '' } : { ok: false, detail: 'Codex CLI not found.' };
+  if (runtime === 'codex' || (runtime === 'openai' && usesAccount(state, 'openai'))) {
+    if (!state.runtimes.codex.available) return { ok: false, detail: 'Install Codex to run this Relay ChatGPT connection.' };
+    return state.accounts.openai.planEnabled ? { ok: true, detail: '' } : { ok: false, detail: 'Connect ChatGPT to Relay and authorize ChatGPT plan use.' };
+  }
   if (runtime === 'claude-code') return state.runtimes.claudeCode.available ? { ok: true, detail: '' } : { ok: false, detail: 'Claude Code CLI not found.' };
   if (usesAccount(state, runtime)) {
     const a = state.accounts[runtime as 'openai' | 'anthropic'];

@@ -122,7 +122,7 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
               <RuntimeOptions state={state} chosen={chosenRuntime} suggested={suggested} onSetUp={onSetUp} onChoose={k => { setRuntime(k); setModel(undefined); }} />
               {runtimeReady(state, chosenRuntime).ok && (
                 <div className="settings-card onboarding__model">
-                  <ModelSelect key={chosenRuntime} runtime={chosenRuntime} model={model} disabled={creating} onChange={setModel} />
+                  <ModelSelect key={`${chosenRuntime}:${state.accounts.openai.registrationId ?? ''}:${state.accounts.openai.planEnabled ?? false}:${state.providers.openai.authMode ?? 'account'}`} runtime={chosenRuntime} model={model} disabled={creating} onChange={setModel} />
                 </div>
               )}
               {RUNTIME_INFO[chosenRuntime].kind === 'agent' && <FolderPicker cwd={cwd} agentName={agentName} onChange={setCwd} />}

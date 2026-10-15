@@ -36,6 +36,8 @@ export interface AgentToolHost {
   notifyUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
   sendReport(agentId: string, report: string): string;
+  listProjectTodos?(agentId: string, project?: string): string;
+  manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null }): string;
 }
 
 /** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
@@ -162,6 +164,25 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Send your finished report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
       inputSchema: { report: z.string().describe('What you did, what is left, and any questions for that agent') },
     }, async ({ report }) => { try { return text(agents.sendReport(agentId, report)); } catch (e) { return fail(e); } });
+    if (agents.listProjectTodos && agents.manageProjectTodo) {
+      server.registerTool('list_project_tasks', {
+        description: "List Relay projects' task lists: each task's id, title, status, assigned agent and notes. youManage says whether you keep the lists.",
+        inputSchema: { project: z.string().optional().describe('Project name or id; omit for all projects') },
+        annotations: { readOnlyHint: true },
+      }, async ({ project }) => { try { return text(agents.listProjectTodos!(agentId, project)); } catch (e) { return fail(e); } });
+      server.registerTool('manage_project_task', {
+        description: "Change a project's task list. The primary agent adds, edits, assigns and removes tasks; other agents update the status and notes of tasks assigned to them. Assigning only tracks who should do it; it doesn't message the agent.",
+        inputSchema: {
+          project: z.string().describe('Project name or id'),
+          action: z.enum(['add', 'update', 'remove']),
+          id: z.string().optional().describe('Task id from list_project_tasks (update/remove)'),
+          title: z.string().optional().describe('Short, outcome-focused title (required to add)'),
+          notes: z.string().optional().describe('Where things stand: progress, blockers, links'),
+          status: z.enum(['todo', 'doing', 'blocked', 'done']).optional(),
+          assignee: z.string().nullable().optional().describe('Agent name or id; null unassigns'),
+        },
+      }, async p => { try { return text(agents.manageProjectTodo!(agentId, p)); } catch (e) { return fail(e); } });
+    }
     server.registerTool('use_folder', {
       description: "Ask to work in a folder outside your working folder for the rest of this task. The user approves once; then in Auto your file changes there don't ask each time. Call it before editing files in a repository or project folder you were pointed to. A folder inside a Git repository is widened to the repository root.",
       inputSchema: {

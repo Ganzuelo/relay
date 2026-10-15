@@ -16,6 +16,16 @@ The service prepares workspaces only. It does **not** implement a writer schedul
 
 The sidebar part of stage 3 is built (see `docs/projects-sidebar.md`): a Projects section with create, pin, rename, restyle and remove, a project page, and agent-row project chips. Start task stays disabled while execution is gated, so live dots and task rows stay empty in real use; they are derived from `TaskSession.projectId` and agent status, and covered with sample tasks. Until reviewed merges (stage 4), any task with a Git worktree branch counts as "ready to review" once its agent stops. `ProjectService.touch` updates `lastActivityAt`, but nothing calls it yet: the coordinator should call it when a project task changes state once execution is enabled. In the meantime the sidebar orders projects by the latest activity of agents on their tasks. Project mentions are still to come.
 
+## Project page: task list and Git overview (2026-10-15)
+
+The page leads with what helps when switching back into a project: **Where you left off** (current branch, uncommitted file count, last commit), then **Tasks**, then **Branches** and **Recent commits on <current>**; instructions and the instruction-file setting are last.
+
+- **Tasks** are `Project.todos` (`ProjectTodo`: title, notes, status `todo`/`doing`/`blocked`/`done`, optional assignee, who added and last changed it). They are tracking only: assigning a task never starts work (the primary agent hands it over with `message_agent`). The user edits everything on the page (add with an assignee, change status/assignee, click a title to edit title/notes or delete, done tasks folded away).
+- Agents use Relay MCP `list_project_tasks` and `manage_project_task`. The **primary agent** adds, edits, assigns and removes; other agents may only change the status and notes of tasks assigned to them. With no primary agent set, any agent manages. The managing agent's instructions include a one-line overview per project (open/unassigned counts); other agents are told to keep their own tasks current.
+- **Branches** are read with Git (`ProjectService.gitOverview`, `branchCommits`), never written: the 12 most recently committed local branches with ahead/behind against the base (origin's default branch, else main/master, else current), `relay/task/*` marked "Agent task". A branch expands to its commits not on the base; the current branch doesn't expand because its commits are listed below. Refreshed on open, window focus and the refresh button.
+
+Tests: `npm run test:projects` (task rules, Git overview against a disposable repo, read-only check), `npm run test:agents` (permissions through the real MCP tools). Isolated UI capture: `scratch/project-page-check.cjs` (throwaway repo, own profile).
+
 ## Next implementation stages
 
 1. Writer leases, stop/restart reconciliation and adapter boundary verification. Runtimes with unverified boundaries serialize project writers; cwd alone is not isolation.
@@ -28,3 +38,12 @@ Project memory and connectors are deferred. Claims will describe logical work ow
 ## Verification
 
 `npm run test:projects` exercises disposable real Git repositories/worktrees, preservation of dirty/untracked files, checkout-hook suppression, concurrent setup, junction aliases, subfolders, branch/path validation, non-Git assignment, reuse after service restart, task configuration and persistence. It does not invoke a vendor model or prove a runtime sandbox.
+
+### Header, instructions and docs (2026-10-15)
+
+- The first section is titled **GitHub** (or **Git** for other or no remotes) and links to the `origin` remote with an external-link icon; credentials are stripped and local/file remotes aren't shown.
+- **Instructions** in the header opens a dialog with the project instructions and the AGENTS.md/CLAUDE.md edit setting; both save together. They're no longer a section on the page.
+- **Docs** lists Markdown files in the project root and in `docs`, `doc`, `documentation`, `research`, `notes`, `design` and `.github` (up to three folders deep, skipping `node_modules`), newest first, titled by their first `# ` heading. Eight show until "Show all". Clicking one opens it in the default app; the main process only opens `.md` files inside the project folder.
+- The Git summary and Branches are one section: the current branch and last commit, then the five most recent branches ("Show more" for the rest; every branch, including the current one, expands to its commits). The separate Recent commits section is gone.
+- The uncommitted badge opens a read-only dialog listing the changes (from `git status --porcelain=v2 -z`, grouped as conflict/modified/added/renamed/deleted/new, staged ones marked, capped at 1,000).
+- Page order: GitHub (with branches), Tasks, Docs, Agent sessions.

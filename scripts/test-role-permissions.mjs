@@ -1,3 +1,4 @@
+import { codexAuthFixture } from './codex-auth-fixture.mjs';
 ﻿// Exercise the actual adapters with fake vendor transports: no sign-in or model calls.
 import { build } from 'esbuild';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ globalThis.__fakeSpawn=()=>{
   p.stdin={write(line){
     const m=JSON.parse(line);
     if(m.method==='initialize')receive({id:m.id,result:{}});
-    if(m.method==='thread/start') { threadId='test-'+ ++count;globalThis.__permissionThreads.push(m.params);receive({id:m.id,result:{thread:{id:threadId}}}); }
+    if(m.method==='thread/start') { threadId='test-'+ ++count;globalThis.__permissionThreads.push(m.params);receive({id:m.id,result:{thread:{id:threadId,path:path.join(globalThis.__codexCredentials.home,threadId+'.jsonl')}}}); }
     if(m.method==='turn/start') {
       receive({id:m.id,result:{}});
       receive({method:'item/commandExecution/requestApproval',id:900,params:{threadId,command:globalThis.__nextCommand}});
@@ -28,9 +29,9 @@ globalThis.__fakeSpawn=()=>{
       receive({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
     }
   }};
-  return p;
+  p.kill=()=>{p.emit('exit',0)};p.stdin.end=()=>{};return p;
 };
-await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {riskyCommand} from './src/main/risk';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[{name:'fake-transports',setup(b){
+await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {riskyCommand} from './src/main/risk';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
   b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
   b.onResolve({filter:/^@anthropic-ai\/claude-agent-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options}) { globalThis.__permissionOptions.push(options);return (async function*(){yield {type:"result",subtype:"success"}})(); }',loader:'js'}));

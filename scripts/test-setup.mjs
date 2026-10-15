@@ -19,7 +19,7 @@ export const codexAdapter=relay, codexChatAdapter=relay, claudeCodeAdapter=relay
 export const anthropicAdapter=api, openaiAdapter=api, xaiAdapter=api, museAdapter=api;
 export const detectCodex=async()=>({available:true}), detectClaudeCode=detectCodex;
 export const readOpenAIAccount=async()=>({signedIn:false}), readClaudeAccount=readOpenAIAccount;
-export const signInOpenAI=readOpenAIAccount, signOutOpenAI=readOpenAIAccount;
+export const signInOpenAI=readOpenAIAccount, signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
   stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp';", resolveDir: process.cwd() },

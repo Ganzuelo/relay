@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Icon } from '../lib/ui';
 import { Menu } from './Menu';
 
 /** Grok Bot's settings combobox: a compact button that opens a menu of options. */
+/** `leading` (e.g. an avatar) and `sub` (a muted second label) show in the menu only. */
+export type SelectOption<T extends string = string> = { value: T; label: string; disabled?: boolean; hint?: string; leading?: ReactNode; sub?: string };
+
 export function Select<T extends string>({ value, options, onChange, disabled, ariaLabel, menuClassName }: {
-  value: T; options: { value: T; label: string; disabled?: boolean; hint?: string }[]; onChange(v: T): void; disabled?: boolean; ariaLabel: string; menuClassName?: string;
+  value: T; options: SelectOption<T>[]; onChange(v: T): void; disabled?: boolean; ariaLabel: string; menuClassName?: string;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const current = options.find(o => o.value === value);
@@ -16,7 +19,7 @@ export function Select<T extends string>({ value, options, onChange, disabled, a
       </button>
       {anchor && !disabled && (
         <Menu anchor={anchor} placement="below-end" className={menuClassName} onClose={() => { setAnchor(null); anchor.focus(); }}
-          items={options.map(o => ({ label: o.label, disabled: o.disabled, hint: o.hint, trailing: o.value === value ? '✓' : menuClassName ? undefined : o.hint, onSelect: () => onChange(o.value) }))} />
+          items={options.map(o => ({ label: o.label, leading: o.leading, sub: o.sub, disabled: o.disabled, hint: o.hint, trailing: o.value === value ? '✓' : menuClassName ? undefined : o.hint, onSelect: () => onChange(o.value) }))} />
       )}
     </>
   );

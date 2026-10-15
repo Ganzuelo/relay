@@ -6,5 +6,7 @@ export const usesAccount = (state: AppState, kind: ProviderKind) =>
   (ACCOUNT_PROVIDERS as readonly string[]).includes(kind) && (state.providers[kind].authMode ?? 'account') === 'account';
 
 export function providerConnected(state: AppState, kind: ProviderKind) {
-  return usesAccount(state, kind) ? state.accounts[kind as 'openai' | 'anthropic'].signedIn : state.providers[kind].status === 'ok';
+  return usesAccount(state, kind)
+    ? kind === 'openai' ? !!state.accounts.openai.planEnabled : state.accounts.anthropic.signedIn
+    : state.providers[kind].status === 'ok';
 }

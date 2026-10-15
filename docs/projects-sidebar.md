@@ -43,8 +43,8 @@ When an agent's current task belongs to a project, its row shows a small chip wi
 Opened by clicking a project row. It shows:
 - a header with the tile, the name and the folder path (with an "Open folder" button)
 - instructions and the AGENTS.md/CLAUDE.md edit setting (editable)
-- all tasks, live and finished
-- branches waiting for review (placeholder until stage 4)
+- the project task list and a read-only Git overview (see `docs/projects.md`, Project page); agent sessions in the project, when there are any
+- branches with recent commits (reviewed merges are still stage 4)
 - a **Start task** button: choose an agent, describe the work
 
 Clicking the tile in the header opens the icon and tint picker.

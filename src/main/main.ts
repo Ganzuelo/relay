@@ -8,6 +8,10 @@ import { saveState } from './store';
 import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
 import { attachContextMenu } from './contextMenu';
+import { closeCodexServers } from './adapters/codex';
+
+// One process owns rotating OAuth credentials for each Electron profile.
+if (!app.requestSingleInstanceLock()) app.exit(0);
 
 let win: BrowserWindow | undefined;
 let coordinator: Coordinator;
@@ -33,7 +37,33 @@ function migrateFromGrokClone() {
 migrateFromGrokClone();
 registerUiScheme(); // must happen before 'ready'
 // Its own taskbar identity on Windows, so the taskbar shows Relay's icon instead of grouping it under electron.exe.
-if (process.platform === 'win32') app.setAppUserModelId('dev.relay.desktop');
+const APP_ID = 'dev.relay.desktop';
+const ICON = path.join(__dirname, '../../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
+
+/**
+ * Windows takes the taskbar icon from the Start Menu shortcut registered under our app ID, not from the window.
+ * An unpackaged run has no installer to make one, and a stray shortcut to electron.exe (no icon of its own) shows
+ * Electron's atom instead. Keep a Relay.lnk with Relay's icon and drop any other shortcut claiming our ID.
+ */
+function ensureStartMenuShortcut() {
+  if (process.platform !== 'win32' || app.isPackaged) return;
+  const dir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  const own = path.join(dir, 'Relay.lnk');
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      if (!name.toLowerCase().endsWith('.lnk') || file === own) continue;
+      try { if (shell.readShortcutLink(file).appUserModelId === APP_ID) fs.rmSync(file); } catch { /* not ours or unreadable */ }
+    }
+    shell.writeShortcutLink(own, {
+      target: process.execPath, args: `"${app.getAppPath()}"`, cwd: app.getAppPath(),
+      icon: ICON, iconIndex: 0, appUserModelId: APP_ID, description: 'Relay',
+    });
+  } catch (e) {
+    console.error('Could not update the Start Menu shortcut; the taskbar may show the Electron icon.', e);
+  }
+}
 
 /**
  * No title bar, like Grok Bot: on Windows the native minimize/maximize/close buttons float over the top-right
@@ -53,7 +83,7 @@ function createWindow() {
     width: 1055, height: 770, useContentSize: true, minWidth: 720, minHeight: 520,
     backgroundColor: '#121212',
     title: 'Relay',
-    icon: path.join(__dirname, '../../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    icon: ICON,
     autoHideMenuBar: true,
     ...chromeOptions(),
     webPreferences: {
@@ -101,6 +131,8 @@ function registerIpc() {
   handle('markRead', id => coordinator.markRead(id));
   // Events stream while the promise is pending; validation errors reach the composer.
   handle('sendPrompt', (id, text, mentions) => coordinator.sendPrompt(id, text, mentions));
+  handle('submitPrompt', (id, text, mentions) => coordinator.submitPrompt(id, text, mentions));
+  handle('queueCommand', (id, command) => coordinator.queueCommand(id, command));
   handle('interrupt', id => coordinator.interrupt(id));
   handle('resetSession', id => coordinator.resetSession(id));
   handle('startTask', (...args) => coordinator.startTask(...args as Parameters<Coordinator['startTask']>));
@@ -113,8 +145,10 @@ function registerIpc() {
   handle('testProvider', kind => coordinator.testProvider(kind));
   handle('detectRuntimes', () => coordinator.detectRuntimes());
   handle('refreshAccounts', () => coordinator.refreshAccounts());
-  handle('signInOpenAI', () => coordinator.signInOpenAI(url => shell.openExternal(url)));
+  handle('signInOpenAI', add => coordinator.signInOpenAI(url => { void shell.openExternal(url); }, !!add));
   handle('signOutOpenAI', () => coordinator.signOutOpenAI());
+  handle('selectOpenAIAccount', id => coordinator.selectOpenAIAccount(id));
+  handle('cancelOpenAISignIn', () => coordinator.cancelOpenAISignIn());
   handle('updateSettings', patch => coordinator.updateSettings(patch));
   handle('setTitleBarColor', color => {
     if (process.platform !== 'win32' || !win || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return;
@@ -129,6 +163,17 @@ function registerIpc() {
   handle('createProject', input => coordinator.projects.save(input));
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
   handle('removeProject', id => coordinator.projects.remove(id));
+  handle('addTodo', (projectId, input) => coordinator.addTodo(projectId, input));
+  handle('updateTodo', (projectId, id, input) => coordinator.updateTodo(projectId, id, input));
+  handle('removeTodo', (projectId, id) => coordinator.projects.removeTodo(projectId, id));
+  handle('projectGit', id => coordinator.projects.gitOverview(id));
+  handle('branchCommits', (id, branch) => coordinator.projects.branchCommits(id, branch));
+  handle('uncommittedChanges', id => coordinator.projects.uncommittedChanges(id));
+  handle('projectDocs', id => coordinator.projects.docs(id));
+  handle('openProjectDoc', async (id, rel) => {
+    const error = await shell.openPath(coordinator.projects.docPath(id, rel));
+    if (error) throw new Error(error);
+  });
   handle('trustRepository', folder => trustRepository(folder));
   handle('openProjectFolder', async id => {
     const error = await shell.openPath(coordinator.projects.get(id).path);
@@ -174,7 +219,8 @@ const shown = new Set<Notification>();
 function notify(botId: string, title: string, body: string) {
   if (win && !win.isFocused()) win.flashFrame(true);
   if (!Notification.isSupported()) return;
-  const n = new Notification({ title, body, silent: false });
+  // Always silent: the window plays Relay's own chime (if it's on) instead of the system sound.
+  const n = new Notification({ title, body, silent: true });
   shown.add(n);
   n.on('click', () => {
     shown.delete(n);
@@ -196,8 +242,10 @@ app.whenReady().then(async () => {
   await coordinator.routines.start();
   if (!coordinator.state.settings.userName) coordinator.updateSettings({ userName: os.userInfo().username.replace(/^\w/, c => c.toUpperCase()) });
   registerIpc();
+  ensureStartMenuShortcut();
   createWindow();
-  coordinator.detectRuntimes().then(() => coordinator.refreshAccounts());
+  // Relay's ChatGPT status no longer depends on Codex/Claude runtime discovery.
+  void Promise.allSettled([coordinator.detectRuntimes(), coordinator.refreshAccounts()]);
 });
 
 app.on('window-all-closed', () => app.quit());
@@ -205,5 +253,6 @@ let closing = false;
 app.on('before-quit', e => {
   if (closing || !coordinator) return;
   e.preventDefault(); closing = true; void coordinator.routines.close(); saveState(coordinator.state, true);
+  coordinator.cancelOpenAISignIn(); closeCodexServers();
   coordinator.connections.close().finally(() => { coordinator.closeMemory(); app.quit(); });
 });

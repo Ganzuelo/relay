@@ -1,18 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import type { AgentRef, AppState, Bot, Message } from '../../shared/types';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
 import { MemoryCard, MemoryEditor } from './Memory';
 import { Modal } from './Modal';
-import { accentFill, accentText, api, dayLabel, Icon, neutralAccent } from '../lib/ui';
+import { accentFill, accentText, api, dayLabel, Icon, inkColor, neutralAccent } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Markdown } from '../lib/markdown';
 import { TaskSessions } from './TaskSessions';
 import { Menu, type MenuItem as MenuItemType } from './Menu';
 import { AskCard, SetupProposalCard } from './SetupCards';
+import { MessageQueue } from './MessageQueue';
+import { agentPhase, exchangeLine, pairFocus, pairHistory, peerRuns, type PeerRun } from '../../shared/agentPhase';
 
 const GAP_FOR_TIMESTAMP = 60 * 60 * 1000;
+/** Where the reader was in each chat/task ("agentId:taskId"), for the life of the window. */
+const readerPlaces = new Map<string, { top: number; pinned: boolean }>();
 
 interface Props {
   bot: Bot;
@@ -46,11 +51,26 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     return () => ro.disconnect();
   }, []);
   const toBottom = () => { pinned.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; };
-  useEffect(toBottom, [bot.id, bot.activeSessionId]);
+  // Each chat and task remembers where the reader was: coming back restores that spot, or the bottom if they were
+  // following along. (This view is reused across agents, so the key, not a remount, marks the switch.)
+  const place = `${bot.id}:${bot.activeSessionId ?? ''}`;
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  useLayoutEffect(() => {
+    const saved = readerPlaces.get(place), el = scroller.current;
+    if (!saved || saved.pinned || !el) { toBottom(); return; }
+    pinned.current = false;
+    el.scrollTop = saved.top;
+    lastTop.current = el.scrollTop;
+  }, [place]);
   // Sending a message always jumps back to the bottom, even if the user had scrolled up.
   const last = messages[messages.length - 1];
   const lastUserId = last?.role === 'user' && !last.fromAgent ? last.id : undefined;
-  useLayoutEffect(() => { if (lastUserId) toBottom(); }, [lastUserId]);
+  const previousUser = useRef({ place, id: lastUserId });
+  useLayoutEffect(() => {
+    if (previousUser.current.place === place && lastUserId && previousUser.current.id !== lastUserId) toBottom();
+    previousUser.current = { place, id: lastUserId };
+  }, [place, lastUserId]);
   // Only an upward scroll unpins. Content growing between our scrollTop write and its (next-frame) scroll
   // event must not count as "the user scrolled away", or a large reply would stop the follow.
   const lastTop = useRef(0);
@@ -58,6 +78,17 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) pinned.current = true;
     else if (el.scrollTop < lastTop.current - 1) pinned.current = false;
     lastTop.current = el.scrollTop;
+    readerPlaces.set(placeRef.current, { top: el.scrollTop, pinned: pinned.current });
+  };
+  const phase = agentPhase(bot, state.bots, messages.some(m => m.streaming));
+
+  // The conversation between this agent and another (Grok Bot's bot-to-bot chat), opened from an exchange line.
+  const [pairOpen, setPair] = useState<{ botId: string; peer: AgentRef; focus?: string } | null>(null);
+  const pair = pairOpen?.botId === bot.id ? pairOpen : null;
+  const openPair = (peer: AgentRef, focus?: string) => setPair({ botId: bot.id, peer, focus });
+  const closePair = () => {
+    setPair(null);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.chat .composer__input')?.focus());
   };
 
   // Right-click on a chat bubble (Grok Bot's message actions, trimmed to what Relay supports).
@@ -82,27 +113,48 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   };
 
   const items: ReactElement[] = [];
+  const runs = peerRuns(messages);
+  const hidden = new Set(runs.flatMap(r => r.messages.map(m => m.id)));
+  const anchors = new Map(runs.map(r => [r.anchor.id, r]));
+  const activePeerRun = runs.find(r => r.messages.some(m => m.id === last?.id));
   let prevTs = 0;
   for (const m of messages) {
+    const peerRun = anchors.get(m.id);
+    if (hidden.has(m.id) && !peerRun) continue;
     if (m.createdAt - prevTs > GAP_FOR_TIMESTAMP) items.push(<div key={'t' + m.id} className="timestamp">{dayLabel(m.createdAt)}</div>);
     prevTs = m.createdAt;
-    items.push(<MessageItem key={m.id} message={m} bot={bot} accent={accent} neutral={neutral} state={state} onViewSkill={onViewSkill} onOpenBot={onOpenBot} onReviewMemory={onReviewMemory} onMenu={openMessageMenu} />);
+    items.push(peerRun
+      ? <PeerLine key={m.id} message={m} bot={bot} state={state} onOpenPair={openPair} run={peerRun} active={peerRun === activePeerRun} />
+      : <MessageItem key={m.id} message={m} bot={bot} accent={accent} neutral={neutral} state={state} onViewSkill={onViewSkill} onOpenBot={onOpenBot} onReviewMemory={onReviewMemory} onMenu={openMessageMenu} onOpenPair={openPair} />);
   }
-  if (bot.status === 'working' && !messages.some(m => m.streaming)) items.push(<div key="typing" className="typing"><span /><span /><span /></div>);
+  // Typing dots mean composing; checking with another agent shows on its exchange line instead.
+  if (phase.kind === 'working' && !activePeerRun) items.push(<div key="typing" className="typing"><span /><span /><span /></div>);
+  const headerStatus = phase.kind === 'checking' || phase.kind === 'approval' ? phase.label : '';
 
   return (
     <section className="chat" style={{ ['--chat-accent' as string]: accent, ...(accentFg ? { ['--chat-accent-fg' as string]: accentFg } : {}) }}>
-      <button className={'header-pill' + (detailsOpen ? ' is-open' : '')} aria-label="View conversation details" onClick={onToggleDetails}>
-        <BotAvatar bot={bot} messages={messages} size={24} />
+      <button className={'header-pill' + (detailsOpen ? ' is-open' : '')} inert={!!pair} aria-label={`View conversation details${headerStatus ? `. ${headerStatus}` : ''}`} onClick={onToggleDetails}>
+        {/* Keyed by agent: a different agent gets its own avatar actor (seed, pose, reactions). */}
+        <BotAvatar key={bot.id} bot={bot} messages={messages} size={24} />
         <span className="header-pill__name">{bot.name}</span>
+        {headerStatus && <span key={headerStatus} className="header-pill__status">{headerStatus}</span>}
         <span className="header-pill__chevron" aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
       </button>
       <TaskSessions key={bot.id} bot={bot} />
-      <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller}
+      {/* Stays mounted under the pair view, so closing it returns to the same reading position and draft. */}
+      <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller} inert={!!pair}
         onScroll={e => onScroll(e.currentTarget)}>
         <div className="transcript__inner" ref={inner}>{items}</div>
       </div>
-      <Composer bot={bot} agents={state.bots.filter(b => b.id !== bot.id)} spellcheck={spellcheck} neutral={neutral} />
+      <div className="chat__composer" inert={!!pair}>
+        {(bot.runtime === 'codex' || bot.runtime === 'openai') && <div className="chat__billing">
+          {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey'
+            ? 'Using API key · billed separately'
+            : <>{state.accounts.openai.planEnabled ? `Using ChatGPT plan · ${state.accounts.openai.email ?? 'connected account'}` : 'Connect ChatGPT to Relay in Models'} · <a href="https://chatgpt.com/#settings/Usage">Manage usage</a></>}
+        </div>}
+        <Composer key={place} bot={bot} agents={state.bots.filter(b => b.id !== bot.id)} spellcheck={spellcheck} neutral={neutral} />
+      </div>
+      {pair && <PairView key={pair.peer.id + (pair.focus ?? '')} bot={bot} peer={pair.peer} focus={pair.focus} state={state} onClose={closePair} onOpenBot={onOpenBot} />}
       {menu && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={200}
         items={menuItems(menu.message, menu.selection)} onClose={() => setMenu(null)} />}
       {remember !== null && (
@@ -125,13 +177,13 @@ function retryTarget(bot: Bot, messages: Message[]): { prompt: Message; answerId
   return answerIds.size && bot.status !== 'working' ? { prompt, answerIds } : null;
 }
 
-function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onOpenBot, onReviewMemory, onMenu }: { message: Message; bot: Bot; accent: string; neutral: boolean; state: AppState; onViewSkill(id: string): void; onOpenBot(id: string): void; onReviewMemory(): void; onMenu(m: Message, e: MouseEvent<HTMLElement>): void }) {
+function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onOpenBot, onReviewMemory, onMenu, onOpenPair }: { message: Message; bot: Bot; accent: string; neutral: boolean; state: AppState; onViewSkill(id: string): void; onOpenBot(id: string): void; onReviewMemory(): void; onMenu(m: Message, e: MouseEvent<HTMLElement>): void; onOpenPair(peer: AgentRef, focus?: string): void }) {
   switch (m.role) {
     case 'user':
-      if (m.fromAgent) return <PeerRequest message={m} state={state} onOpenBot={onOpenBot} />;
-      return <div className="msg msg--user"><div onContextMenu={e => onMenu(m, e)} className={'bubble bubble--user' + (neutral ? ' is-neutral' : '')} style={{ background: accent, color: 'var(--chat-accent-fg, var(--sand-text-on-primary))' }}><MentionText text={m.text} mentions={m.mentions} /></div></div>;
+      if (m.fromAgent) return <PeerLine message={m} bot={bot} state={state} onOpenPair={onOpenPair} />;
+      return <div className="msg msg--user"><div onContextMenu={e => onMenu(m, e)} className={'bubble bubble--user' + (neutral ? ' is-neutral' : '')} style={{ background: accent, color: 'var(--chat-accent-fg, var(--sand-text-on-primary))' }}><MentionText text={m.text} mentions={m.mentions} bot={bot} state={state} /></div></div>;
     case 'agent':
-      return m.exchange ? <AgentExchangeCard message={m} state={state} onOpenBot={onOpenBot} /> : null;
+      return m.exchange ? <ExchangeLine message={m} state={state} onOpenBot={onOpenBot} onOpenPair={onOpenPair} /> : null;
     case 'assistant':
       return <div className="msg msg--bot" role="article"><div onContextMenu={e => { if (!m.streaming) onMenu(m, e); }} className={'bubble bubble--bot' + (m.streaming ? ' is-streaming' : '')}><Markdown text={m.text} /></div></div>;
     case 'event':
@@ -143,7 +195,7 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       if (m.tool!.name === 'ToolSearch') return null;
       // A finished render_ui call is represented by the view itself.
       if (/(?:^mcp__relay__|^relay · )render_ui$/.test(m.tool!.name) && m.tool!.status === 'done') return null;
-      // Asking another agent is shown as its own card (AgentExchangeCard).
+      // Asking another agent is shown as its exchange line (ExchangeLine).
       if (/(?:^mcp__relay__|^relay · )message_agents?$/.test(m.tool!.name)) return null;
       // Memory changes are shown as memory cards; only a failed attempt stays visible as a tool card.
       if (/(?:^mcp__relay__|^relay · )(?:remember|update_memory|forget_memory)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
@@ -167,7 +219,7 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
 
 /** Friendly names for Relay's own tools, which arrive as mcp__relay__x (Claude) or "relay · x" (Codex). */
 const RELAY_TOOL_LABELS: Record<string, string> = {
-  list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked connectors', list_app_tools: 'Discovered connector tools', call_app_tool: 'Used a connector',
+  list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked extensions', list_app_tools: 'Discovered extension tools', call_app_tool: 'Used an extension',
   recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
   list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
   list_skill_catalog: 'Browsed skills',
@@ -200,10 +252,30 @@ function ToolCard({ message: m }: { message: Message }) {
   );
 }
 
-/** User text with @mentions of agents set off, as in Grok Bot's mention pills. */
-function MentionText({ text, mentions }: { text: string; mentions?: AgentRef[] }) {
+/**
+ * The color a mention of `peer` is drawn in (Grok Bot: the mentioned agent's accent). On a bubble in the same
+ * color, the name keeps the bubble's text color and stands out by weight alone.
+ */
+function mentionInk(peer: Bot | undefined, on?: Bot): string | undefined {
+  if (!peer || (on && peer.avatar.color === on.avatar.color)) return undefined;
+  return peer.avatar.color === 'gray' ? 'var(--sand-text-secondary)' : inkColor(peer.avatar.color);
+}
+
+/** A mention chip: the agent's avatar in place of the "@", then its name in its accent color. */
+function MentionChip({ agent, state, on, text }: { agent: AgentRef; state: AppState; on?: Bot; text: string }) {
+  const peer = state.bots.find(b => b.id === agent.id);
+  return (
+    <span className="mention" style={{ color: mentionInk(peer, on) }}>
+      {/* The "@" stays in the text (invisible), for copying and screen readers. */}
+      <span className="mention__avatar" aria-hidden><PeerAvatar state={state} agent={agent} size={14} /></span><span className="mention__at">@</span>{text.slice(1)}
+    </span>
+  );
+}
+
+/** User text with @mentions of agents drawn as chips, as in Grok Bot. */
+function MentionText({ text, mentions, bot, state }: { text: string; mentions?: AgentRef[]; bot: Bot; state: AppState }) {
   if (!mentions?.length) return <>{text}</>;
-  return <>{mentionSegments(text, mentions).map((s, i) => s.agent ? <span key={i} className="mention">{s.text}</span> : s.text)}</>;
+  return <>{mentionSegments(text, mentions).map((s, i) => s.agent ? <MentionChip key={i} agent={s.agent} state={state} on={bot} text={s.text} /> : s.text)}</>;
 }
 
 /** A small avatar for another agent; an empty placeholder if that agent was deleted. */
@@ -212,55 +284,155 @@ function PeerAvatar({ state, agent, size }: { state: AppState; agent: AgentRef; 
   return peer ? <BotAvatar bot={peer} messages={state.messages[peer.id]} size={size} /> : <span className="peer-avatar-missing" style={{ width: size, height: size }} />;
 }
 
-/** A request from another agent, in the chat of the agent being asked. */
-function PeerRequest({ message: m, state, onOpenBot }: { message: Message; state: AppState; onOpenBot(id: string): void }) {
-  const from = m.fromAgent!;
-  const exists = state.bots.some(b => b.id === from.id);
+/** "● Bingo" inside an exchange line. */
+function LineAgent({ state, agent }: { state: AppState; agent: AgentRef }) {
+  const name = state.bots.find(b => b.id === agent.id)?.name ?? agent.name;
+  return <span className="exchange-line__agent"><PeerAvatar state={state} agent={agent} size={16} /><b>{name}</b></span>;
+}
+
+/**
+ * A message from another agent, in the chat of the agent it was sent to: one centred "Message from ● X" line
+ * The whole answering run lives behind this line. Pending approval cards are reachable through Review.
+ */
+function PeerLine({ message: m, bot, state, onOpenPair, run, active = false }: { message: Message; bot: Bot; state: AppState; onOpenPair(peer: AgentRef, focus?: string): void; run?: PeerRun; active?: boolean }) {
+  const [review, setReview] = useState(false);
+  const from = run?.peer ?? m.fromAgent!;
+  const name = state.bots.find(b => b.id === from.id)?.name ?? from.name;
+  const approvals = run?.messages.filter(x => x.approval?.status === 'pending') ?? [];
+  const working = active && (bot.status === 'working' || bot.status === 'waiting');
+  const status = approvals.length ? 'needs your approval' : working ? 'working…' : '';
+  const lead = run?.outgoing ? 'Messaged' : 'Message from';
+  const open = () => onOpenPair(from, run?.peer.exchangeId ? run.peer.exchangeId + (run.outgoing ? ':reply' : ':request')
+    : pairFocus(pairHistory(state.messages, { id: bot.id, name: bot.name }, from), run?.outgoing ? bot.id : from.id, m.createdAt));
   return (
-    <div className="msg msg--peer">
-      <div className="peer-request">
-        <button className="peer-request__from" disabled={!exists} onClick={() => onOpenBot(from.id)} title={exists ? `Open ${from.name}` : undefined}>
-          <PeerAvatar state={state} agent={from} size={16} />
-          <span><b>{from.name}</b> asked</span>
-        </button>
-        <div className="bubble bubble--peer">{m.text}</div>
+    <div className="exchange-line">
+      <div className="exchange-line__group">
+      <button className="exchange-line__row" onClick={open} aria-label={`${lead} ${name}${status ? ', ' + status : ''}. Open the conversation between ${bot.name} and ${name}`}>
+        <span>{lead}</span><LineAgent state={state} agent={from} />
+        {status && <span key={status} className={'exchange-line__status' + (approvals.length ? ' is-attention' : ' is-working')}>{status}</span>}
+        <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
+      </button>
+      {!!approvals.length && <button className="pill-button pill-button--small exchange-line__review" onClick={() => setReview(true)} aria-label={`Review ${bot.name}'s request`}>Review</button>}
       </div>
+      {review && createPortal(<Modal className="confirm-dialog" ariaLabel={`Review ${bot.name}'s request`} onClose={() => setReview(false)}>
+        <h2 className="confirm-dialog__title">{bot.name}'s requests</h2>
+        {approvals.length ? approvals.map(x => <ApprovalCard key={x.id} message={x} bot={bot} />) : <p>No approvals waiting.</p>}
+        <button className="pill-button" onClick={() => setReview(false)}>Close</button>
+      </Modal>, document.body)}
     </div>
   );
 }
 
-/** One agent asking another (Grok Bot's "Checking with {name}"), in the asking agent's chat. */
-function AgentExchangeCard({ message: m, state, onOpenBot }: { message: Message; state: AppState; onOpenBot(id: string): void }) {
+/**
+ * One agent asking another, in the asking agent's chat: "Messaged ● X" with X's progress, then "Message from ● X"
+ * once the reply is in. Both open the pair view; the request and reply aren't repeated in this chat.
+ */
+function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: Message; state: AppState; onOpenBot(id: string): void; onOpenPair(peer: AgentRef, focus?: string): void }) {
   const x = m.exchange!;
-  const [open, setOpen] = useState(false);
   const peer = state.bots.find(b => b.id === x.agent.id);
-  const name = peer?.name ?? x.agent.name;
-  // A handed-over task can outlive the asking run: while the other agent is idle, its report is still owed.
-  const working = x.status === 'running' && (peer?.status === 'working' || peer?.status === 'waiting');
-  const title = x.status === 'running' ? (working ? `Checking with ${name}` : `Waiting for ${name}'s report`) : x.status === 'done' ? `${name} replied` : `Couldn't get an answer from ${name}`;
-  const needsYou = x.status === 'running' && peer?.status === 'waiting';
+  const { name, status, working, needsYou, done, failed } = exchangeLine(x, peer);
+  const asker = state.bots.find(b => b.id === m.botId)?.name ?? '';
+  const label = (lead: string) => `${lead}. Open the conversation between ${asker} and ${name}`;
   return (
-    <div className="msg msg--bot">
-      <div className={'agent-card is-' + x.status}>
-        <div className="agent-card__head">
-          <button className="agent-card__toggle" aria-expanded={open} onClick={() => setOpen(o => !o)}>
-            <PeerAvatar state={state} agent={x.agent} size={18} />
-            <span className={'agent-card__title' + (working ? ' is-working' : '')}>{title}</span>
-            {needsYou && <span className="agent-card__note">needs your approval</span>}
-            <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} className="agent-card__chevron" />
-          </button>
-          {peer && (x.status === 'running' || open) && (
-            <button className="pill-button agent-card__open" onClick={() => onOpenBot(peer.id)}>{needsYou ? 'Review' : 'Open chat'}</button>
-          )}
+    <div className={'exchange-line' + (failed ? ' is-error' : '')}>
+      <div className="exchange-line__group">
+        <button className="exchange-line__row" onClick={() => onOpenPair(x.agent, m.id + ':request')} aria-label={label(failed ? `Couldn't get an answer from ${name}` : `Messaged ${name}${status ? `, ${status}` : ''}`)}>
+          <span>{failed ? 'Couldn’t get an answer from' : 'Messaged'}</span><LineAgent state={state} agent={x.agent} />
+          {/* Keyed by its text, so a status change fades in place. */}
+          {status && !failed && <span key={status} className={'exchange-line__status' + (working ? ' is-working' : needsYou ? ' is-attention' : '')}>{status}</span>}
+          <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
+        </button>
+        {needsYou && peer && <button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)} aria-label={`Review ${name}'s request`}>Review</button>}
+      </div>
+      {done && (
+        <button className="exchange-line__row is-reply" onClick={() => onOpenPair(x.agent, m.id + ':reply')} aria-label={label(`Message from ${name}`)}>
+          <span>Message from</span><LineAgent state={state} agent={x.agent} />
+          <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The conversation between this agent and another (Grok Bot's "Bandit ⇄ Chilli" chat): read-only, every exchange
+ * between the two, opened at the message whose line was clicked. Covers the chat until closed (Close chat or Esc).
+ */
+function PairView({ bot, peer, focus, state, onClose, onOpenBot }: { bot: Bot; peer: AgentRef; focus?: string; state: AppState; onClose(): void; onOpenBot(id: string): void }) {
+  const other = state.bots.find(b => b.id === peer.id);
+  const them: AgentRef = { id: peer.id, name: other?.name ?? peer.name };
+  const me: AgentRef = { id: bot.id, name: bot.name };
+  const history = pairHistory(state.messages, me, them);
+  const nameOf = (a: AgentRef) => state.bots.find(b => b.id === a.id)?.name ?? a.name;
+  const view = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  // Opens at the clicked message (briefly highlighted), else at the newest one.
+  useLayoutEffect(() => {
+    const el = scroller.current; if (!el) return;
+    const target = focus ? el.querySelector<HTMLElement>(`[data-pair-key="${CSS.escape(focus)}"]`) : null;
+    if (target) { target.scrollIntoView({ block: 'center' }); target.classList.add('is-focused'); }
+    else el.scrollTop = el.scrollHeight;
+    view.current?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      // A dialog or menu on top handles its own Escape.
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.scrim, [role="menu"]')) return;
+      e.preventDefault(); closeRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const items: ReactElement[] = [];
+  let prevTs = 0;
+  history.forEach((p, i) => {
+    const gap = p.at - prevTs > GAP_FOR_TIMESTAMP;
+    if (gap) items.push(<div key={'t' + p.key} className="timestamp">{dayLabel(p.at)}</div>);
+    prevTs = p.at;
+    const prev = history[i - 1], next = history[i + 1];
+    // A group is one sender's run of messages: the name above the first, the avatar beside the last.
+    const first = gap || prev?.from.id !== p.from.id || !!prev?.pending || !!prev?.error;
+    const last = !next || next.from.id !== p.from.id || next.at - p.at > GAP_FOR_TIMESTAMP || !!p.pending || !!p.error;
+    const sender = state.bots.find(b => b.id === p.from.id);
+    if (first) items.push(<div key={'n' + p.key} className="pair-msg__name" style={{ color: sender && !neutralAccent(sender.avatar.color) ? inkColor(sender.avatar.color) : undefined }}>{nameOf(p.from)}</div>);
+    items.push(
+      <div key={p.key} className={'pair-msg' + (last ? ' is-last' : '')} data-pair-key={p.key}>
+        <span className="pair-msg__avatar">{last && <PeerAvatar state={state} agent={p.from} size={20} />}</span>
+        <div className="bubble bubble--bot"><Markdown text={p.text} /></div>
+      </div>,
+    );
+    const asked = p.from.id === bot.id ? them : me;
+    if (p.pending) items.push(
+      <div key={p.key + ':pending'} className="pair-msg is-last pair-msg--pending">
+        <span className="pair-msg__avatar"><PeerAvatar state={state} agent={asked} size={20} /></span>
+        <div className="typing" role="status" aria-label={`${nameOf(asked)} is working`}><span /><span /><span /></div>
+      </div>,
+    );
+    if (p.error) items.push(<div key={p.key + ':error'} className="event-line pair-msg__error">{p.error}</div>);
+  });
+
+  return (
+    <div className="pair-view" ref={view} tabIndex={-1} role="dialog" aria-label={`Conversation between ${bot.name} and ${them.name}`}>
+      <div className="header-pill header-pill--pair">
+        <BotAvatar bot={bot} size={24} />
+        <span className="header-pill__name">{bot.name}</span>
+        <Icon name="arrow-left-right" size={14} className="header-pill__swap" />
+        <button className="header-pill__peer" disabled={!other} onClick={() => other && onOpenBot(other.id)} title={other ? `Open ${them.name}'s chat` : `${them.name} is no longer on the team`}>
+          <PeerAvatar state={state} agent={them} size={24} />
+          <span className="header-pill__name">{them.name}</span>
+        </button>
+      </div>
+      <div className="transcript pair-view__transcript" ref={scroller} role="log" aria-label={`Messages between ${bot.name} and ${them.name}`}>
+        <div className="transcript__inner">
+          {items.length ? items : <div className="event-line">{bot.name} and {them.name} haven’t messaged each other yet.</div>}
         </div>
-        {open && (
-          <div className="agent-card__body">
-            <div className="agent-card__label">{{ user: 'Asked (you mentioned them)', agent: 'Asked (you approved)', primary: 'Delegated (primary agent)' }[x.initiatedBy]}</div>
-            <div className="agent-card__request">{x.request}</div>
-            {x.reply && <><div className="agent-card__label">Reply</div><div className="agent-card__reply"><Markdown text={x.reply} /></div></>}
-            {x.error && <div className="agent-card__error">{x.error}</div>}
-          </div>
-        )}
+      </div>
+      <div className="pair-view__footer">
+        <button className="pill-button" onClick={onClose}>Close chat</button>
       </div>
     </div>
   );
@@ -287,7 +459,12 @@ function ApprovalCard({ message: m, bot }: { message: Message; bot: Bot }) {
 }
 
 function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[]; spellcheck: boolean; neutral: boolean }) {
-  const [text, setText] = useState('');
+  const draftKey = `relay-draft:${bot.id}:${bot.activeSessionId ?? ''}`;
+  const [text, setDraft] = useState(() => localStorage.getItem(draftKey) ?? '');
+  const setText = (value: string) => { localStorage.setItem(draftKey, value); setDraft(value); };
+  const sending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [error, setError] = useState('');
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [caret, setCaret] = useState(0);
@@ -350,14 +527,35 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
 
   const send = () => {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t || sending.current) return;
     if (mentioned.length > MAX_MENTIONS) { setError(`Mention up to ${MAX_MENTIONS} agents in one message.`); return; }
-    setText('');
-    setError('');
-    setDismissed(null);
-    api().sendPrompt(bot.id, t, mentioned.map(a => a.id)).catch(e => { setError((e as Error).message); setText(t); });
+    sending.current = true;
+    const submitted = text;
+    setText(''); setError(''); setDismissed(null);
+    api().submitPrompt(bot.id, t, mentioned.map(a => a.id)).catch(e => {
+      // A later draft must survive a failed submission, including when this composer has unmounted.
+      const later = localStorage.getItem(draftKey) ?? '';
+      const restored = submitted + (later ? '\n' + later : '');
+      localStorage.setItem(draftKey, restored);
+      if (mounted.current) { setError((e as Error).message); setDraft(restored); }
+    }).finally(() => { sending.current = false; });
   };
   const onKey = (e: KeyboardEvent) => {
+    // Backspace at the end of a mention turns it back into "@" with the list open, rather than eating its name
+    // one letter at a time (Grok Bot's mention pill).
+    const el = ref.current;
+    if (e.key === 'Backspace' && el && el.selectionStart === el.selectionEnd && !e.nativeEvent.isComposing && !e.ctrlKey && !e.altKey) {
+      let at = 0;
+      const chip = mentionSegments(text, agents).find(s => { at += s.text.length; return s.agent && at === el.selectionStart; });
+      if (chip) {
+        e.preventDefault();
+        const start = el.selectionStart - chip.text.length;
+        setText(text.slice(0, start) + '@' + text.slice(el.selectionStart));
+        setCaret(start + 1); setDismissed(null);
+        requestAnimationFrame(() => ref.current?.setSelectionRange(start + 1, start + 1));
+        return;
+      }
+    }
     if (mentionOpen && !e.nativeEvent.isComposing) {
       if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && rows.length) {
         e.preventDefault();
@@ -373,6 +571,7 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
 
   return (
     <div className="composer-wrap">
+      <MessageQueue bot={bot} agents={agents} />
       {error && <p role="alert" className="skills-tab__error">{error}</p>}
       {mentionOpen && (
         <div className="mention-menu" role="listbox" id={listId} aria-label="Mention">
@@ -395,7 +594,15 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
         <div className="composer__field">
           {/* Draws the text, with mentions highlighted, under the textarea (whose own text is transparent). */}
           <div className="composer__backdrop" ref={backdrop} aria-hidden>
-            {mentionSegments(text, agents).map((s, i) => s.agent ? <span key={i} className="composer__mention">{s.text}</span> : s.text)}{'\u200b'}
+            {mentionSegments(text, agents).map((s, i) => {
+              const peer = s.agent && agents.find(a => a.id === s.agent!.id);
+              // The avatar is drawn over the "@", which keeps its width so the caret lines up with the textarea's text.
+              return peer ? (
+                <span key={i} className="mention composer__mention" style={{ color: mentionInk(peer) }}>
+                  <span className="mention__avatar"><BotAvatar bot={peer} size={14} /></span><span className="mention__at">@</span>{s.text.slice(1)}
+                </span>
+              ) : s.text;
+            })}{'\u200b'}
           </div>
           <textarea ref={ref} className="composer__input" aria-label="Prompt" placeholder={`Message ${bot.name}`} rows={1}
             role="combobox" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined} aria-autocomplete="list"
@@ -406,16 +613,15 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
             onBlur={() => setDismissed(query?.start ?? null)} onFocus={() => setDismissed(null)} />
         </div>
         <div className="composer__right">
-          {busy ? (
-            <button className="round-28 round-28--accent" aria-label="Stop" title="Stop" onClick={() => api().interrupt(bot.id)}><span className="stop-square" /></button>
-          ) : text.trim() ? (
-            <button className={'round-28 round-28--accent' + (neutral ? ' is-neutral' : '')} aria-label="Send message" onClick={send}><Icon name="arrow-up" size={14} /></button>
-          ) : (
+          {busy && <button className="round-28 round-28--accent" aria-label="Stop" title="Stop" onClick={() => api().interrupt(bot.id)}><span className="stop-square" /></button>}
+          {text.trim() ? (
+            <button className={'round-28 round-28--accent' + (neutral ? ' is-neutral' : '')} aria-label={busy || bot.queue?.length || bot.queuePaused ? "Queue message" : "Send message"} title={busy || bot.queue?.length || bot.queuePaused ? "Queue message" : "Send message"} onClick={send}><Icon name="arrow-up" size={14} /></button>
+          ) : !busy ? (
             <>
               <button className="round-28 round-28--secondary" aria-label="Start voice input" title="Voice input isn't available in this build" disabled><Icon name="mic" size={14} /></button>
               <button className={'round-28 round-28--accent' + (neutral ? ' is-neutral' : '')} aria-label="Start voice chat" title="Voice chat isn't available in this build" disabled><Icon name="waveform" size={14} /></button>
             </>
-          )}
+          ) : null}
         </div>
       </div>
       {menu && (

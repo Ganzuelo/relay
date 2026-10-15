@@ -1,4 +1,4 @@
-﻿// Isolated Electron acceptance test. All model responses come from a loopback fixture.
+// Isolated Electron acceptance test. All model responses come from a loopback fixture.
 const fs=require('node:fs'), path=require('node:path'), http=require('node:http'), net=require('node:net'), assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const cwd=path.resolve(__dirname,'..');
@@ -72,9 +72,9 @@ async function main() {
 
   const state=()=>evaluate('window.relay.getState()');
   const button=text=>evaluate('[...document.querySelectorAll(".connect button")].find(x=>x.textContent.trim()==='+JSON.stringify(text)+').click()');
-  // Connectors opens from the account menu (the footer "Connect Apps" button was removed).
-  const openApps=async()=>{await evaluate('document.querySelector("[aria-label=\\"Open account menu\\"]").click()');await wait(()=>evaluate('Boolean([...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Connectors"))'),'account menu');await evaluate('[...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Connectors").click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Connectors');};
-  await openApps();await button('Add custom connector');
+  // Extensions opens from the account menu (the footer "Connect Apps" button was removed).
+  const openApps=async()=>{await evaluate('document.querySelector("[aria-label=\\"Open account menu\\"]").click()');await wait(()=>evaluate('Boolean([...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Extensions"))'),'account menu');await evaluate('[...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Extensions").click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Extensions');};
+  await openApps();await click('[aria-label="Add custom extension"]');
   await input('[aria-label="Connection name"]','Fixture Notes');
   await input('[aria-label="MCP server URL"]',fixture.url);
   await input('[aria-label="MCP credentials"]',JSON.stringify({Authorization:'Bearer fixture-secret'}));
@@ -91,7 +91,7 @@ async function main() {
   await click('.mcp-tool summary');
   await capture('mcp-03-tool-schema');
   assert.equal(fixture.stats.calls,0);assert.equal(fixture.stats.writes,0,'Discovery must not execute tools');
-  await click('[aria-label="Back to apps"]');await capture('mcp-04-connected-services');
+  await click('[aria-label="Back to extensions"]');await capture('mcp-04-connected-services');
   await close();await launch();
   assert.equal((await state()).mcpConnections[0].status,'untested');
   assert.ok((await state()).bots[0].mcpConnectionIds.includes(id));

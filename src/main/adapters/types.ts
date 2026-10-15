@@ -6,7 +6,7 @@ export type RunEvent =
   /** Ends the current assistant message so the next text starts a new bubble. */
   | { type: 'text-break' }
   | { type: 'tool'; id: string; name: string; detail: string; status: 'running' | 'done' | 'error'; output?: string }
-  | { type: 'session'; ref: string }
+  | { type: 'session'; ref: string; binding?: import('../../shared/types').TaskSession['runtimeBinding'] }
   | { type: 'context'; compacted?: boolean; inputTokens?: number; contextWindow?: number }
   | { type: 'notice'; text: string };
 
@@ -20,6 +20,9 @@ export interface RunContext {
   prompt: string;
   /** Bounded checkpoint and excerpts for a missing or unavailable vendor session. */
   recoveryContext?: string;
+  /** Captured at dispatch. A runtime must never substitute a different account. */
+  registrationId?: string;
+  runtimeBinding?: import('../../shared/types').TaskSession['runtimeBinding'];
   signal: AbortSignal;
   emit(event: RunEvent): void;
   /** Resolves true when the user approves. Rejects if the run is aborted. */

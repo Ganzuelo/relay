@@ -16,10 +16,10 @@ const adapterStub = `
 const adapter={run:ctx=>globalThis.__modelRun(ctx)};
 export const codexAdapter=adapter,codexChatAdapter=adapter,claudeCodeAdapter=adapter,claudeChatAdapter=adapter,anthropicAdapter=adapter,openaiAdapter=adapter,xaiAdapter=adapter,museAdapter=adapter;
 export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCodex;
-export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount;
+export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
-  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions';", resolveDir: process.cwd() },
+  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions'; export * from './src/shared/agentPhase';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
   plugins: [{ name: 'offline', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'offline' }));
@@ -29,7 +29,7 @@ await build({
   } }],
 });
 const require = createRequire(import.meta.url);
-const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents } = require(path.join(dir, 'test.cjs'));
+const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents, agentPhase, exchangeView, exchangeLine, pairHistory, pairFocus, peerRuns } = require(path.join(dir, 'test.cjs'));
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
@@ -60,7 +60,53 @@ await check('mention ranking and segments', () => {
   assert.deepEqual(mentionedAgents('@Rex @Rex @Designer', agents).map(a => a.id), ['2', '3']);
 });
 
+await check('exchange lines and the pair view history', () => {
+  const A = { id: 'a', name: 'Bandit' }, B = { id: 'b', name: 'Chilli' }, C = { id: 'c', name: 'Bingo' };
+  const ask = (id, botId, agent, at, x) => ({ id, botId, role: 'agent', text: '', createdAt: at, exchange: { agent, initiatedBy: 'user', ...x } });
+  const messages = {
+    a: [ask('x1', 'a', B, 10, { request: 'brief', reply: 'report', status: 'done' }), ask('x2', 'a', C, 15, { request: 'other pair', status: 'done', reply: 'r' }),
+      ask('x4', 'a', B, 40, { request: 'joke?', status: 'running' })],
+    b: [{ id: 'u1', botId: 'b', role: 'user', text: 'brief', fromAgent: A, createdAt: 11 }, ask('x3', 'b', A, 20, { request: 'question', status: 'error', error: 'Bandit stopped.' })],
+  };
+  const fromA = pairHistory(messages, A, B), fromB = pairHistory(messages, B, A);
+  assert.deepEqual(fromA.map(p => [p.key, p.from.id]), [['x1:request', 'a'], ['x1:reply', 'b'], ['x3:request', 'b'], ['x4:request', 'a']], 'requests and replies in order, other pairs left out');
+  assert.deepEqual(fromB, fromA, 'both agents see the same conversation');
+  assert.equal(fromA[2].error, 'Bandit stopped.');
+  assert.equal(fromA[3].pending, true);
+  assert.equal(pairFocus(fromA, 'a', 11), 'x1:request', "a 'Message from' line points at that agent's message");
+  assert.equal(pairFocus(fromA, 'b', 25), 'x3:request');
+  assert.equal(pairFocus([], 'b', 25), undefined);
+  assert.deepEqual(exchangeLine({ agent: B, status: 'running' }, { name: 'Chilli', status: 'working' }), { name: 'Chilli', status: 'working…', working: true, needsYou: false, done: false, failed: false });
+  assert.equal(exchangeLine({ agent: B, status: 'running' }, { name: 'Chilli', status: 'waiting' }).status, 'needs your approval');
+  assert.equal(exchangeLine({ agent: B, status: 'running' }, { name: 'Chilli', status: 'idle' }).status, 'waiting for the report');
+  assert.equal(exchangeLine({ agent: B, status: 'running' }, undefined).status, 'no longer on the team');
+  assert.equal(exchangeLine({ agent: B, status: 'done' }, { name: 'Chilli', status: 'idle' }).done, true);
+  assert.equal(exchangeLine({ agent: B, status: 'error' }, { name: 'Chilli', status: 'idle' }).failed, true);
+});
+
 // ---- Coordinator + MCP ----
+await check('legacy peer runs stop at user/task boundaries; missing pair text is recovered from either side', () => {
+  const a = { id: 'a', name: 'A' }, b = { id: 'b', name: 'B' };
+  const seed = (id, role, text, extra = {}) => ({ id, botId: 'b', role, text, createdAt: Number(id), ...extra });
+  const old = [seed('1', 'user', 'Lost request', { fromAgent: a }), seed('2', 'assistant', 'Lost reply', { runId: 'old' }),
+    seed('3', 'tool', '', { runId: 'old' }), seed('4', 'approval', ''), seed('5', 'user', 'For the user'), seed('6', 'assistant', 'Visible')];
+  assert.deepEqual(peerRuns(old).map(g => g.messages.map(m => m.id)), [['1', '2', '3', '4']]);
+  assert.equal(peerRuns([...old.slice(0, 2), seed('7', 'assistant', 'New task', { sessionId: 'new' })])[0].messages.length, 2);
+  const history = pairHistory({ b: old }, a, b);
+  assert.deepEqual(history.map(m => m.text), ['Lost request', 'Lost reply']);
+  assert.deepEqual(pairHistory({ b: old }, b, a), history);
+  const report = [seed('1', 'user', 'Report', { fromAgent: a, peerReport: true }), seed('2', 'assistant', 'User answer')];
+  assert.equal(peerRuns(report).length, 0, 'a received report does not hide its recipient\'s answer to the user');
+  const oldReport = [seed('1', 'agent', '', { exchange: { agent: a, request: 'Work', reply: 'Old report', status: 'done' } }),
+    seed('2', 'user', 'Old report', { fromAgent: a }), seed('3', 'assistant', 'User-facing report response')];
+  assert.equal(peerRuns(oldReport).length, 0, 'old received reports are recognized from the local exchange');
+  const resumed = [...old.slice(0, 3), seed('5', 'user', 'Resume'), seed('6', 'assistant', 'Report draft', { runId: 'report' }),
+    seed('7', 'tool', '', { runId: 'report', tool: { name: 'mcp__relay__send_report' } })];
+  assert.deepEqual(peerRuns(resumed).map(g => [g.outgoing, g.messages.map(m => m.id)]), [[false, ['1', '2', '3']], [true, ['6', '7']]], 'old report-writing output is grouped too');
+  const missingText = { a: [{ id: 'exchange', botId: 'a', role: 'agent', text: '', createdAt: 0, exchange: { agent: b, request: '', status: 'done' } }], b: old };
+  assert.deepEqual(pairHistory(missingText, a, b).map(m => m.text), ['Lost request', 'Lost reply'], 'canonical record missing text is repaired in the view without duplication');
+});
+
 const c = new Coordinator(); c.state.skillSources = []; c.state.settings.userName = 'Josh';
 const mcp = new RelayMcp(c.skills, c.connections, c.ui, c); await mcp.start(); c.setMcp(mcp);
 const make = name => c.createBot({ name, runtime: 'codex' });
@@ -82,11 +128,11 @@ const last = (id, role) => msgs(id).filter(m => m.role === role).at(-1);
 const models = new Map();
 const prompts = new Map();
 globalThis.__modelRun = async ctx => { prompts.set(ctx.bot.id, ctx); const fn = models.get(ctx.bot.id); if (fn) await fn(ctx); };
-let approvals = []; let approve = true; let rememberNext = false;
+let approvals = []; let approve = true; let rememberNext = false; let holdApprovals = false;
 c.onEvent(e => {
   if (e.type === 'message' && e.message.approval?.status === 'pending') {
     approvals.push(e.message);
-    queueMicrotask(() => c.respondApproval(e.message.botId, e.message.approval.requestId, approve, rememberNext && !!e.message.approval.canRemember));
+    if (!holdApprovals) queueMicrotask(() => c.respondApproval(e.message.botId, e.message.approval.requestId, approve, rememberNext && !!e.message.approval.canRemember));
   }
 });
 
@@ -122,6 +168,26 @@ try {
     // The exchange card sits between A's own messages, in order.
     const order = msgs(A.id).slice(-3).map(m => m.role);
     assert.deepEqual(order, ['user', 'agent', 'assistant']);
+  });
+
+  await check('every asked-run message is tagged and linked, including host cards and approval updates', async () => {
+    models.set(A.id, async ctx => { await ask(A.id, 'Bea', 'Tagged request'); ctx.emit({ type: 'text-delta', text: 'User answer stays visible' }); });
+    models.set(B.id, async ctx => {
+      ctx.emit({ type: 'text-delta', text: 'Peer reply' }); ctx.emit({ type: 'text-break' });
+      ctx.emit({ type: 'tool', id: 'tag-tool', name: 'Read', detail: 'fixture', status: 'done' });
+      ctx.emit({ type: 'notice', text: 'Peer notice' });
+      await ctx.requestApproval({ title: 'Peer approval', detail: 'fixture' });
+      c.ui.renderUi(B.id, { title: 'Peer UI', html: '<p>fixture</p>' });
+      for (const role of ['memory', 'skill']) c.putMessage({ id: 'tag-' + role, botId: B.id, role, text: 'host card', createdAt: Date.now() });
+    });
+    await c.sendPrompt(A.id, '@Bea test tags', [B.id]);
+    const inbound = last(B.id, 'user'), exchange = last(A.id, 'agent');
+    assert.ok(inbound.runId);
+    const turn = msgs(B.id).filter(m => m.runId === inbound.runId);
+    assert.deepEqual(new Set(turn.map(m => m.role)), new Set(['user', 'assistant', 'tool', 'event', 'approval', 'ui', 'memory', 'skill']));
+    for (const m of turn) assert.deepEqual(m.peerRunOf, { id: A.id, name: 'Ada', exchangeId: exchange.id });
+    assert.equal(last(B.id, 'approval').approval.status, 'approved');
+    assert.equal(last(A.id, 'assistant').peerRunOf, undefined);
   });
 
   await check('agent-initiated message needs approval; decline blocks it', async () => {
@@ -319,6 +385,7 @@ try {
     approvals = [];
     await c.sendPrompt(A.id, '@Bea build the sidebar', [B.id]);
     assert.ok(timedOut instanceof Error, "the dropped call failed on the runtime side");
+    assert.equal(c.state.bots.find(b => b.id === A.id).waitingOn, undefined, 'after the handoff Ada is no longer shown checking with Bea');
     await until(() => aPrompts.length === 2);
     assert.equal(bSignal.aborted, false, "Bea wasn't stopped when Ada's tool call gave up");
     assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Built it\. Two questions for Ada\.$/);
@@ -355,22 +422,143 @@ try {
     const aBusy = c.sendPrompt(A.id, 'something else');
     await until(() => releaseA);
     let sent, instructions;
-    models.set(B.id, async ctx => { instructions = ctx.relay.instructions; sent = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'Page built.' } })); ctx.emit({ type: 'text-delta', text: 'Done, Josh. Report sent to Ada.' }); });
+    models.set(B.id, async ctx => {
+      instructions = ctx.relay.instructions;
+      ctx.emit({ type: 'text-delta', text: 'Writing the report.' }); ctx.emit({ type: 'text-break' });
+      ctx.emit({ type: 'tool', id: 'report-read', name: 'Read', detail: 'report', status: 'done' });
+      assert.equal(last(B.id, 'assistant').peerRunOf, undefined, "a turn the user started stays visible until it's a report");
+      sent = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'Page built.' } }));
+      ctx.emit({ type: 'text-delta', text: 'Done, Josh. Report sent to Ada.' });
+    });
     await c.sendPrompt(B.id, 'You can continue now.');
     assert.match(instructions, /Ada handed you this task and is waiting for your report.*send_report/);
     assert.match(sent, /^Delivered to Ada/);
     assert.equal(card().exchange.status, 'done'); assert.equal(card().exchange.reply, 'Page built.');
-    assert.equal(last(B.id, 'assistant').text, 'Done, Josh. Report sent to Ada.', "the reply to the user stays in Bea's chat");
+    const reportRun = last(B.id, 'assistant').runId;
+    assert.ok(msgs(B.id).filter(m => m.runId === reportRun && m.role !== 'user').every(m => m.peerRunOf?.id === A.id), 'the whole report-writing turn stays hidden');
     await new Promise(r => setTimeout(r, 50));
     assert.equal(aPrompts.length, 1, 'the report waits while Ada is busy');
     releaseA(); await aBusy;
     await until(() => aPrompts.length === 2);
     assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Page built\.$/);
     await until(() => c.state.bots.find(b => b.id === A.id).status !== 'working');
+    assert.equal(last(A.id, 'user').peerReport, true);
+    assert.equal(last(A.id, 'user').peerRunOf, undefined);
     // Nothing is owed now, so the next run gets no report instructions.
     models.set(B.id, async ctx => { instructions = ctx.relay.instructions; });
     await c.sendPrompt(B.id, 'thanks');
     assert.doesNotMatch(instructions, /waiting for your report/);
+    assert.equal(last(B.id, 'user').peerRunOf, undefined, 'later user turns are not peer work');
+  });
+
+  await check("handoffs: an unrelated user turn in a task that still owes a report isn't hidden", async () => {
+    // Bea fails mid-handoff (a session limit), so her task still owes Ada a report.
+    models.set(A.id, async () => { await ask(A.id, 'Bea', 'Clean up the screens'); });
+    models.set(B.id, async () => { throw new Error("You've hit your session limit"); });
+    await c.sendPrompt(A.id, '@Bea clean up the screens', [B.id]);
+    const bBot = c.state.bots.find(b => b.id === B.id);
+    assert.ok(bBot.sessions.find(s => s.id === bBot.activeSessionId).requestedBy, 'the handoff can still be resumed');
+    // Later the user asks Bea about something else; her reply must show in her chat, not collapse under Ada.
+    models.set(B.id, async ctx => { ctx.emit({ type: 'tool', id: 'icon-read', name: 'Read', detail: 'icon', status: 'done' }); ctx.emit({ type: 'text-delta', text: 'Icon is back.' }); });
+    await c.sendPrompt(B.id, 'Put the app icon back.');
+    const turn = last(B.id, 'assistant').runId;
+    assert.ok(msgs(B.id).filter(m => m.runId === turn).every(m => !m.peerRunOf), 'no message in the turn is filed under the handoff');
+    assert.ok(!peerRuns(msgs(B.id)).some(r => r.messages.some(m => m.runId === turn)), 'the chat shows the reply');
+  });
+
+  await check('interaction phase: parallel peers, a peer approval and resume, then composing; outcomes and ordering', async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    const bot = id => c.state.bots.find(b => b.id === id);
+    const phase = id => agentPhase(bot(id), c.state.bots);
+    let releaseBea; const beaGate = new Promise(r => { releaseBea = r; });
+    let composing;
+    models.set(D.id, async ctx => {
+      const r = await (await bridge(D.id)).callTool({ name: 'message_agents', arguments: { requests: [{ agent: 'Bea', message: 'part 1' }, { agent: 'Cy', message: 'part 2' }] } }, undefined, { timeout: 60000 });
+      composing = phase(D.id);
+      ctx.emit({ type: 'text-delta', text: textOf(r) });
+    });
+    models.set(B.id, async ctx => { await beaGate; ctx.emit({ type: 'text-delta', text: 'B done' }); });
+    models.set(C.id, async ctx => { await ctx.requestApproval({ title: 'Cy wants to run a command', detail: 'npm test' }); ctx.emit({ type: 'text-delta', text: 'C done' }); });
+    const beaActivity = bot(B.id).lastActivityAt;
+    holdApprovals = true; approvals = [];
+    const run = c.sendPrompt(D.id, '@Bea @Cy split this', [B.id, C.id]);
+    await until(() => approvals.some(m => m.botId === C.id));
+    assert.deepEqual(bot(D.id).waitingOn.map(a => a.name), ['Bea', 'Cy'], 'both parallel peers are tracked');
+    assert.equal(phase(D.id).kind, 'checking');
+    assert.equal(phase(D.id).label, 'Cy needs your approval', "a peer's approval prompt is surfaced on the asker");
+    const cyCard = msgs(D.id).filter(m => m.exchange?.agent.id === C.id).at(-1).exchange;
+    assert.equal(exchangeView(cyCard, bot(C.id)).title, 'Cy needs your approval', 'the card says the same');
+    assert.equal(bot(B.id).lastActivityAt, beaActivity, "an asked agent doesn't move up the sidebar when it starts");
+    // Approve Cy: it resumes and replies; Dee is still checking with Bea.
+    holdApprovals = false;
+    const pending = approvals.find(m => m.botId === C.id);
+    c.respondApproval(C.id, pending.approval.requestId, true);
+    await until(() => bot(C.id).status === 'idle');
+    assert.deepEqual(bot(D.id).waitingOn.map(a => a.name), ['Bea']);
+    assert.equal(phase(D.id).label, 'Checking with Bea');
+    assert.equal(bot(C.id).lastRun.outcome, 'done');
+    releaseBea(); await run;
+    assert.equal(composing.kind, 'working', 'after the replies the asker is composing again, not checking');
+    assert.equal(bot(D.id).waitingOn, undefined);
+    assert.ok(bot(B.id).lastActivityAt > beaActivity, 'it moves when it finishes');
+    assert.equal(bot(D.id).lastRun.outcome, 'done');
+    // Stops and errors are recorded, so avatars don't celebrate them.
+    models.set(D.id, async ctx => { await new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); });
+    const stopped = c.sendPrompt(D.id, 'long');
+    await until(() => bot(D.id).status === 'working');
+    c.interrupt(D.id); await stopped;
+    assert.equal(bot(D.id).lastRun.outcome, 'stopped');
+    models.set(D.id, async () => { throw new Error('boom'); });
+    await c.sendPrompt(D.id, 'fail');
+    assert.equal(bot(D.id).lastRun.outcome, 'error');
+    // Deleting a waited-on agent ends the wait with an error card, and the asker stops checking.
+    const E = make('Eve');
+    models.set(E.id, async ctx => { await new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); });
+    let gone;
+    models.set(D.id, async ctx => { gone = await ask(D.id, 'Eve', 'hold on'); ctx.emit({ type: 'text-delta', text: 'ok' }); });
+    const deleting = c.sendPrompt(D.id, '@Eve hold', [E.id]);
+    await until(() => bot(D.id)?.waitingOn?.length === 1);
+    c.deleteBot(E.id); await deleting;
+    assert.equal(gone.isError, true);
+    assert.equal(last(D.id, 'agent').exchange.status, 'error');
+    assert.equal(bot(D.id).waitingOn, undefined);
+    assert.equal(exchangeView({ agent: { id: E.id, name: 'Eve' }, status: 'running' }, undefined).title, 'Eve is no longer on the team');
+    const dee = { id: D.id, name: 'Dee' }, bea = { id: B.id, name: 'Bea' };
+    const pairs = pairHistory(c.state.messages, dee, bea);
+    assert.ok(pairs.some(p => p.from.id === D.id) && pairs.some(p => p.from.id === B.id), 'the pair view has both sides of a real handoff');
+    assert.deepEqual(pairHistory(c.state.messages, bea, dee), pairs, 'and reads the same from either agent');
+  });
+
+  await check('project task lists: the primary agent manages them, other agents update only their own tasks', async () => {
+    const project = await c.projects.save({ name: 'Site', path: dir, instructions: '', instructionFilePolicy: 'ask' });
+    const call = (id, name, args) => new Promise(resolve => {
+      models.set(id, async () => { resolve(await (await bridge(id)).callTool({ name, arguments: args })); });
+      void c.sendPrompt(id, 'go');
+    }).then(async r => { await new Promise(res => setTimeout(res, 20)); return r; });
+    assert.equal(c.state.settings.primaryAgentId, A.id);
+    let r = await call(A.id, 'manage_project_task', { project: 'site', action: 'add', title: 'Build the pricing page', assignee: 'Bea' });
+    assert.ok(!r.isError, textOf(r));
+    const todo = c.state.projects.find(p => p.id === project.id).todos[0];
+    assert.deepEqual([todo.title, todo.assigneeId, todo.createdBy], ['Build the pricing page', B.id, A.id]);
+    assert.match(prompts.get(A.id).relay.instructions, /You keep each project's task list[\s\S]*- Site: 0 open/, 'composed when the turn starts');
+    r = await call(C.id, 'manage_project_task', { project: 'Site', action: 'add', title: 'Sneaky' });
+    assert.ok(r.isError); assert.match(textOf(r), /Ada \(the primary agent\) keeps/);
+    r = await call(C.id, 'manage_project_task', { project: 'Site', action: 'update', id: todo.id, status: 'done' });
+    assert.ok(r.isError, 'not assigned to Cy'); assert.match(textOf(r), /assigned to you/);
+    r = await call(B.id, 'manage_project_task', { project: 'Site', action: 'update', id: todo.id, status: 'doing', notes: 'Layout done' });
+    assert.ok(!r.isError, textOf(r));
+    assert.match(prompts.get(B.id).relay.instructions, /update its status and notes with manage_project_task/);
+    r = await call(B.id, 'manage_project_task', { project: 'Site', action: 'update', id: todo.id, assignee: 'Cy' });
+    assert.ok(r.isError, "assignees can't reassign");
+    r = await call(B.id, 'list_project_tasks', { project: 'Site' });
+    const listed = JSON.parse(textOf(r));
+    assert.equal(listed.youManage, false);
+    assert.deepEqual(listed.projects[0].tasks.map(t => [t.status, t.assignee, t.notes, t.addedBy]), [['doing', 'Bea', 'Layout done', 'Ada']]);
+    r = await call(A.id, 'manage_project_task', { project: 'Site', action: 'remove', id: todo.id });
+    assert.ok(!r.isError);
+    assert.equal(c.state.projects.find(p => p.id === project.id).todos.length, 0);
+    assert.throws(() => c.manageProjectTodo(A.id, { project: 'Site', action: 'add', title: 'x' }), /while working/);
+    c.projects.remove(project.id);
   });
 
   await check('runtime without Relay tools: Relay forwards the mention and passes the reply in', async () => {

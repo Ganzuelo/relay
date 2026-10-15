@@ -4,17 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { Project, QueueCommand, QueuedMessage, TodoInput, TodoStatus } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, RUNTIME_INFO } from '../shared/types';
 import { getKey, loadState, saveState, setKey } from './store';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
-import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI } from './adapters/codex';
+import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI, addOpenAIAccount, selectOpenAIAccount, cancelOpenAISignIn } from './adapters/codex';
 import { claudeChatAdapter, claudeCodeAdapter, detectClaudeCode, readClaudeAccount } from './adapters/claude-code';
 import { anthropicAdapter } from './adapters/anthropic';
 import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compatible';
 
-import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, recentExcerpts } from './sessions';
+import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, recentExcerpts, usesChatGPT } from './sessions';
 import { ConnectionService } from './connections';
 import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
@@ -48,6 +49,7 @@ interface ActiveRun {
   memoryWrites: number;
   /** The agent waiting on this run's reply (message_agent); its final reply goes straight back. */
   caller?: AgentRef;
+  peerRunOf?: Message['peerRunOf'];
 }
 
 /** user -> A -> B -> C: C answers but can't ask further, which also bounds agents bouncing work around. */
@@ -72,10 +74,14 @@ interface RunOutcome { outcome: 'done' | 'stopped' | 'error'; reply: string; err
 interface AgentCaller { agent: AgentRef; depth: number; signal: AbortSignal; exchangeId?: string }
 
 export class Coordinator implements AgentToolHost {
+  private openAIChanging = false;
+  private openAIProbes = 0;
   state: AppState = loadState();
   private runs = new Map<string, ActiveRun>();
   /** Reports from agents that finished handed-over work, waiting for the receiving agent to be free. */
   private reports: { to: string; from: AgentRef; text: string }[] = [];
+  private dispatching = new Set<string>();
+  private preferQueue = new Set<string>();
   private listeners = new Set<(e: AppEvent) => void>();
   readonly projects = new ProjectService({
     state: this.state,
@@ -117,7 +123,7 @@ export class Coordinator implements AgentToolHost {
     state: this.state,
     changed: () => { this.emit({ type: 'mcp-connections', connections: this.state.mcpConnections }); this.persist(); },
     assertIdle: ids => { for (const id of ids) this.idle(id); },
-    accessChanged: id => this.startTask(id, true, 'Connectors changed'),
+    accessChanged: id => this.startTask(id, true, 'Extensions changed'),
     authorize: (id, title, detail, remember) => this.authorize(id, `${this.bot(id).name} wants to use ${title}`, detail, remember),
     botChanged: bot => this.putBot(bot),
     runSignal: id => {
@@ -436,19 +442,25 @@ export class Coordinator implements AgentToolHost {
 
   /** Runs a single prompt through the agent's runtime, outside its chat session (no tools, no session). */
   async oneShot(bot: Bot, prompt: string): Promise<string> {
+    if (usesChatGPT(bot, this.state) && this.openAIChanging) throw new Error('Finish connecting ChatGPT before starting work.');
     const probe: Bot = { ...bot, cwd: this.workingFolder(bot), sessionRef: undefined, instructions: 'You help configure an AI agent. Answer exactly in the format requested.' };
     // Use the chat flavor of the agent's runtime so a one-off question can't touch files.
     const adapter = bot.runtime === 'claude-code' ? claudeChatAdapter : bot.runtime === 'codex' ? codexChatAdapter : this.adapterFor(bot);
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     let out = '';
+    const probeUsesChatGPT = usesChatGPT(bot, this.state);
+    if (probeUsesChatGPT) this.openAIProbes++;
+    try {
     await adapter.run({
       bot: probe, history: [], prompt, signal: new AbortController().signal, ephemeral: true,
+      registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
       emit: e => { if (e.type === 'text-delta') out += e.text; },
       requestApproval: async () => false,
       provider: kind ? this.state.providers[kind] : undefined,
       apiKey: kind ? getKey(kind) : undefined,
     });
     return out;
+    } finally { if (probeUsesChatGPT) this.openAIProbes--; }
   }
   private emit(e: AppEvent) { for (const l of this.listeners) l(e); }
   private persist() { saveState(this.state); }
@@ -465,6 +477,12 @@ export class Coordinator implements AgentToolHost {
     m.sessionId ??= this.state.bots.find(b => b.id === m.botId)?.activeSessionId;
     const list = (this.state.messages[m.botId] ??= []);
     const i = list.findIndex(x => x.id === m.id);
+    const run = this.runs.get(m.botId);
+    // New run output, including notices from tool hosts that don't supply a run id. Never retag old cards.
+    if (run && m.role !== 'user' && (m.runId === run.id || (i < 0 && !m.runId))) {
+      m.runId ??= run.id;
+      if (run.peerRunOf) m.peerRunOf = run.peerRunOf;
+    }
     if (i >= 0) list[i] = m; else list.push(m);
     this.emit({ type: 'message', message: m });
     this.persist();
@@ -478,30 +496,48 @@ export class Coordinator implements AgentToolHost {
   }
 
   private setAccount(kind: 'openai' | 'anthropic', status: AppState['accounts']['openai']) {
+    const changed = kind === 'openai' && this.state.accounts.openai.registrationId !== status.registrationId;
     this.state.accounts = { ...this.state.accounts, [kind]: status };
+    if (changed) for (const bot of this.state.bots) if (usesChatGPT(bot, this.state)) this.pauseQueue(bot, 'ChatGPT account changed; review queued messages');
     this.emit({ type: 'accounts', accounts: this.state.accounts });
     return status;
   }
 
   async refreshAccounts() {
+    if (this.openAIChanging) return this.state.accounts;
     const [openai, anthropic] = await Promise.all([readOpenAIAccount(), readClaudeAccount()]);
-    this.state.accounts = { openai, anthropic };
-    this.emit({ type: 'accounts', accounts: this.state.accounts });
+    this.setAccount('openai', openai); this.setAccount('anthropic', anthropic);
     return this.state.accounts;
   }
 
-  async signInOpenAI(openUrl: (url: string) => void) {
+  private assertOpenAIIdle() {
+    if (this.openAIChanging) throw new Error('Finish or cancel the current ChatGPT connection change.');
+    if (this.openAIProbes) throw new Error('Wait for Relay to finish its ChatGPT configuration request.');
+    for (const bot of this.state.bots) if (usesChatGPT(bot, this.state)) this.idle(bot.id);
+  }
+
+  async signInOpenAI(openUrl: (url: string) => void, add = false) {
+    this.assertOpenAIIdle(); this.openAIChanging = true;
+    const previous = this.state.accounts.openai;
     this.setAccount('openai', { ...this.state.accounts.openai, pending: true, detail: 'Finish signing in in your browser…' });
     try {
-      return this.setAccount('openai', await signInOpenAI(openUrl));
+      return this.setAccount('openai', await (add ? addOpenAIAccount(openUrl) : signInOpenAI(openUrl)));
     } catch (e) {
-      return this.setAccount('openai', { signedIn: false, detail: (e as Error).message });
-    }
+      return this.setAccount('openai', { ...previous, pending: false, detail: (e as Error).message });
+    } finally { this.openAIChanging = false; }
   }
 
   async signOutOpenAI() {
-    return this.setAccount('openai', await signOutOpenAI());
+    this.assertOpenAIIdle(); this.openAIChanging = true;
+    try { return this.setAccount('openai', await signOutOpenAI()); }
+    finally { this.openAIChanging = false; }
   }
+  async selectOpenAIAccount(id: string) {
+    this.assertOpenAIIdle(); this.openAIChanging = true;
+    try { return this.setAccount('openai', await selectOpenAIAccount(id)); }
+    finally { this.openAIChanging = false; }
+  }
+  cancelOpenAISignIn() { cancelOpenAISignIn(); }
 
   async detectRuntimes() {
     const [codex, claudeCode] = await Promise.all([detectCodex(), detectClaudeCode()]);
@@ -708,6 +744,7 @@ export class Coordinator implements AgentToolHost {
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
       projectId: previous.projectId, workspace: carryContext ? previous.workspace : undefined,
       carryover: carryContext && !engineChanged ? recentExcerpts(history, bot.name) || previous.carryover : '' };
+    this.pauseQueue(bot, 'The task changed');
     bot.sessions!.push(session); bot.activeSessionId = session.id; bot.sessionRef = undefined;
     session.configuration = configuration(bot, this.state);
     this.putBot(bot);
@@ -721,7 +758,11 @@ export class Coordinator implements AgentToolHost {
     const bot = this.idle(botId);
     const session = bot.sessions?.find(s => s.id === sessionId);
     if (!session) throw new Error('Task not found for this agent');
+    if (bot.activeSessionId !== session.id) this.pauseQueue(bot, 'The task changed');
     bot.activeSessionId = session.id; bot.sessionRef = session.sessionRef;
+    if (usesChatGPT(bot, this.state) && session.runtimeBinding && session.runtimeBinding.registrationId !== this.state.accounts.openai.registrationId) {
+      this.putBot(bot); return; // Read historical tasks without sending their context under another identity.
+    }
     if (session.configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Agent configuration has changed since this task');
     else this.putBot(bot);
   }
@@ -740,7 +781,7 @@ export class Coordinator implements AgentToolHost {
     this.putBot(bot);
   }
 
-  interrupt(botId: string) { this.runs.get(botId)?.abort.abort(); }
+  interrupt(botId: string) { const bot = this.bot(botId); try { this.pauseQueue(bot, 'Stopped'); } finally { this.runs.get(botId)?.abort.abort(); } }
 
   respondApproval(botId: string, requestId: string, approve: boolean, remember = false) {
     this.runs.get(botId)?.approvals.get(requestId)?.(approve, remember);
@@ -772,7 +813,8 @@ export class Coordinator implements AgentToolHost {
     run.abort.signal.throwIfAborted(); return AbortSignal.any([run.abort.signal, run.toolAbort.signal]);
   }
 
-  async sendPrompt(botId: string, text: string, mentionIds: string[] = []) {
+  private queueMentions(botId: string, mentionIds: string[]): AgentRef[] {
+    if (!Array.isArray(mentionIds) || mentionIds.some(id => typeof id !== 'string')) throw new Error('Invalid mentions.');
     const ids = [...new Set(mentionIds)].filter(id => id !== botId);
     if (ids.length > MAX_MENTIONS) throw new Error(`Mention up to ${MAX_MENTIONS} agents in one message.`);
     const mentions = ids.map(id => {
@@ -780,12 +822,136 @@ export class Coordinator implements AgentToolHost {
       if (!other) throw new Error('A mentioned agent no longer exists.');
       return { id: other.id, name: other.name };
     });
+    return mentions;
+  }
+
+  private pauseQueue(bot: Bot, reason: string, persist = true) {
+    if (!bot.queue?.length) return;
+    bot.queuePaused = { reason, at: Date.now() };
+    if (persist) { saveState(this.state, true); this.putBot(bot); }
+  }
+
+  /** Legacy awaited immediate send for non-composer flows; busy guards retain their existing semantics. */
+  async sendPrompt(botId: string, text: string, mentionIds: string[] = []) {
+    const mentions = this.queueMentions(botId, mentionIds);
+    if (typeof text !== 'string' || !text.trim() || text.length > 16000) throw new Error('Write 1-16,000 characters.');
     await this.execute(botId, text, { mentions });
   }
 
-  /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
-  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller; kickoff?: boolean; report?: AgentRef } = {}): Promise<RunOutcome> {
+  submitPrompt(botId: string, text: string, mentionIds: string[] = []) {
     const bot = this.bot(botId);
+    const mentions = this.queueMentions(botId, mentionIds);
+    if (typeof text !== 'string' || !text.trim() || text.length > 16000) throw new Error('Write 1-16,000 characters.');
+    if ((bot.queue?.length ?? 0) >= 10) throw new Error('Queue is full (10 messages).');
+    // Always enqueue composer submissions: acceptance is durable and independent of model latency.
+    const item: QueuedMessage = { id: randomUUID(), botId, text, mentions,
+      sessionId: activeSession(bot).id, configuration: configuration(bot, this.state), createdAt: Date.now() };
+    const queue = bot.queue ??= [];
+    queue.push(item);
+    try { saveState(this.state, true); } catch (e) { queue.pop(); throw e; }
+    this.putBot(bot);
+    setImmediate(() => this.flushReports());
+  }
+
+  /** Edit tokens establish a main-process hold before the editor opens. Cancel never changes the original. */
+  queueCommand(botId: string, command: QueueCommand) {
+    const bot = this.bot(botId), queue = bot.queue ??= [];
+    const before = structuredClone({ queue: bot.queue, queuePaused: bot.queuePaused, queueEditing: bot.queueEditing });
+    try {
+      if (command.action === 'resume') {
+        if (bot.queueEditing) throw new Error('Save or cancel the queued edit first.');
+        delete bot.queuePaused;
+      } else if (command.action === 'clear') {
+        if (bot.queueEditing) throw new Error('Save or cancel the queued edit first.');
+        bot.queue = []; delete bot.queuePaused;
+      } else {
+        const index = queue.findIndex(q => q.id === command.id), item = queue[index];
+        if (!item) throw new Error('This queued message has already been sent or removed.');
+        if (command.action === 'hold') {
+          if (bot.queueEditing || !command.token) throw new Error('An edit is already open.');
+          bot.queueEditing = { id: item.id, token: command.token };
+        } else if (command.action === 'edit' || command.action === 'cancel') {
+          if (bot.queueEditing?.id !== item.id || bot.queueEditing.token !== command.token) throw new Error('This edit is no longer active.');
+          if (command.action === 'edit') {
+            if (typeof command.text !== 'string' || !command.text.trim() || command.text.length > 16000) throw new Error('Write 1-16,000 characters, or delete the item.');
+            const mentions = this.queueMentions(botId, command.mentions);
+            item.text = command.text; item.mentions = mentions; delete item.error;
+          }
+          delete bot.queueEditing;
+          // Leaving an editor never implicitly starts work; Resume is explicit.
+          this.pauseQueue(bot, 'Edit closed; resume when ready', false);
+        } else {
+          if (bot.queueEditing) throw new Error('Save or cancel the queued edit first.');
+          if (command.action === 'delete') queue.splice(index, 1);
+          else if (command.action === 'move') {
+            if (!Number.isInteger(command.index) || command.index < 0 || command.index >= queue.length) throw new Error('Invalid queue position.');
+            queue.splice(index, 1); queue.splice(command.index, 0, item);
+          } else if (command.action === 'rebind') {
+            this.idle(botId);
+            const owner = activeSession(bot).runtimeBinding?.registrationId;
+            if (usesChatGPT(bot, this.state) && owner && owner !== this.state.accounts.openai.registrationId) throw new Error('This task belongs to another ChatGPT connection. Switch back or start a new task before rebinding queued messages.');
+            if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Queue binding reviewed');
+            item.sessionId = activeSession(bot).id; item.configuration = configuration(bot, this.state); delete item.error;
+            this.pauseQueue(bot, 'Binding updated; resume when ready', false);
+          } else throw new Error('Unknown queue action.');
+        }
+      }
+      if (!bot.queue?.length) { delete bot.queuePaused; delete bot.queueEditing; }
+      saveState(this.state, true);
+    } catch (e) {
+      Object.assign(bot, before);
+      this.emit({ type: 'bot', bot });
+      throw e;
+    }
+    this.putBot(bot);
+    setImmediate(() => this.flushReports());
+  }
+
+  private validateQueued(bot: Bot, item: QueuedMessage) {
+    if (item.botId !== bot.id || item.sessionId !== activeSession(bot).id) throw new Error('The task changed. Choose Send to this task to update the binding.');
+    if (item.configuration !== configuration(bot, this.state) || activeSession(bot).configuration !== item.configuration) throw new Error('Agent configuration changed. Review the task and update the binding.');
+    return this.queueMentions(bot.id, item.mentions.map(m => m.id));
+  }
+
+  /** Reports and user messages share arbitration, alternating when both lanes are ready. A user pause only pauses that lane. */
+  private async dispatch(botId: string) {
+    if (this.runs.has(botId) || this.dispatching.has(botId)) return;
+    const bot = this.state.bots.find(b => b.id === botId); if (!bot) return;
+    const item = !bot.queuePaused && !bot.queueEditing ? bot.queue?.[0] : undefined;
+    const reportIndex = this.reports.findIndex(r => r.to === botId);
+    if (!item && reportIndex < 0) return;
+    this.dispatching.add(botId);
+    try {
+      if (reportIndex >= 0 && (!item || !this.preferQueue.has(botId))) {
+        const report = this.reports.splice(reportIndex, 1)[0];
+        this.preferQueue.add(botId);
+        try { await this.execute(botId, report.text, { report: report.from }); }
+        catch (e) { this.putMessage({ id: randomUUID(), botId, role: 'error', text: `${report.from.name} sent a report, but it couldn't start: ${(e as Error).message}`, createdAt: Date.now() }); }
+      } else if (item) {
+        this.preferQueue.delete(botId);
+        try {
+          const mentions = this.validateQueued(bot, item);
+          const result = await this.execute(botId, item.text, { mentions, queuedId: item.id });
+          if (result.outcome !== 'done') this.pauseQueue(bot, result.error || 'Stopped');
+        } catch (e) {
+          item.error = (e as Error).message || String(e);
+          this.pauseQueue(bot, item.error);
+        }
+      }
+    } finally {
+      this.dispatching.delete(botId);
+      setImmediate(() => this.flushReports());
+    }
+  }
+
+  /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
+  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller; kickoff?: boolean; report?: AgentRef; queuedId?: string } = {}): Promise<RunOutcome> {
+    const bot = this.bot(botId);
+    if (usesChatGPT(bot, this.state)) {
+      if (this.openAIChanging) throw new Error('Finish connecting ChatGPT before starting work.');
+      const owner = activeSession(bot).runtimeBinding?.registrationId;
+      if (owner && owner !== this.state.accounts.openai.registrationId) throw new Error('This task belongs to another ChatGPT connection. Switch back to that account or start a new task.');
+    }
     // Foundation only: don't launch project work before writer scheduling and adapter
     // boundary enforcement are implemented and verified. Cwd/worktrees alone are insufficient.
     if (activeSession(bot).projectId) throw new Error('Project execution is not enabled yet. Workspace isolation and scheduling must be verified first.');
@@ -801,6 +967,7 @@ export class Coordinator implements AgentToolHost {
     }
     if (!text.trim()) return { outcome: 'done', reply: '' };
     if (text.length > 16000) throw new Error('Please keep a single message under 16,000 characters.');
+    if (opts.queuedId) this.validateQueued(bot, bot.queue!.find(q => q.id === opts.queuedId)!);
     if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
     this.connections.assertReady(botId);
     const session = activeSession(bot);
@@ -814,23 +981,41 @@ export class Coordinator implements AgentToolHost {
     const stateful = RELAY_CAPABLE.has(adapter);
     if (!stateful && text.length + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message and saved context exceed the API context budget. Shorten the message, checkpoint, or instructions.');
     const bounded = boundedHistory(history, Math.max(0, HISTORY_CHARS - text.length - packet.length - effectiveInstructions(bot).length));
-    if (!stateful && bounded.limited && !session.historyLimited) {
-      this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Older messages are outside the task API history budget. The saved checkpoint and recent turns remain in context; the full transcript is kept here.', createdAt: Date.now() });
-    }
+    const runId = randomUUID();
+    // Only a turn another agent asked for is peer work up front. A turn the user starts in a task that still owes a
+    // report stays visible: it may be about something else entirely, and send_report re-tags it if it does report.
+    const peerRunOf = caller ? { ...caller.agent, exchangeId: caller.exchangeId } : undefined;
+    const historyNotice = !stateful && bounded.limited && !session.historyLimited;
     session.historyLimited = !stateful && bounded.limited;
     const now = Date.now();
     if (opts.kickoff) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${bot.name} will ask a few questions to set itself up.`, createdAt: now });
-    else this.putMessage({ id: randomUUID(), botId, role: 'user', text, createdAt: now,
-      ...(mentions.length ? { mentions } : {}), ...(caller || opts.report ? { fromAgent: caller?.agent ?? opts.report } : {}) });
+    else {
+      const message: Message = { id: randomUUID(), botId, sessionId: session.id, role: 'user', text, createdAt: now, runId, peerRunOf,
+        ...(opts.report ? { peerReport: true } : {}),
+        ...(mentions.length ? { mentions } : {}), ...(caller || opts.report ? { fromAgent: caller?.agent ?? opts.report } : {}) };
+      if (opts.queuedId) {
+        const queue = bot.queue!, index = queue.findIndex(q => q.id === opts.queuedId);
+        if (index !== 0 || bot.queuePaused || bot.queueEditing) throw new Error('The queue changed before delivery.');
+        const [item] = queue.splice(index, 1), list = this.state.messages[botId] ??= [];
+        list.push(message);
+        try { saveState(this.state, true); }
+        catch (e) { list.pop(); queue.splice(index, 0, item); throw e; }
+        // Durable intent before vendor execution: at most once automatic dispatch, never automatic replay.
+        this.emit({ type: 'message', message }); this.putBot(bot);
+      } else this.putMessage(message);
+    }
 
-    const run: ActiveRun = { id: randomUUID(), abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
+    const run: ActiveRun = { id: runId, peerRunOf, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
       depth: caller?.depth ?? (opts.report ? 1 : 0), notifications: 0, memoryWrites: 0, caller: caller?.agent,
       // Answering the agent that just reported back needs no extra approval.
       mentioned: new Set([...mentions.map(m => m.id), ...(opts.report ? [opts.report.id] : [])]) };
     this.runs.set(botId, run);
+    if (historyNotice) this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Older messages are outside the task API history budget. The saved checkpoint and recent turns remain in context; the full transcript is kept here.', createdAt: Date.now(), runId });
     // Stopping the asking agent stops the agent it is waiting on.
     caller?.signal.addEventListener('abort', () => run.abort.abort(), { once: true });
-    Object.assign(bot, { status: 'working', lastActivityAt: now });
+    // A run another agent asked for moves the agent in the sidebar only when it finishes, so parallel handoffs
+    // don't reorder the list twice each.
+    Object.assign(bot, { status: 'working', ...(caller ? {} : { lastActivityAt: now }) });
     this.putBot(bot);
 
     let current: Message | undefined; // the assistant bubble currently receiving text
@@ -861,7 +1046,7 @@ export class Coordinator implements AgentToolHost {
           break;
         }
         case 'session':
-          bot.sessionRef = e.ref; session.sessionRef = e.ref; this.putBot(bot); break;
+          bot.sessionRef = e.ref; session.sessionRef = e.ref; if (e.binding) session.runtimeBinding = e.binding; this.putBot(bot); break;
         case 'context':
           if (e.inputTokens !== undefined) session.inputTokens = e.inputTokens;
           if (e.contextWindow !== undefined) session.contextWindow = e.contextWindow;
@@ -901,6 +1086,8 @@ export class Coordinator implements AgentToolHost {
         prompt += `\n\n[Relay: the user @mentioned other agents, so Relay asked them. Use their replies in your answer.]\n\n${answers.join('\n\n')}`;
       }
       await adapter.run({
+        registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
+        runtimeBinding: session.runtimeBinding,
         bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
@@ -929,9 +1116,11 @@ export class Coordinator implements AgentToolHost {
           }, { once: true });
         }),
       });
+      run.abort.signal.throwIfAborted();
       bot.status = 'idle';
       outcome = { outcome: 'done', reply };
     } catch (err) {
+      if (usesChatGPT(bot, this.state)) this.setAccount('openai', await readOpenAIAccount());
       if (run.abort.signal.aborted) {
         this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Stopped', createdAt: Date.now(), runId: run.id });
         bot.status = 'idle';
@@ -950,8 +1139,11 @@ export class Coordinator implements AgentToolHost {
       for (const finish of [...run.approvals.values()]) finish(false);
       bot.status = finalStatus;
       this.runs.delete(botId);
+      if (outcome.outcome !== 'done') this.pauseQueue(bot, outcome.outcome === 'stopped' ? 'Stopped' : 'Last run failed', false);
       setImmediate(() => this.flushReports());
       bot.lastActivityAt = Date.now();
+      bot.lastRun = { outcome: outcome.outcome, at: bot.lastActivityAt, id: run.id };
+      delete bot.waitingOn;
       bot.unread = true; // the renderer clears this immediately if the Bot is open
       this.putBot(bot);
       saveState(this.state, true);
@@ -977,6 +1169,11 @@ export class Coordinator implements AgentToolHost {
     if (run.caller) throw new Error(`${run.caller.name} is waiting on this reply, so just finish your answer; it goes back to them.`);
     if (!activeSession(this.bot(agentId)).requestedBy) throw new Error('No agent is waiting for a report from this task.');
     if (!report.trim()) throw new Error('Write the report.');
+    // The decision to send a report identifies this turn as peer work, including text/tools already emitted.
+    run.peerRunOf = { ...activeSession(this.bot(agentId)).requestedBy! };
+    for (const m of this.state.messages[agentId] ?? []) {
+      if (m.runId === run.id && m.role !== 'user') { m.peerRunOf = run.peerRunOf; this.putMessage(m); }
+    }
     return this.deliverReport(agentId, report);
   }
 
@@ -991,7 +1188,13 @@ export class Coordinator implements AgentToolHost {
     }
     const card = to.exchangeId ? this.state.messages[to.id]?.find(x => x.id === to.exchangeId) : undefined;
     if (card?.exchange) { card.exchange = { ...card.exchange, status: 'done', reply: text, error: undefined }; this.putMessage(card); }
-    this.putMessage({ id: randomUUID(), botId: fromId, role: 'event', text: `Sent the report to ${to.name}.`, createdAt: Date.now() });
+    else {
+      // Keep the report readable even when an old task has no surviving asking-side exchange.
+      this.putMessage({ id: randomUUID(), botId: fromId, role: 'agent', text: '', createdAt: Date.now(),
+        exchange: { agent: to, request: text, status: 'done', initiatedBy: 'agent' } });
+    }
+    this.putMessage({ id: randomUUID(), botId: fromId, role: 'event', text: `Sent the report to ${to.name}.`, createdAt: Date.now(),
+      runId: this.runs.get(fromId)?.id ?? from.lastRun?.id, peerRunOf: to });
     this.reports.push({ to: to.id, from: { id: from.id, name: from.name }, text });
     this.flushReports();
     return `Delivered to ${to.name}. They'll pick it up in their chat.`;
@@ -999,13 +1202,7 @@ export class Coordinator implements AgentToolHost {
 
   /** Starts a turn for each agent with a report waiting, once it isn't busy. */
   private flushReports() {
-    for (const r of [...this.reports]) {
-      if (this.runs.has(r.to)) continue;
-      this.reports.splice(this.reports.indexOf(r), 1);
-      if (!this.state.bots.some(b => b.id === r.to)) continue;
-      this.execute(r.to, r.text, { report: r.from }).catch(e => this.putMessage({ id: randomUUID(), botId: r.to, role: 'error',
-        text: `${r.from.name} sent a report, but it couldn't start: ${(e as Error).message || e}`, createdAt: Date.now() }));
-    }
+    for (const bot of this.state.bots) void this.dispatch(bot.id).catch(e => console.error('Queue dispatch failed:', e));
   }
 
   /** For a task another agent handed over, outside the run that agent waits on: how to send the finished report. */
@@ -1013,7 +1210,7 @@ export class Coordinator implements AgentToolHost {
     const by = activeSession(bot).requestedBy;
     if (!by || run.caller) return '';
     const user = this.state.settings.userName || 'the user';
-    return `${by.name} handed you this task and is waiting for your report. When the work is finished, call the Relay tool send_report with it (what you did, what is left, and any questions for ${by.name}); Relay delivers it to ${by.name}'s chat. Don't send it for progress updates or while you still need ${user}'s input; replies to ${user} stay in this chat.`;
+    return `${by.name} handed you this task and is waiting for your report. When the work is finished, call the Relay tool send_report with it (what you did, what is left, and any questions for ${by.name}); Relay delivers it to ${by.name}'s chat. This report-writing turn is shown in your pair conversation with ${by.name}. Don't send the report for progress updates or while you still need ${user}'s input; use notify_user to get their attention.`;
   }
 
   notifyUser(agentId: string, message: string): string {
@@ -1029,6 +1226,60 @@ export class Coordinator implements AgentToolHost {
     this.emit({ type: 'notify', botId: agentId, title: bot.name, body });
     return `Notified ${this.state.settings.userName || 'the user'} with a desktop notification from you (clicking it opens your chat). Don't send another for the same thing.`;
   }
+
+  // ---- Project task lists: Relay MCP tools list_project_tasks and manage_project_task ----
+
+  /** The primary agent keeps project task lists; without one, any agent may. */
+  private managesTodos(agentId: string) { return !this.primaryId || this.primaryId === agentId; }
+
+  private findProject(target: string) {
+    const key = target.trim().replace(/^@/, '').toLowerCase();
+    const project = this.state.projects.find(p => p.id === target.trim() || p.name.toLowerCase() === key);
+    if (!project) throw new Error(`There's no project named "${target}". Projects: ${this.state.projects.map(p => p.name).join(', ') || 'none yet'}.`);
+    return project;
+  }
+
+  listProjectTodos(agentId: string, target?: string) {
+    if (!this.runs.has(agentId)) throw new Error('You can only read project tasks while working on a request.');
+    const name = (id?: string) => id ? this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent' : undefined;
+    const view = (p: Project) => ({
+      project: p.name, folder: p.path,
+      tasks: p.todos.map(t => ({ id: t.id, title: t.title, status: t.status, assignee: name(t.assigneeId), notes: t.notes || undefined,
+        addedBy: t.createdBy === 'user' ? 'user' : name(t.createdBy), updated: new Date(t.updatedAt).toISOString() })),
+    });
+    const youManage = this.managesTodos(agentId);
+    return JSON.stringify({ youManage, projects: (target ? [this.findProject(target)] : this.state.projects).map(view) });
+  }
+
+  manageProjectTodo(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TodoStatus; assignee?: string | null }) {
+    if (!this.runs.has(agentId)) throw new Error('You can only change project tasks while working on a request.');
+    const project = this.findProject(p.project);
+    const manager = this.managesTodos(agentId);
+    const primary = this.primaryId ? this.bot(this.primaryId).name : '';
+    const assigneeId = p.assignee === undefined ? undefined : p.assignee === null || p.assignee === '' ? null : this.findAgent(p.assignee)?.id;
+    if (p.assignee && !assigneeId) throw new Error(`There's no agent named "${p.assignee}". Call list_agents to see your team.`);
+    if (p.action === 'add') {
+      if (!manager) throw new Error(`${primary} (the primary agent) keeps the project task lists. Ask them to add it.`);
+      const todo = this.projects.addTodo(project.id, { title: p.title, notes: p.notes, status: p.status, assigneeId }, agentId);
+      return `Added task ${todo.id} to ${project.name}.`;
+    }
+    if (!p.id) throw new Error('Pass the task id from list_project_tasks.');
+    const todo = this.projects.todo(project.id, p.id);
+    if (p.action === 'remove') {
+      if (!manager) throw new Error(`Only ${primary} (the primary agent) can remove tasks.`);
+      this.projects.removeTodo(project.id, todo.id);
+      return `Removed task ${todo.id} from ${project.name}.`;
+    }
+    // Other agents keep their own tasks current: status and notes only.
+    if (!manager && (todo.assigneeId !== agentId || p.title !== undefined || assigneeId !== undefined))
+      throw new Error(`You can only update the status and notes of tasks assigned to you. ${primary} (the primary agent) manages the rest.`);
+    this.projects.updateTodo(project.id, todo.id, { title: p.title, notes: p.notes, status: p.status, assigneeId }, agentId);
+    return `Updated task ${todo.id} in ${project.name}.`;
+  }
+
+  /** User edits from the project page. */
+  addTodo(projectId: string, input: TodoInput) { return this.projects.addTodo(projectId, input, 'user'); }
+  updateTodo(projectId: string, id: string, input: TodoInput) { return this.projects.updateTodo(projectId, id, input, 'user'); }
 
   listAgents(agentId: string) {
     return this.state.bots.filter(b => b.id !== agentId).map(b => ({ id: b.id, name: b.name, role: b.label || undefined, busy: this.runs.has(b.id) }));
@@ -1058,12 +1309,29 @@ export class Coordinator implements AgentToolHost {
         this.state.settings.primaryDelegation !== false
           ? `${user} has allowed you to delegate without asking each time.`
           : `${user} approves each delegation, so delegate only when it clearly helps.`,
-      ].join('\n');
+        this.todoInstructions(true),
+      ].filter(Boolean).join('\n');
     }
     return [
       'The other agents on your Relay team (not you). You can ask them with the message_agent tool (message_agents asks several in parallel):',
       ...roster,
       "When the user @mentions an agent, ask that agent and use its reply. Agents can't see your chat, so give them the context they need. Asking an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
+      this.todoInstructions(this.managesTodos(bot.id)),
+    ].filter(Boolean).join('\n');
+  }
+
+  /** How an agent uses the project task lists; the managing agent also gets a one-line overview of each project. */
+  private todoInstructions(manager: boolean): string {
+    if (!this.state.projects.length) return '';
+    if (!manager) return 'Projects have task lists (list_project_tasks). When you start, finish or get blocked on a task assigned to you, update its status and notes with manage_project_task.';
+    const overview = this.state.projects.slice(0, 20).map(p => {
+      const open = p.todos.filter(t => t.status !== 'done');
+      const unassigned = open.filter(t => !t.assigneeId).length;
+      return `- ${p.name}: ${open.length} open${unassigned ? `, ${unassigned} unassigned` : ''}`;
+    });
+    return [
+      `You keep each project's task list (the user reads it on the project page to see where things stand when switching between projects). Projects:`, ...overview,
+      'When work is planned, add it with manage_project_task and assign the best-fitting agent; mark tasks doing/blocked/done as they move, with a short note on where things stand. Assigning tracks the work only; hand it over with message_agent. Keep titles short and outcome-focused; check list_project_tasks before adding so you don\'t duplicate.',
     ].join('\n');
   }
 
@@ -1104,6 +1372,9 @@ export class Coordinator implements AgentToolHost {
     // tool timeout), the other agent keeps working and its reply is delivered to the asking agent's chat later.
     const asked = this.execute(to.id, text, { caller: { agent: { id: from.id, name: from.name }, depth: run.depth + 1, signal: run.abort.signal, exchangeId: m.id } });
     const gaveUp = new Promise<'gave-up'>(resolve => signal?.addEventListener('abort', () => resolve('gave-up'), { once: true }));
+    // While the reply is pending the asking agent is checking with the other agent, not composing (agentPhase).
+    const waiting: AgentRef = { id: to.id, name: to.name };
+    from.waitingOn = [...(from.waitingOn ?? []), waiting]; this.putBot(from);
     try {
       const result = await Promise.race([asked, gaveUp]);
       if (result === 'gave-up') {
@@ -1125,6 +1396,10 @@ export class Coordinator implements AgentToolHost {
       m.exchange = { ...m.exchange!, status: 'error', error: (e as Error).message || String(e) };
       this.putMessage(m);
       throw e;
+    } finally {
+      from.waitingOn = from.waitingOn?.filter(a => a !== waiting);
+      if (!from.waitingOn?.length) delete from.waitingOn;
+      if (this.state.bots.includes(from)) this.putBot(from);
     }
   }
 
@@ -1201,7 +1476,7 @@ function engineLabel(bot: Pick<Bot, 'runtime' | 'model'>): string {
 function engineInstructions(bot: Bot, state: AppState): string {
   const current = engineOf(configuration(bot, state));
   const switched = bot.sessions?.some(s => engineOf(s.configuration) !== current);
-  return [`Your name is ${bot.name}${bot.label ? `, the ${bot.label}` : ''} on ${state.settings.userName ? `${state.settings.userName}'s` : 'the user\'s'} Relay team; always refer to and sign as yourself by this name.`,
+  return [`Your name is ${bot.name}${bot.label ? `, the ${bot.label}` : ''} on ${state.settings.userName ? `${state.settings.userName}'s` : 'the user\'s'} Relay team; when you mention yourself, use this name. Don't sign your messages: Relay already shows who wrote each one.`,
     `You are running in Relay on ${engineLabel(bot)}.`,
     switched ? 'This agent used a different runtime or model in earlier tasks. Anything said there about which model you are no longer applies.' : ''].filter(Boolean).join(' ');
 }

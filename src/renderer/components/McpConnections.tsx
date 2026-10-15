@@ -3,13 +3,19 @@ import type { AppState, McpConnection, McpConnectionInput, McpCredentials } from
 import { MCP_PRESETS, type McpPreset } from '../../shared/mcpPresets';
 import { api, Icon } from '../lib/ui';
 import { Select } from './controls';
+import { connectorLogo } from '../lib/connectorLogos';
 
 export const presetFor = (id: string | null | undefined) => MCP_PRESETS.find(p => p.id === id);
 
 export function PresetMark({ preset, size = 42 }: { preset?: McpPreset; size?: number }) {
-  if (!preset) return <span className="skill-glyph"><Icon name="cube" size={20} /></span>;
-  const m = preset.mark;
-  return <span className="provider-mark" style={{ width: size, height: size, background: m.bg, color: m.fg, fontSize: size * (m.text.length > 1 ? 0.34 : 0.42), borderRadius: size * 0.24 }}>{m.text}</span>;
+  if (!preset) return <span className="mcp-custom-mark" style={{ width: size, height: size }}><Icon name="server" size={size * 0.48} /></span>;
+  const logo = connectorLogo(preset.id);
+  if (logo) return (
+    <span className={'connector-logo' + (logo.fullBleed ? ' is-full-bleed' : '')} style={{ width: size, height: size, borderRadius: size * 0.24, padding: logo.fullBleed ? 0 : size * 0.18 }}>
+      <img src={logo.url} alt="" draggable={false} />
+    </span>
+  );
+  return <span className="mcp-custom-mark" style={{ width: size, height: size }}><Icon name="plug" size={size * 0.48} /></span>;
 }
 
 function statusText(c: McpConnection) {
@@ -20,37 +26,38 @@ function statusText(c: McpConnection) {
 
 export function McpCards({ state, query, onOpen }: { state: AppState; query: string; onOpen(id: string): void }) {
   const q = query.trim().toLowerCase();
-  const connections = state.mcpConnections.filter(c => !q || `${c.name} MCP connectors services`.toLowerCase().includes(q));
+  const connections = state.mcpConnections.filter(c => !q || `${c.name} MCP extensions connectors services`.toLowerCase().includes(q));
   const added = new Set(state.mcpConnections.map(c => c.presetId).filter(Boolean));
-  const suggested = MCP_PRESETS.filter(p => !added.has(p.id) && (!q || `${p.name} ${p.description} MCP connectors services`.toLowerCase().includes(q)));
+  const suggested = MCP_PRESETS.filter(p => !added.has(p.id) && (!q || `${p.name} ${p.description} MCP extensions connectors services`.toLowerCase().includes(q)));
   return <>
     <section className="connect__section">
-      <div className="mcp-section-head"><h3 className="connect__section-title">Your connectors</h3><button className="pill-button pill-button--small" onClick={() => onOpen('new')}><Icon name="plus" size={14} /> Add custom connector</button></div>
+      <div className="mcp-section-head"><h3 className="connect__section-title">Your extensions</h3><span className="mcp-section-count">{state.mcpConnections.length}</span></div>
       <div className="connect__grid">{connections.map(c => <div className="app-card" key={c.id}>
         <button className="app-card__main" aria-label={`Open ${c.name}`} onClick={() => onOpen(c.id)}>
-          <PresetMark preset={presetFor(c.presetId)} /><span className="app-card__text"><span className="app-card__name">{c.name}</span><span className="app-card__desc">{statusText(c)}</span></span>
+          <PresetMark preset={presetFor(c.presetId)} /><span className="app-card__text"><span className="app-card__name">{c.name}</span><span className={"app-card__desc mcp-card-status" + (c.status === 'connected' ? ' is-connected' : '')}><Icon name={c.status === 'connected' ? 'check' : c.status === 'connecting' ? 'refresh-cw' : 'plug'} size={12} />{statusText(c)}</span></span>
         </button><button className="icon-button icon-button--ghost icon-button--sm" aria-label={`Manage ${c.name}`} title="Manage" onClick={() => onOpen(c.id)}><Icon name="gear" size={14} /></button>
       </div>)}</div>
-      {!state.mcpConnections.length && <p className="settings-section__note">Connect a suggested service below, or add any MCP server as a custom connector.</p>}
+      {!state.mcpConnections.length && !q && <div className="mcp-empty"><Icon name="plug" size={22} /><div><strong>Connect your first service</strong><p>Choose a service below, or use the + button to add your own.</p></div></div>}
     </section>
     {suggested.length > 0 && <section className="connect__section">
-      <h3 className="connect__section-title">Suggested</h3>
+      <div className="mcp-section-head"><h3 className="connect__section-title">Suggested</h3><span className="mcp-section-count">{suggested.length}</span></div>
       <div className="connect__grid">{suggested.map(p => <div className="app-card" key={p.id}>
         <button className="app-card__main" aria-label={`Set up ${p.name}`} onClick={() => onOpen('preset:' + p.id)}>
           <PresetMark preset={p} /><span className="app-card__text"><span className="app-card__name">{p.name}</span><span className="app-card__desc">{p.description}</span></span>
-        </button><button className="pill-button pill-button--small" onClick={() => onOpen('preset:' + p.id)}>Connect</button>
+        </button><button className="icon-button icon-button--sm app-card__add" aria-label={`Add ${p.name}`} title={`Add ${p.name}`} onClick={() => onOpen('preset:' + p.id)}><Icon name="plus" size={16} /></button>
       </div>)}</div>
     </section>}
+    {q && !connections.length && !suggested.length && <div className="mcp-empty" role="status"><Icon name="search" size={22} /><div><strong>No extensions found</strong><p>Try another service name.</p></div></div>}
   </>;
 }
 
 /** `connection` is undefined for a new connection; `preset` drives the guided view for suggested services. */
-export function McpDetail({ state, connection, preset, onSaved, onBack }: { state: AppState; connection?: McpConnection; preset?: McpPreset; onSaved(id: string): void; onBack(): void }) {
+export function McpDetail({ state, connection, preset, onSaved, onBack, onClose }: { state: AppState; connection?: McpConnection; preset?: McpPreset; onSaved(id: string): void; onBack(): void; onClose(): void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   return <div className="connect-detail">
-    <div className="connect-detail__nav"><button className="icon-button icon-button--ghost" aria-label="Back to apps" onClick={onBack}><Icon name="chevron-left" /></button></div>
+    <div className="connect-detail__nav"><button className="icon-button icon-button--ghost" aria-label="Back to extensions" onClick={onBack}><Icon name="chevron-left" /></button><button className="icon-button icon-button--ghost" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button></div>
     <div className="connect-detail__scroll">
       {preset
         ? <PresetSetup preset={preset} connection={connection} busy={busy} perform={perform} onSaved={onSaved} onBack={onBack} />
@@ -97,31 +104,33 @@ function PresetSetup({ preset, connection, busy, perform, onSaved, onBack }: For
     if (preset.auth === 'oauth') await api().signInMcpConnection(saved.id);
     else await api().testMcpConnection(saved.id);
   });
+  // The primary action sits in the header, across from the logo. Only OAuth services say "Sign in"; token, public and
+  // local services connect without an account sign-in.
+  const action = connection?.auth === 'oauth'
+    ? <OAuthControls connection={connection} name={preset.name} busy={busy} perform={perform} />
+    : <div className="mcp-actions">
+      <button type="button" className="pill-button pill-button--primary" disabled={busy || connection?.status === 'connecting'} onClick={() => void connect()}>
+        {busy ? 'Working…' : preset.auth === 'oauth' ? `Sign in with ${preset.name}` : !connection ? 'Connect' : preset.auth === 'token' ? 'Save and test' : 'Test connection'}
+      </button>
+    </div>;
   return <>
     <div className="mcp-preset-head">
       <PresetMark preset={preset} size={48} />
-      <div><h2 className="connect-detail__name">{preset.name}</h2><div className="text-secondary">{preset.description}</div></div>
+      <div className="mcp-preset-head__text"><h2 className="connect-detail__name">{preset.name}</h2><div className="text-secondary">{preset.description}</div></div>
+      <div className="mcp-preset-head__action">{action}<a className="icon-button icon-button--ghost" href={preset.docsUrl} target="_blank" rel="noreferrer" aria-label={`${preset.name} service docs`} title="Service docs"><Icon name="arrow-right-up" size={18} /></a></div>
     </div>
-    <p className="connect-detail__desc">
+    <p className="connect-detail__desc mcp-setup-note"><Icon name={preset.transport === 'stdio' ? 'terminal' : 'lock'} size={16} /><span>
       {preset.auth === 'oauth' ? `Sign in with your ${preset.name} account in your browser. Relay keeps the session encrypted on this computer and never shows it to agents.`
         : preset.auth === 'token' ? `Connects with a ${preset.token!.label.toLowerCase()}. It stays encrypted on this computer and is never shown to agents.`
         : preset.transport === 'stdio' ? 'Runs locally on this computer through npx. No account needed; the first connection downloads the server.'
         : 'Public service. No account needed.'}
-      {' '}<a href={preset.docsUrl} target="_blank" rel="noreferrer">Service docs</a>
-    </p>
+      </span></p>
     {preset.auth === 'token' && <label className="role-field">{preset.token!.label}{preset.token!.optional && ' (optional)'}
       <input className="field" type="password" autoComplete="off" spellCheck={false} aria-label={preset.token!.label} value={token} onChange={e => setToken(e.target.value)}
         placeholder={connection?.hasCredentials ? 'Saved securely. Paste a new one to replace it.' : ''} />
       <span className="settings-section__note mcp-token-help">{preset.token!.help}</span>
     </label>}
-    {connection?.auth === 'oauth'
-      ? <OAuthControls connection={connection} name={preset.name} busy={busy} perform={perform} />
-      : <div className="mcp-actions">
-        <button type="button" className="pill-button pill-button--primary" disabled={busy || connection?.status === 'connecting'} onClick={() => void connect()}>
-          {busy ? 'Working…' : preset.auth === 'oauth' ? `Sign in with ${preset.name}` : !connection ? 'Connect' : preset.auth === 'token' ? 'Save and test' : 'Test connection'}
-        </button>
-      </div>}
-    {connection && <div className="mcp-actions"><button type="button" className="text-button text-button--danger" disabled={busy} onClick={() => void perform(async () => { await api().removeMcpConnection(connection.id); onBack(); })}>Remove {preset.name}</button></div>}
+    {connection && <div className="mcp-actions"><button type="button" className="text-button text-button--danger" disabled={busy} onClick={() => void perform(async () => { await api().removeMcpConnection(connection.id); onBack(); })} aria-label={`Remove ${preset.name}`} title={`Remove ${preset.name}`}><Icon name="trash" size={16} />Remove extension</button></div>}
   </>;
 }
 
@@ -148,7 +157,7 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
   // Settings that change the server or auth mode end the saved OAuth session, so sign-in state only applies to the saved form.
   const unchanged = !!connection && connection.url === draft.url && connection.auth === draft.auth && connection.transport === draft.transport;
   return <>
-    <h2 className="connect-detail__name">{connection ? connection.name : 'Add MCP server'}</h2>
+    <div className="mcp-preset-head"><PresetMark size={48} /><div className="mcp-preset-head__text"><h2 className="connect-detail__name">{connection ? connection.name : 'Add MCP server'}</h2><span className="text-secondary">Custom extension</span></div></div>
     <p className="connect-detail__desc">Use the connection details supplied by the service. Credentials stay encrypted on this computer.</p>
     <form className="mcp-form" onSubmit={e => { e.preventDefault(); void perform(() => save(false)); }}>
       <label className="role-field">Name<input className="field" aria-label="Connection name" required maxLength={80} value={draft.name} onChange={e => set({ name: e.target.value })} /></label>
@@ -194,7 +203,7 @@ function ConnectionAccess({ state, connection, busy, perform }: { state: AppStat
       </div>;
     })}{!state.bots.length && <p className="role-dialog__note">Create an agent to give it access.</p>}</div>
     <h3 className="detail-group-title">Tools ({connection.tools.length})</h3>
-    <div className="settings-card">{connection.tools.map(tool => <details className="mcp-tool" key={tool.name}><summary>{tool.name}{tool.readOnlyHint ? ' - declared read-only' : ''}</summary><p>{tool.description}</p><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>)}</div>
+    <div className="settings-card">{connection.tools.map(tool => <details className="mcp-tool" key={tool.name}><summary>{tool.name}{tool.readOnlyHint && <span className="mcp-tool__hint" title="Declared read-only" aria-label="Declared read-only"><Icon name="shield" size={13} /></span>}</summary><p>{tool.description}</p><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>)}</div>
     <p className="settings-section__note connect-detail__note">Remote servers use Streamable HTTP. Legacy SSE servers and direct API-agent tools are not supported in this version.</p>
   </>;
 }

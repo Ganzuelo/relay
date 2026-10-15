@@ -2,25 +2,32 @@
 // Protocol shapes follow `codex app-server generate-ts` for codex-cli 0.162.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import readline from 'node:readline';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
 import { insideFolder, OUTSIDE_FOLDER, riskyCommand, suggestedFolder } from '../risk';
+import { openAIAccounts } from '../openaiAccounts';
+import type { RuntimeCredentials } from '../openaiAuth';
+import { codexExecutable, codexLaunch } from '../codexLaunch';
 
 type Json = Record<string, any>;
 type Listener = (method: string, params: Json, id?: number | string) => void;
 
 class AppServer {
+  constructor(readonly credentials: RuntimeCredentials) {}
+  private clean(text: string) { return text.split(this.credentials.accessToken).join('[redacted]'); }
   private proc?: ChildProcessWithoutNullStreams;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private listeners = new Set<Listener>();
   private ready?: Promise<void>;
-  stderrTail = '';
 
   start(): Promise<void> {
     if (this.ready) return this.ready;
     this.ready = (async () => {
-      const proc = spawn('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32', windowsHide: true });
+      const launch = codexLaunch(this.credentials);
+      const proc = spawn(codexExecutable(), launch.args, { env: launch.env, cwd: this.credentials.home, stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true });
       this.proc = proc;
       proc.on('error', err => {
         for (const p of this.pending.values()) p.reject(err);
@@ -28,9 +35,10 @@ class AppServer {
         this.ready = undefined;
         this.proc = undefined;
       });
-      proc.stderr.on('data', d => { this.stderrTail = (this.stderrTail + d.toString()).slice(-4000); });
+      // Diagnostics may contain credentials or tokenized tool URLs. Never surface raw stderr.
+      proc.stderr.on('data', () => {});
       proc.on('exit', code => {
-        const err = new Error(`codex app-server exited (${code}). ${this.stderrTail.trim().split('\n').slice(-3).join(' ')}`);
+        const err = new Error(`Relay's isolated Codex app-server exited (${code}).`);
         for (const p of this.pending.values()) p.reject(err);
         this.pending.clear();
         this.ready = undefined;
@@ -52,9 +60,11 @@ class AppServer {
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);
-      if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error))); else p.resolve(msg.result);
+      if (msg.error) { const error = new Error(this.clean(msg.error.message || 'Codex request failed')); Object.assign(error, { code: msg.error.code }); p.reject(error); } else p.resolve(msg.result);
     } else if (msg.method) {
-      for (const l of this.listeners) l(msg.method, msg.params ?? {}, msg.id);
+      // Scrub the bearer token before any server-controlled text reaches Relay state/UI.
+      const params = JSON.parse(this.clean(JSON.stringify(msg.params ?? {})));
+      for (const l of this.listeners) l(msg.method, params, msg.id);
     }
   }
 
@@ -77,29 +87,34 @@ class AppServer {
   respond(id: number | string, result: Json) { this.write({ id, result }); }
   respondError(id: number | string, code: number, message: string) { this.write({ id, error: { code, message } }); }
   on(l: Listener) { this.listeners.add(l); return () => this.listeners.delete(l); }
+  close() {
+    const proc = this.proc; this.proc = undefined; this.ready = undefined;
+    for (const p of this.pending.values()) p.reject(new Error('Relay closed this Codex connection.'));
+    this.pending.clear(); proc?.stdin.end(); proc?.kill();
+  }
 }
 
-const server = new AppServer();
+const servers = new Map<string, AppServer>();
+export function closeCodexServers() { for (const server of servers.values()) server.close(); servers.clear(); }
+async function acquireServer(registrationId?: string) {
+  const credentials = await openAIAccounts().credentials(registrationId);
+  const key = `${credentials.registrationId}:${credentials.generation}:${randomUUID()}`;
+  // One child per run: renewed credentials apply on the next turn, and cancellation cannot affect a peer.
+  const server = new AppServer(credentials); servers.set(key, server);
+  try { await server.start(); }
+  catch (e) { server.close(); servers.delete(key); throw e; }
+  return { server, release() { server.close(); servers.delete(key); } };
+}
 
 async function listCodexModels(): Promise<import('../../shared/types').RuntimeModel[]> {
-  await server.start();
-  const models: import('../../shared/types').RuntimeModel[] = [];
-  let cursor: string | null = null;
-  const seen = new Set<string>();
-  do {
-    const page: { data: { model: string; displayName: string; description?: string; hidden?: boolean }[]; nextCursor: string | null } =
-      await server.request('model/list', { cursor, limit: 100, includeHidden: false }, 20000);
-    models.push(...page.data.filter(m => !m.hidden).map(m => ({ value: m.model, label: m.displayName || m.model, description: m.description })));
-    cursor = page.nextCursor;
-    if (cursor && seen.has(cursor)) throw new Error('Codex returned a repeated model-list cursor.');
-    if (cursor) seen.add(cursor);
-  } while (cursor);
-  return models;
+  return openAIAccounts().models();
 }
 
 export async function detectCodex(): Promise<RuntimeAvailability> {
   return new Promise(resolve => {
-    const p = spawn('codex', ['--version'], { shell: process.platform === 'win32', windowsHide: true });
+    let executable: string;
+    try { executable = codexExecutable(); } catch (e) { resolve({ available: false, detail: (e as Error).message }); return; }
+    const p = spawn(executable, ['--version'], { shell: false, windowsHide: true });
     let out = '';
     p.stdout.on('data', d => (out += d));
     p.on('error', () => resolve({ available: false, detail: 'codex CLI not found on PATH' }));
@@ -117,47 +132,18 @@ function describeItem(item: Json): { name: string; detail: string } | null {
   }
 }
 
-// ---- ChatGPT account (shared with the Codex CLI's own sign-in) ----
-
-function toStatus(res: Json): AccountStatus {
-  const a = res.account;
-  if (!a) return { signedIn: false, detail: 'Not signed in' };
-  if (a.type === 'chatgpt') return { signedIn: true, email: a.email ?? undefined, plan: a.planType && a.planType !== 'unknown' ? a.planType : undefined };
-  // Codex itself is signed in with an API key rather than a ChatGPT plan.
-  return { signedIn: false, detail: a.type === 'apiKey' ? 'Codex is signed in with an API key, not a ChatGPT account' : `Codex uses ${a.type}` };
-}
-
+// ---- Relay-owned ChatGPT authorization (never Codex account RPCs) ----
 export async function readOpenAIAccount(): Promise<AccountStatus> {
-  try {
-    await server.start();
-    return toStatus(await server.request('account/read', {}));
-  } catch (e) {
-    return { signedIn: false, detail: `Codex unavailable: ${(e as Error).message}` };
-  }
+  try { return openAIAccounts().status(); }
+  catch (e) { return { signedIn: false, detail: (e as Error).message }; }
 }
-
-/** Starts the ChatGPT browser sign-in. `openUrl` shows the page; resolves once Codex reports completion. */
 export async function signInOpenAI(openUrl: (url: string) => void): Promise<AccountStatus> {
-  await server.start();
-  const res = await server.request('account/login/start', { type: 'chatgpt' });
-  if (res.type !== 'chatgpt') return readOpenAIAccount();
-  const done = new Promise<Json>((resolve, reject) => {
-    const timer = setTimeout(() => { off(); server.request('account/login/cancel', { loginId: res.loginId }).catch(() => {}); reject(new Error('Sign-in timed out. Try again.')); }, 10 * 60 * 1000);
-    const off = server.on((method, params) => {
-      if (method === 'account/login/completed' && (params.loginId === res.loginId || params.loginId == null)) { clearTimeout(timer); off(); resolve(params); }
-    });
-  });
-  openUrl(res.authUrl);
-  const result = await done;
-  if (!result.success) throw new Error(result.error || 'Sign-in did not complete.');
-  return readOpenAIAccount();
+  return openAIAccounts().login(openUrl, openAIAccounts().status().registrationId);
 }
-
-export async function signOutOpenAI(): Promise<AccountStatus> {
-  await server.start();
-  await server.request('account/logout', {});
-  return readOpenAIAccount();
-}
+export async function addOpenAIAccount(openUrl: (url: string) => void): Promise<AccountStatus> { return openAIAccounts().login(openUrl); }
+export async function selectOpenAIAccount(id: string): Promise<AccountStatus> { return openAIAccounts().select(id); }
+export function cancelOpenAISignIn() { openAIAccounts().cancelLogin(); }
+export async function signOutOpenAI(): Promise<AccountStatus> { return openAIAccounts().logout(); }
 
 // ---- Runs ----
 
@@ -173,7 +159,14 @@ function makeCodexAdapter(mode: 'agent' | 'chat'): Adapter {
 const CHAT_INSTRUCTIONS = 'You are a helpful conversational assistant in a chat app. Answer directly in conversation. Do not run commands or touch files unless the user explicitly asks.';
 
 async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
-  await server.start();
+  ctx.signal.throwIfAborted();
+  const lease = await acquireServer(ctx.registrationId);
+  try { await runCodexTurn(ctx, mode, lease.server); }
+  finally { lease.release(); }
+}
+
+async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: AppServer) {
+  ctx.signal.throwIfAborted();
   const { bot } = ctx;
   const instructions = withRelayInstructions(mode === 'chat' ? [CHAT_INSTRUCTIONS, bot.instructions].filter(Boolean).join('\n\n') : bot.instructions, ctx);
   const threadParams = {
@@ -186,24 +179,34 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
     developerInstructions: instructions || null,
     // Same dotted keys as `codex -c`; scoped to this thread, nothing is written to the user's config.toml.
     // Asking another agent (message_agent) waits for that agent's whole run; Codex's default tool timeout is 60 s.
-    config: ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl, 'mcp_servers.relay.tool_timeout_sec': 3600 } : null,
+    modelProvider: 'openai_chatgpt_plan',
+    config: { ...codexLaunch(server.credentials).config, ...(ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl, 'mcp_servers.relay.tool_timeout_sec': 3600 } : {}) },
     ...(ctx.ephemeral ? { ephemeral: true } : {}),
   };
   let fresh = false;
-  let threadId = ctx.ephemeral ? undefined : bot.sessionRef;
+  const binding = { version: 1 as const, registrationId: server.credentials.registrationId, namespace: 'relay-codex-v1' };
+  const compatible = ctx.runtimeBinding?.registrationId === binding.registrationId && ctx.runtimeBinding?.namespace === binding.namespace;
+  let threadId = ctx.ephemeral || !compatible ? undefined : bot.sessionRef;
+  if (!compatible && ctx.runtimeBinding) throw new Error('This task belongs to another ChatGPT connection or runtime namespace. Start a new task.');
   if (threadId) {
-    try { await server.request('thread/resume', { threadId, ...threadParams }); }
-    catch (e) { ctx.emit({ type: 'notice', text: `Couldn't resume the previous Codex thread (${(e as Error).message}). Started a new one.` }); threadId = undefined; }
+    try { const resumed = await server.request('thread/resume', { threadId, ...threadParams }, 20_000); verifyPrivateThread(resumed.thread, server.credentials.home, !!ctx.ephemeral); }
+    catch (e) {
+      if (!/^(?:thread not found|missing thread|no rollout found)/i.test((e as Error).message)) throw e;
+      ctx.emit({ type: 'notice', text: `Couldn't resume the previous Relay thread. Continued with the saved checkpoint and recent excerpts.` }); threadId = undefined;
+    }
   }
   if (!threadId) {
     fresh = true;
-    const res = await server.request('thread/start', threadParams);
+    const res = await server.request('thread/start', threadParams, 20_000);
+    verifyPrivateThread(res.thread, server.credentials.home, !!ctx.ephemeral);
     threadId = res.thread.id as string;
-    if (!ctx.ephemeral) ctx.emit({ type: 'session', ref: threadId });
+    if (!ctx.ephemeral) ctx.emit({ type: 'session', ref: threadId, binding });
   }
 
   let turnId: string | undefined;
   let lastWasText = false;
+  let cleanup = () => {};
+  let interrupt = () => {};
   const done = new Promise<void>((resolve, reject) => {
     const off = server.on(async (method, params, id) => {
       if (method === 'process/exited') { off(); reject(new Error(params.message)); return; }
@@ -214,7 +217,7 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
           ctx.emit({ type: 'context', inputTokens: usage?.last?.inputTokens, contextWindow: usage?.modelContextWindow ?? undefined });
           break;
         }
-        case 'turn/started': turnId = params.turn.id; break;
+        case 'turn/started': turnId = params.turn.id; if (ctx.signal.aborted) interrupt(); break;
         case 'item/agentMessage/delta':
           ctx.emit({ type: 'text-delta', text: params.delta }); lastWasText = true; break;
         case 'item/started': case 'item/completed': {
@@ -251,7 +254,8 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
         case 'turn/completed': {
           off();
           const t = params.turn;
-          if (t.status === 'failed') reject(new Error(t.error?.message || 'Codex turn failed')); else resolve();
+          if (t.status === 'completed') resolve();
+          else reject(new Error(t.status === 'interrupted' ? 'Codex turn interrupted' : t.error?.message || 'Codex turn failed'));
           break;
         }
         default:
@@ -262,16 +266,34 @@ async function runCodex(ctx: RunContext, mode: 'agent' | 'chat') {
           }
       }
     });
-    ctx.signal.addEventListener('abort', () => {
-      if (turnId) server.request('turn/interrupt', { threadId, turnId }).catch(() => {});
-    }, { once: true });
+    interrupt = () => {
+      if (turnId) server.request('turn/interrupt', { threadId, turnId }, 10_000).catch(() => {});
+      // Each run owns its child: stopping also prevents an early-start race from leaving work running.
+      server.close();
+    };
+    cleanup = () => { off(); ctx.signal.removeEventListener('abort', interrupt); };
+    ctx.signal.addEventListener('abort', interrupt, { once: true });
   });
 
-  await server.request('turn/start', { threadId, input: [{ type: 'text', text: fresh && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${ctx.prompt}` : ctx.prompt, text_elements: [] }] });
-  await done;
+  // Attach a rejection handler before turn/start can emit an early terminal event.
+  void done.catch(() => {});
+  try {
+    ctx.signal.throwIfAborted();
+    await server.request('turn/start', { threadId, input: [{ type: 'text', text: fresh && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${ctx.prompt}` : ctx.prompt, text_elements: [] }] }, 30_000);
+    await done;
+    ctx.signal.throwIfAborted();
+  } finally { cleanup(); }
 }
 
 export const codexAdapter = makeCodexAdapter('agent');
 export const codexChatAdapter = makeCodexAdapter('chat');
 codexAdapter.listModels = listCodexModels;
 codexChatAdapter.listModels = listCodexModels;
+
+function verifyPrivateThread(thread: Json | undefined, home: string, ephemeral: boolean) {
+  // Fail before inference if a launcher/daemon ignored Relay's storage namespace.
+  if (ephemeral && !thread?.path) return;
+  if (typeof thread?.path !== 'string') throw new Error('Codex did not confirm a private thread path. Update Codex before continuing.');
+  const relative = path.relative(home, path.resolve(thread.path));
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Codex selected shared history outside Relay. No model request was sent.');
+}

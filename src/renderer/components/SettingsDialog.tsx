@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppState } from '../../shared/types';
 import { api, Icon, type IconName } from '../lib/ui';
+import { playChime } from '../lib/sound';
 import { Select, Toggle } from './controls';
 import { Modal } from './Modal';
 import { RolesSettings } from './Roles';
@@ -110,6 +111,19 @@ function General({ state, onChoosePrimary }: { state: AppState; onChoosePrimary?
         </div>
       </section>
       {onChoosePrimary && <PrimarySettings state={state} onChoose={onChoosePrimary} />}
+      <section className="settings-section">
+        <h3 className="settings-section__title">Notifications</h3>
+        <div className="settings-card">
+          <div className="settings-row">
+            <span className="settings-row__stack"><span>Play a sound</span><span className="text-secondary">A short chime when an agent sends you a notification.</span></span>
+            <span className="settings-row__controls">
+              <button className="text-button" onClick={playChime}>Preview</button>
+              <Toggle ariaLabel="Notification sound" checked={s.notificationSound !== false}
+                onChange={notificationSound => { api().updateSettings({ notificationSound }); if (notificationSound) playChime(); }} />
+            </span>
+          </div>
+        </div>
+      </section>
       <section className="settings-section">
         <h3 className="settings-section__title">Interactive answers</h3>
         <div className="settings-card">

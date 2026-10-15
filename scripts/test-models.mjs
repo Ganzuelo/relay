@@ -16,7 +16,7 @@ const native=kind=>({run,listModels:async()=>{globalThis.__modelsCalls.push(kind
 const provider=kind=>({run,test:async()=>{globalThis.__modelsCalls.push(kind+'-api');return {ok:true,models:[kind+'-api-model']}}});
 export const codexAdapter=native('codex'),codexChatAdapter=codexAdapter,claudeCodeAdapter=native('claude'),claudeChatAdapter=claudeCodeAdapter;
 export const anthropicAdapter=provider('anthropic'),openaiAdapter=provider('openai'),xaiAdapter=provider('xai'),museAdapter=provider('muse');
-export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCodex,readOpenAIAccount=async()=>({signedIn:true}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount;
+export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCodex,readOpenAIAccount=async()=>({signedIn:true}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
   stdin: { contents: "export {Coordinator} from './src/main/coordinator';", resolveDir: process.cwd() },

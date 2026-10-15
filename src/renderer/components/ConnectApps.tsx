@@ -19,7 +19,7 @@ const DOCS: Record<RuntimeKind, string> = {
 
 export type ConnectView = 'providers' | 'connectors';
 
-/** Providers (agent runtimes and model providers) or Connectors (MCP services), each opened from the account menu. */
+/** Models (agent runtimes and model providers; view id 'providers') or Extensions (MCP services; view id 'connectors'), each opened from the account menu. */
 export function ConnectDialog({ state, view, onClose, initial }: { state: AppState; view: ConnectView; onClose(): void; initial?: RuntimeKind }) {
   const [detail, setDetail] = useState<RuntimeKind | null>(initial ?? null);
   const [mcpDetail, setMcpDetail] = useState<string | null>(null);
@@ -28,20 +28,20 @@ export function ConnectDialog({ state, view, onClose, initial }: { state: AppSta
   const all = Object.keys(RUNTIME_INFO) as RuntimeKind[];
   const connected = all.filter(status);
   const match = (k: RuntimeKind) => !query || (RUNTIME_INFO[k].title + ' ' + RUNTIME_INFO[k].description).toLowerCase().includes(query.toLowerCase());
-  const title = view === 'providers' ? 'Providers' : 'Connectors';
+  const title = view === 'providers' ? 'Models' : 'Extensions';
   const connectedCount = view === 'providers' ? connected.length : state.mcpConnections.filter(c => c.status === 'connected').length;
 
   return (
-    <Modal className="connect" onClose={onClose} ariaLabel={title}>
+    <Modal className={"connect" + (view === 'connectors' ? ' connect--extensions' : '')} onClose={onClose} ariaLabel={title}>
       {mcpDetail ? (() => {
         const connection = state.mcpConnections.find(c => c.id === mcpDetail);
         const preset = presetFor(mcpDetail.startsWith('preset:') ? mcpDetail.slice(7) : connection?.presetId);
-        return <McpDetail key={mcpDetail} state={state} connection={connection} preset={preset} onSaved={setMcpDetail} onBack={() => setMcpDetail(null)} />;
+        return <McpDetail key={mcpDetail} state={state} connection={connection} preset={preset} onSaved={setMcpDetail} onBack={() => setMcpDetail(null)} onClose={onClose} />;
       })() : detail ? <Detail state={state} kind={detail} onBack={() => setDetail(null)} onClose={onClose} /> : (
         <>
           <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
           <div className="connect__header">
-            <h2 className="connect__title">{title}</h2>
+            <h2 className="connect__title">{view === 'connectors' && <Icon name="plug" size={22} />}{title}</h2>
             <span className="connect__count">
               {view === 'providers' && <span className="connect__count-logos">{connected.slice(0, 4).map(k => <ProviderMark key={k} kind={k} size={16} />)}</span>}
               {connectedCount} connected
@@ -50,8 +50,9 @@ export function ConnectDialog({ state, view, onClose, initial }: { state: AppSta
           <div className="connect__search-row">
             <label className="search-field">
               <Icon name="search" size={14} />
-              <input placeholder={view === 'providers' ? 'Search runtimes and model providers' : 'Search connectors'} value={query} onChange={e => setQuery(e.target.value)} />
+              <input aria-label={view === 'providers' ? 'Search models and runtimes' : 'Search extensions'} placeholder={view === 'providers' ? 'Search models and runtimes' : 'Search extensions'} value={query} onChange={e => setQuery(e.target.value)} />
             </label>
+            {view === 'connectors' && <button className="icon-button mcp-custom-add" aria-label="Add custom extension" title="Add custom extension" onClick={() => setMcpDetail('new')}><Icon name="plus" size={18} /></button>}
           </div>
           <div className="connect__scroll">
             {view === 'connectors' && <McpCards state={state} query={query} onOpen={setMcpDetail} />}
@@ -114,7 +115,7 @@ function AgentSetup({ state, kind }: { state: AppState; kind: 'codex' | 'claude-
   const r = kind === 'codex' ? state.runtimes.codex : state.runtimes.claudeCode;
   const [checking, setChecking] = useState(false);
   const steps = kind === 'codex'
-    ? ['Install the Codex CLI.', 'Run `codex login` once in a terminal.', 'Pick Codex as an agent\'s runtime and choose its folder.']
+    ? ['Install the Codex CLI.', 'Connect ChatGPT to Relay below.', 'Pick Codex as an agent\'s runtime and choose its folder.']
     : ['Install Claude Code.', 'Run `claude` once in a terminal and sign in.', 'Pick Claude Code as an agent\'s runtime and choose its folder.'];
   return (
     <>
@@ -129,6 +130,7 @@ function AgentSetup({ state, kind }: { state: AppState; kind: 'codex' | 'claude-
       <div className="settings-card">
         {steps.map((s, i) => <div key={i} className="settings-row"><span className="text-secondary">{i + 1}. {s}</span></div>)}
       </div>
+      {kind === 'codex' && <AccountSetup state={state} kind="openai" />}
     </>
   );
 }
@@ -165,7 +167,14 @@ function AccountSetup({ state, kind }: { state: AppState; kind: 'openai' | 'anth
   const p = state.providers[kind];
   const [busy, setBusy] = useState(false);
   const [model, setModel] = useState(p.defaultModel ?? '');
-  const run = async (fn: () => Promise<unknown>) => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
+  const [error, setError] = useState('');
+  const [welcome, setWelcome] = useState(false);
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setError('');
+    try { const result = await fn(); if (result && typeof result === 'object' && 'showPlanWelcome' in result && result.showPlanWelcome) setWelcome(true); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
   const via = kind === 'openai' ? 'Codex' : 'Claude Code';
   const runtimeOk = kind === 'openai' ? state.runtimes.codex.available : state.runtimes.claudeCode.available;
   return (
@@ -175,14 +184,24 @@ function AccountSetup({ state, kind }: { state: AppState; kind: 'openai' | 'anth
         <div className="settings-row">
           <span className="settings-row__stack">
             <span>{a.signedIn ? (a.email ?? 'Signed in') : 'Not signed in'}{a.plan ? <span className="chip chip--inline">{a.plan}</span> : null}</span>
-            <span className="text-secondary">{a.signedIn ? `Signed in through ${via}. Shared with your ${via} sign-in.` : (a.detail ?? '')}</span>
+            <span className="text-secondary">{kind === 'openai' ? a.detail : a.signedIn ? `Signed in through ${via}. Shared with your ${via} sign-in.` : (a.detail ?? '')}</span>
           </span>
-          {kind === 'openai' && runtimeOk && (a.signedIn
-            ? <button className="pill-button pill-button--small" disabled={busy} onClick={() => run(() => api().signOutOpenAI())}>Sign out</button>
-            : <button className="pill-button pill-button--small pill-button--primary" disabled={busy || a.pending} onClick={() => run(() => api().signInOpenAI())}>{a.pending ? 'Waiting…' : 'Sign in with ChatGPT'}</button>)}
+          {kind === 'openai' && (a.pending
+            ? <button className="pill-button pill-button--small" onClick={() => api().cancelOpenAISignIn().catch(e => setError(e.message))}>Cancel sign-in</button>
+            : a.signedIn && a.planEnabled
+              ? <button className="pill-button pill-button--small" disabled={busy} onClick={() => run(() => api().signOutOpenAI())}>Disconnect Relay</button>
+              : <button className="pill-button pill-button--small pill-button--primary" disabled={busy} onClick={() => run(() => api().signInOpenAI())}>Continue with ChatGPT</button>)}
           {kind === 'anthropic' && <button className="pill-button pill-button--small" disabled={busy} onClick={() => run(() => api().refreshAccounts())}>{busy ? 'Checking…' : 'Check again'}</button>}
         </div>
-        {!runtimeOk && <div className="settings-row"><span className="text-secondary">{via} isn't installed. Account sign-in runs through {via}; install it, or switch to an API key.</span></div>}
+        {!runtimeOk && <div className="settings-row"><span className="text-secondary">{kind === 'openai' ? 'Install Codex to run Relay agents with this connection. Sign-in is managed by Relay.' : `${via} isn't installed. Account sign-in runs through ${via}; install it, or switch to an API key.`}</span></div>}
+        {kind === 'openai' && <div className="settings-row">
+          <span>ChatGPT connection</span>
+          {!!a.registrations?.length && <Select<string> ariaLabel="ChatGPT connection" value={a.registrationId ?? ''} disabled={busy || a.pending}
+            options={a.registrations.map(r => ({ value: r.id, label: r.label + (r.signedIn ? '' : ' (disconnected)') }))}
+            onChange={id => run(() => api().selectOpenAIAccount(id))} />}
+          <button className="pill-button pill-button--small" disabled={busy || a.pending} onClick={() => run(() => api().signInOpenAI(true))}>Add account</button>
+          {a.signedIn && !a.planEnabled && <button className="pill-button pill-button--small" disabled={busy || a.pending} onClick={() => run(() => api().signOutOpenAI())}>Disconnect Relay</button>}
+        </div>}
         {kind === 'anthropic' && runtimeOk && !a.signedIn && <div className="settings-row"><span className="text-secondary">To sign in, run <code>claude</code> in a terminal, sign in with your Claude account, then press Check again.</span></div>}
         <div className="settings-row">
           <span>Default model</span>
@@ -190,7 +209,14 @@ function AccountSetup({ state, kind }: { state: AppState; kind: 'openai' | 'anth
             onChange={e => setModel(e.target.value)} onBlur={() => model !== (p.defaultModel ?? '') && api().updateProvider(kind, { defaultModel: model.trim() || undefined })} />
         </div>
       </div>
-      {kind === 'openai' && <p className="settings-section__note connect-detail__note">Signing out here also signs out the Codex CLI. Usage counts toward your ChatGPT plan's Codex limits.</p>}
+      {(error || (kind === 'openai' && !a.pending && a.detail)) && <p role={error ? 'alert' : undefined} className="settings-section__note connect-detail__note">{error || a.detail}</p>}
+      {kind === 'openai' && <p className="settings-section__note connect-detail__note">Eligible requests use your ChatGPT plan. <a href="https://chatgpt.com/#settings/Usage">Manage usage</a>. API keys are billed separately and are used only when you select API-key mode. Relay history and memory stay in Relay; memory is shared across your Relay team.</p>}
+      {kind === 'openai' && <p className="settings-section__note connect-detail__note">ChatGPT plan access depends on account eligibility and OpenAI enabling this integration.</p>}
+      {welcome && <Modal ariaLabel="You're using your ChatGPT plan" onClose={() => setWelcome(false)}>
+        <h2>You're using your ChatGPT plan</h2>
+        <p>Eligible requests in Relay use your ChatGPT plan. You can manage Relay's usage and access in ChatGPT settings.</p>
+        <button className="pill-button pill-button--primary" onClick={() => setWelcome(false)}>Got it</button>
+      </Modal>}
       {kind === 'anthropic' && <p className="settings-section__note connect-detail__note">Usage counts toward your Claude plan, the same as Claude Code.</p>}
     </>
   );

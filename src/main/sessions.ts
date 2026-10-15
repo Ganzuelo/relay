@@ -3,13 +3,27 @@ import type { AppState, Bot, Message, TaskCheckpoint, TaskSession } from '../sha
 
 export const emptyCheckpoint = (): TaskCheckpoint => ({ objective: '', decisions: '', files: '', completed: '', remaining: '' });
 export const HISTORY_CHARS = 32000;
+export function usesChatGPT(bot: Bot, state: AppState) {
+  return bot.runtime === 'codex' || (bot.runtime === 'openai' && (state.providers.openai.authMode ?? 'account') === 'account');
+}
+function codexHistory(session: TaskSession, bot: Bot) {
+  let runtime = bot.runtime;
+  try { runtime = JSON.parse(session.configuration)[0]; } catch { /* keep legacy runtime */ }
+  return runtime === 'codex' || runtime === 'openai';
+}
+export function hasLegacyCodexHistory(state: AppState) {
+  return state.bots.some(bot => bot.sessions?.length
+    ? bot.sessions.some(session => codexHistory(session, bot) && !!session.sessionRef && !session.runtimeBinding)
+    : (bot.runtime === 'codex' || bot.runtime === 'openai') && !!bot.sessionRef);
+}
 export function configuration(bot: Bot, state: AppState): string {
   const provider = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : state.providers[bot.runtime];
   const task = bot.sessions?.find(s => s.id === bot.activeSessionId);
   const project = state.projects?.find(p => p.id === task?.projectId);
   const projectConfig = task?.projectId ? [task.projectId, project?.path, project?.instructions, project?.instructionFilePolicy, task.workspace?.executionPath] : undefined;
   return JSON.stringify([bot.runtime, bot.model, bot.cwd, bot.instructions, bot.role, bot.permissions, bot.mcpConnectionIds?.map(id => { const c = state.mcpConnections.find(c => c.id === id); return [id, c?.enabled, c?.transport, c?.url, c?.command, c?.args]; }),
-    provider?.authMode ?? 'account', provider?.baseUrl, provider?.protocol, provider?.defaultModel, ...(projectConfig ? [projectConfig] : [])]);
+    provider?.authMode ?? 'account', provider?.baseUrl, provider?.protocol, provider?.defaultModel, ...(projectConfig ? [projectConfig] : []),
+    ...(usesChatGPT(bot, state) ? [{ chatgptRegistration: state.accounts.openai.registrationId ?? null, namespace: 'relay-codex-v1' }] : [])]);
 }
 export function activeSession(bot: Bot): TaskSession {
   const session = bot.sessions?.find(s => s.id === bot.activeSessionId);
@@ -24,6 +38,12 @@ export function initializeSessions(state: AppState) {
       bot.sessions = [session]; bot.activeSessionId = session.id;
     }
     if (!bot.sessions.some(s => s.id === bot.activeSessionId)) bot.activeSessionId = bot.sessions[0].id;
+    for (const session of bot.sessions) {
+      if (codexHistory(session, bot) && session.sessionRef && !session.runtimeBinding) {
+        // API-key sessions never had vendor refs. Preserve all old refs, but never reuse the shared namespace.
+        session.legacySessionRef ??= session.sessionRef; delete session.sessionRef;
+      }
+    }
     bot.sessionRef = activeSession(bot).sessionRef;
     for (const message of state.messages[bot.id] ?? []) message.sessionId ??= bot.activeSessionId;
   }

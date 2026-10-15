@@ -79,6 +79,21 @@ async function main() {
   fail = false;
   await evaluate('[...document.querySelectorAll(".change-model button")].find(b=>b.textContent.trim()==="Retry").click()');
   await wait(() => evaluate('!document.querySelector("[aria-label=Model]").disabled && !document.querySelector(".change-model").textContent.includes("API key was rejected")'), 'retry recovery');
+  // New connection UI: no OAuth button is clicked and no account credentials are used.
+  await evaluate('[...document.querySelectorAll(".change-model button")].find(b=>b.textContent.trim()==="Cancel").click()');
+  await evaluate('window.relay.updateProvider("openai",{authMode:"account"})');
+  await click('.account-button');
+  await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Models").click()');
+  await wait(()=>evaluate('Boolean([...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==="Open OpenAI"))'),'provider cards');
+  await click('[aria-label="Open OpenAI"]');
+  await wait(()=>evaluate('Boolean([...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Continue with ChatGPT"))'),'Relay-owned sign in');
+  assert.equal(await evaluate('document.querySelector(".connect-detail").textContent.includes("also signs out the Codex CLI")'),false);
+  assert.equal(await evaluate('Boolean([...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Add account"))'),true);
+  assert.equal(await evaluate('document.querySelector(".connect-detail").textContent.includes("billed separately")'),true);
+  await send('Emulation.setDeviceMetricsOverride',{width:720,height:520,deviceScaleFactor:1,mobile:false});
+  const connectionShot=await send('Page.captureScreenshot',{format:'png'});
+  fs.writeFileSync(path.join(captures,'chatgpt-connection.png'),Buffer.from(connectionShot.data,'base64'));
+  assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false);
   const native = {};
   if (process.argv.includes('--native')) {
     for (const runtime of ['codex', 'claude-code']) {
@@ -90,7 +105,7 @@ async function main() {
   }
   assert.ok(requests.length >= 3);
   assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'), false);
-  const report = { verified: ['model read-only in panel', 'change dialog', 'dropdown replaces input', 'full API catalog', 'saved model preserved', 'keyboard focus', 'selection persisted', 'Default clears override', 'failure and retry'], native, profile, requests: requests.length, vendorPrompts: 0 };
+  const report = { verified: ['model read-only in panel', 'change dialog', 'dropdown replaces input', 'full API catalog', 'saved model preserved', 'keyboard focus', 'selection persisted', 'Default clears override', 'failure and retry', 'Relay-owned ChatGPT sign-in controls', 'separate billing labels', 'minimum-window connection layout'], native, profile, requests: requests.length, vendorPrompts: 0 };
   fs.writeFileSync(path.join(captures, 'models-verification.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
   await Promise.race([send('Browser.close').catch(() => {}), delay(1000)]);

@@ -19,7 +19,7 @@ export const codexAdapter=adapter, codexChatAdapter=adapter, claudeCodeAdapter=a
 export const anthropicAdapter=adapter, openaiAdapter=adapter, xaiAdapter=adapter, museAdapter=adapter;
 export const detectCodex=async()=>({available:true}), detectClaudeCode=detectCodex;
 export const readOpenAIAccount=async()=>({signedIn:false}), readClaudeAccount=readOpenAIAccount;
-export const signInOpenAI=readOpenAIAccount, signOutOpenAI=readOpenAIAccount;
+export const signInOpenAI=readOpenAIAccount, signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
   stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {loadState,saveState} from './src/main/store';", resolveDir: process.cwd() },
@@ -106,6 +106,7 @@ await c.sendPrompt(e.id,'Hello');
 assert.doesNotMatch(calls.at(-1).bot.instructions+calls.at(-1).recoveryContext,/GPT-6/);
 assert.match(calls.at(-1).bot.instructions,/running in Relay on Claude Code \(default model\)/);
 assert.match(calls.at(-1).bot.instructions,new RegExp(`Your name is ${e.name}\\b`));
+assert.match(calls.at(-1).bot.instructions,/Don't sign your messages/);assert.doesNotMatch(calls.at(-1).bot.instructions,/sign as yourself/);
 assert.match(calls.at(-1).bot.instructions,/different runtime or model in earlier tasks/);
 assert.match(calls.at(-1).bot.instructions,/Keep this objective/);assert.match(calls.at(-1).bot.instructions,/Engine notes/);
 c.switchTask(e.id,codexTask);

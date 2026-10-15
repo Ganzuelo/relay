@@ -8,12 +8,12 @@ import { Modal } from './Modal';
 import { ProjectsSection } from './Projects';
 import { agentProject, type ProjectTask } from '../../shared/projectActivity';
 import { useReorderAnimation } from '../lib/useReorderAnimation';
-import appIcon from '../../../assets/icon.svg?url';
+import { agentPhase } from '../../shared/agentPhase';
 
 function preview(state: AppState, bot: Bot) {
-  if (bot.status === 'working') return 'Working…';
-  if (bot.status === 'waiting') return 'Waiting for your approval';
   const list = state.messages[bot.id] ?? [];
+  const phase = agentPhase(bot, state.bots, list[list.length - 1]?.streaming === true);
+  if (phase.label) return phase.label;
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i];
     if (m.role === 'assistant' || m.role === 'user') return m.text.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim();
@@ -45,11 +45,23 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
   // Grok Bot pins the primary Bot; pinned agents follow it, then the rest by recent activity.
   const primary = state.settings.primaryAgentId;
   const rank = (b: Bot) => (b.id === primary ? 2 : b.pinned ? 1 : 0);
-  const bots = [...state.bots].sort((a, b) => rank(b) - rank(a) || b.lastActivityAt - a.lastActivityAt);
-  const lastPinned = bots.findLastIndex(b => rank(b) > 0);
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Bot | null>(null);
+  // While the pointer or keyboard focus is in the list (or a row menu is open), activity doesn't reorder it, so
+  // the row about to be clicked stays put; pinning still applies at once. The held order is released on leave.
+  const [pointerIn, setPointerIn] = useState(false);
+  const [focusIn, setFocusIn] = useState(false);
+  const held = useRef<Map<string, number> | null>(null);
+  const holding = pointerIn || focusIn || !!menu || !!renaming;
+  const byActivity = [...state.bots].sort((a, b) => b.lastActivityAt - a.lastActivityAt).map(b => b.id);
+  if (!holding) held.current = null;
+  else if (!held.current) held.current = new Map(byActivity.map((id, i) => [id, i]));
+  const order = held.current ?? new Map(byActivity.map((id, i) => [id, i]));
+  // Agents added while held go to the top, where activity would put them.
+  const position = (b: Bot) => order.get(b.id) ?? -1 - b.lastActivityAt / 1e15;
+  const bots = [...state.bots].sort((a, b) => rank(b) - rank(a) || position(a) - position(b));
+  const lastPinned = bots.findLastIndex(b => rank(b) > 0);
   // Agents slide to their new place when recent activity reorders them.
   const listRef = useRef<HTMLElement>(null);
   useReorderAnimation(listRef);
@@ -91,15 +103,19 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
   return (
     <aside className="sidebar">
       <div className="sidebar__header">
-        <div className="sidebar__brand">
-          <img className="sidebar__logo" src={appIcon} alt="" width={24} height={24} draggable={false} />
-          <span className="sidebar__wordmark">Relay</span>
+        <div className="sidebar__brand" role="img" aria-label="Relay">
+          <span className="sidebar__logo"><Icon name="workflow" size={16} /></span>
         </div>
+        {/* Not wired up yet: notifications come later. */}
+        <button className="icon-button icon-button--ghost" aria-label="Notifications" title="Notifications"><Icon name="bell" size={18} /></button>
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
         <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" size={20} /></button>
       </div>
       <div className="sidebar__list">
-        <nav className="sidebar__group" aria-label="Agents" ref={listRef}>
+        <nav className="sidebar__group" aria-label="Agents" ref={listRef}
+          onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)}
+          // Only keyboard focus holds the order; a clicked row keeps focus after the click and shouldn't freeze it.
+          onFocus={e => setFocusIn((e.target as HTMLElement).matches(':focus-visible'))} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusIn(false); }}>
           {bots.map((bot, i) => {
             const avatar = (
               <span className="bot-row__avatar">

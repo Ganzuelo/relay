@@ -34,7 +34,7 @@ await build({ stdin: { contents: "export * from './src/main/projects'; export * 
 globalThis.__projectsProfile = fixture;
 const require = createRequire(import.meta.url);
 const { ProjectService, canonicalFolder, foldersOverlap, projectLocation, defaultState, loadState, saveState, configuration, initializeSessions,
-  projectActivity, projectTasks, sortProjects, agentProject } = require(path.join(fixture, 'test.cjs'));
+  projectActivity, projectTasks, sortProjects, agentProject, remoteLink } = require(path.join(fixture, 'test.cjs'));
 const state = defaultState();
 let changes = 0;
 const service = new ProjectService({ state, workspaceRoot: storage, changed: () => changes++ });
@@ -205,4 +205,88 @@ assert.deepEqual(sortProjects(team, [relay, site, pinned]).map(p => p.id), ['p-p
 assert.equal(agentProject(team, bluey)?.name, 'Relay');
 assert.equal(agentProject(team, reviewed)?.name, 'Site');
 assert.equal(agentProject({ projects: [] }, bluey), undefined);
-console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks. No vendor calls.');
+
+// Task list: validation, assignment, persistence across project edits.
+{
+  const t = service.addTodo(project.id, { title: '  Fix   the sidebar ', assigneeId: 'agent' }, 'user');
+  assert.equal(t.title, 'Fix the sidebar'); assert.equal(t.status, 'todo'); assert.equal(t.assigneeId, 'agent'); assert.equal(t.createdBy, 'user');
+  assert.throws(() => service.addTodo(project.id, { title: ' ' }, 'user'), /1–200/);
+  assert.throws(() => service.addTodo(project.id, { title: 'x', assigneeId: 'nobody' }, 'user'), /no longer exists/);
+  assert.throws(() => service.addTodo(project.id, { title: 'x', status: 'later' }, 'user'), /Status must be/);
+  const edited = service.updateTodo(project.id, t.id, { status: 'doing', notes: 'Halfway', assigneeId: null }, 'agent');
+  assert.equal(edited.status, 'doing'); assert.equal(edited.assigneeId, undefined); assert.equal(edited.updatedBy, 'agent');
+  await service.update(project.id, { instructions: 'Changed.' });
+  assert.equal(service.get(project.id).todos.length, 1, 'editing the project keeps its tasks');
+  assert.throws(() => service.updateTodo(project.id, 'missing', { status: 'done' }, 'user'), /no task/);
+  service.removeTodo(project.id, t.id);
+  assert.equal(service.get(project.id).todos.length, 0);
+}
+
+// Git overview: current/base branch, uncommitted count, task branches, ahead/behind and branch commits. Read-only.
+{
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const feature = git(repo, 'commit-tree', 'HEAD^{tree}', '-p', head, '-m', 'feature work');
+  git(repo, 'update-ref', 'refs/heads/feature', feature);
+  const statusBefore = git(repo, 'status', '--porcelain=v1');
+  const g = await service.gitOverview(project.id);
+  assert.equal(g.repo, true); assert.equal(g.error, undefined);
+  assert.equal(g.current, 'main'); assert.equal(g.base, 'main');
+  assert.equal(g.uncommitted, statusBefore.split(/\n/).length, 'dirty and untracked files are counted');
+  const byName = Object.fromEntries(g.branches.map(b => [b.name, b]));
+  assert.equal(byName.main.current, true); assert.equal(byName.main.ahead, undefined, 'the base has no ahead/behind');
+  assert.deepEqual([byName.feature.ahead, byName.feature.behind], [1, 0]);
+  assert.equal(g.branches.some(b => b.relayTask), true, 'task worktree branches are marked');
+  assert.equal(g.recent[0].subject, 'fixture');
+  assert.deepEqual((await service.branchCommits(project.id, 'feature')).map(c => c.subject), ['feature work'], 'only commits not on the base');
+  assert.deepEqual((await service.branchCommits(project.id, 'main')).map(c => c.subject), ['fixture']);
+  await assert.rejects(() => service.branchCommits(project.id, '--all'), /Invalid branch/);
+  await assert.rejects(() => service.branchCommits(project.id, 'gone'), /no branch/);
+  const listed = await service.uncommittedChanges(project.id);
+  assert.equal(listed.total, g.uncommitted, 'the list matches the badge count');
+  assert.deepEqual(listed.changes.find(c => c.path === 'src/app.txt'), { path: 'src/app.txt', kind: 'modified', staged: false });
+  assert.equal(listed.changes.find(c => c.path === 'private.txt')?.kind, 'untracked');
+  // A staged rename and a file name with spaces.
+  fs.writeFileSync(path.join(repo, 'old name.txt'), 'rename me\n');
+  git(repo, 'add', '--', 'old name.txt');
+  git(repo, '-c', 'user.name=Relay Test', '-c', 'user.email=test@relay.invalid', 'commit', '-q', '-m', 'to rename', '--', 'old name.txt');
+  git(repo, 'mv', 'old name.txt', 'new name.txt');
+  const renamed = (await service.uncommittedChanges(project.id)).changes.find(c => c.kind === 'renamed');
+  assert.deepEqual(renamed, { path: 'new name.txt', from: 'old name.txt', kind: 'renamed', staged: true });
+  git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+  fs.writeFileSync(path.join(repo, 'src', 'app.txt'), 'user dirty content\n');
+  assert.equal(git(repo, 'status', '--porcelain=v1'), statusBefore, 'reading Git changes nothing');
+  git(repo, 'update-ref', '-d', 'refs/heads/feature');
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-plain-')); // outside any repository
+  const notRepo = await service.save({ ...input, name: 'Plain', path: plain });
+  assert.equal((await service.gitOverview(notRepo.id)).repo, false);
+  service.remove(notRepo.id);
+}
+
+// Repository link and project docs (header link and Docs section).
+{
+  assert.deepEqual(remoteLink('git@github.com:Ganzuelo/relay.git'), { url: 'https://github.com/Ganzuelo/relay', label: 'Ganzuelo/relay', github: true });
+  assert.deepEqual(remoteLink('https://user:secret@github.com/Ganzuelo/relay.git'), { url: 'https://github.com/Ganzuelo/relay', label: 'Ganzuelo/relay', github: true }, 'credentials are dropped');
+  assert.equal(remoteLink('ssh://git@gitlab.example.com:2222/team/sub/app.git').url, 'https://gitlab.example.com/team/sub/app');
+  assert.equal(remoteLink('C:/repos/local.git'), undefined);
+  assert.equal(remoteLink('file:///srv/repo.git'), undefined);
+  git(repo, 'remote', 'add', 'origin', 'git@github.com:Example/app.git');
+  const project = service.list().find(p => p.path === canonicalFolder(repo)) ?? await service.save({ ...input, name: 'Docs', path: repo });
+  assert.equal((await service.gitOverview(project.id)).remote?.label, 'Example/app');
+  git(repo, 'remote', 'remove', 'origin');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'intro\n\n# Example app\n');
+  fs.mkdirSync(path.join(repo, 'docs', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs', 'deep', 'plan.md'), 'no heading');
+  fs.mkdirSync(path.join(repo, 'docs', 'node_modules'));
+  fs.writeFileSync(path.join(repo, 'docs', 'node_modules', 'skip.md'), '# skip');
+  fs.writeFileSync(path.join(repo, 'src', 'code-notes.md'), '# not a docs folder');
+  const docs = service.docs(project.id);
+  assert.deepEqual(docs.map(d => d.path).sort(), ['README.md', 'docs/deep/plan.md']);
+  assert.equal(docs.find(d => d.path === 'README.md').title, 'Example app');
+  assert.equal(docs.find(d => d.path === 'docs/deep/plan.md').title, 'plan');
+  assert.equal(service.docPath(project.id, 'docs/deep/plan.md'), path.join(canonicalFolder(repo), 'docs', 'deep', 'plan.md'));
+  assert.throws(() => service.docPath(project.id, '../outside.md'), /isn't in this project/);
+  assert.throws(() => service.docPath(project.id, 'src/app.txt'), /Only Markdown/);
+  for (const f of ['README.md', 'src/code-notes.md']) fs.rmSync(path.join(repo, f));
+  fs.rmSync(path.join(repo, 'docs'), { recursive: true });
+}
+console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; task list rules, the read-only Git overview, the repository link and project docs. No vendor calls.');

@@ -1,3 +1,4 @@
+import { codexAuthFixture } from './codex-auth-fixture.mjs';
 ﻿// Exercise the actual adapters with fake vendor transports: no sign-in or model calls.
 import { build } from 'esbuild';
 import fs from 'node:fs';
@@ -19,8 +20,8 @@ globalThis.__fakeSpawn=()=>{
   p.stdin={write(line){
     const m=JSON.parse(line);
     if(m.method==='initialize')receive({id:m.id,result:{}});
-    if(m.method==='thread/resume') {threadId=m.params.threadId;receive(globalThis.__resumeFail?{id:m.id,error:{message:'Missing thread'}}:{id:m.id,result:{}});}
-    if(m.method==='thread/start') { threadId='test-'+ ++count;globalThis.__permissionThreads.push(m.params);receive({id:m.id,result:{thread:{id:threadId}}}); }
+    if(m.method==='thread/resume') {threadId=m.params.threadId;receive(globalThis.__resumeFail?{id:m.id,error:{message:'Missing thread'}}:{id:m.id,result:{thread:{id:threadId,path:path.join(globalThis.__codexCredentials.home,threadId+'.jsonl')}}});}
+    if(m.method==='thread/start') { threadId='test-'+ ++count;globalThis.__permissionThreads.push(m.params);receive({id:m.id,result:{thread:{id:threadId,path:path.join(globalThis.__codexCredentials.home,threadId+'.jsonl')}}}); }
     if(m.method==='turn/start') {
       globalThis.__turnInputs.push(m.params);
       receive({method:'thread/tokenUsage/updated',params:{threadId:'other-thread',tokenUsage:{last:{inputTokens:999}}}});
@@ -34,9 +35,9 @@ globalThis.__fakeSpawn=()=>{
       receive({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
     }
   }};
-  return p;
+  p.kill=()=>{p.emit('exit',0)};p.stdin.end=()=>{};return p;
 };
-await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[{name:'fake-transports',setup(b){
+await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
   b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
   b.onResolve({filter:/^@anthropic-ai\/claude-agent-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options,prompt}) { globalThis.__permissionOptions.push({options,prompt});return (async function*(){yield {type:"system",subtype:"compact_boundary",compact_metadata:{post_tokens:500}};yield {type:"result",subtype:"success"}})(); }',loader:'js'}));
@@ -51,7 +52,7 @@ assert.match(globalThis.__turnInputs.at(-1).input[0].text,/CHECKPOINT/);
 assert.equal(events.filter(e=>e.type==='context'&&e.compacted).length,1);
 assert.equal(events.find(e=>e.type==='context'&&e.inputTokens).inputTokens,1200);
 assert.ok(!events.some(e=>e.inputTokens===999));
-const resumed=ctx();resumed.bot.sessionRef='existing';
+const resumed=ctx();resumed.bot.sessionRef='existing';resumed.runtimeBinding={version:1,registrationId:'fixture-account',namespace:'relay-codex-v1'};
 await codexAdapter.run(resumed);
 assert.equal(globalThis.__turnInputs.at(-1).input[0].text,'CURRENT');
 globalThis.__resumeFail=true;

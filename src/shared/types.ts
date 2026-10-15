@@ -31,7 +31,7 @@ export type RuntimeKind = 'codex' | 'claude-code' | 'anthropic' | 'openai' | 'xa
 export type ProviderKind = 'anthropic' | 'openai' | 'xai' | 'muse';
 
 export const RUNTIME_INFO: Record<RuntimeKind, { title: string; kind: 'agent' | 'api'; description: string; comingSoon?: boolean }> = {
-  'codex': { title: 'Codex', kind: 'agent', description: 'Local Codex agent via app-server. Uses your Codex sign-in.' },
+  'codex': { title: 'Codex', kind: 'agent', description: 'Isolated local Codex agent using your Relay ChatGPT connection.' },
   'claude-code': { title: 'Claude Code', kind: 'agent', description: 'Local Claude Code agent via the Agent SDK. Uses your Claude sign-in.' },
   'anthropic': { title: 'Claude', kind: 'api', description: 'Chat with Claude using your Claude account or an API key.' },
   'openai': { title: 'OpenAI', kind: 'api', description: 'Chat with OpenAI models using your ChatGPT account or an API key.' },
@@ -144,6 +144,9 @@ export interface TaskSession {
   createdAt: number;
   parentId?: string;
   sessionRef?: string;
+  /** Old shared Codex thread retained for reference; never resumed by the isolated runtime. */
+  legacySessionRef?: string;
+  runtimeBinding?: { version: 1; registrationId: string; namespace: string };
   /** Configuration fingerprint prevents resuming a thread with stale role or permissions. */
   configuration: string;
   checkpoint: TaskCheckpoint;
@@ -179,8 +182,59 @@ export interface Project {
   /** Updated when a project task changes state; orders the Projects section. */
   lastActivityAt: number;
   createdAt: number;
+  /** The project's task list: what's planned and who does it. The primary agent keeps it; the user can edit it. */
+  todos: ProjectTodo[];
 }
 export const PROJECT_TINT_COUNT = 8;
+export type TodoStatus = 'todo' | 'doing' | 'blocked' | 'done';
+export const TODO_STATUSES: TodoStatus[] = ['todo', 'doing', 'blocked', 'done'];
+/** One entry in a project's task list. Tracking only: assigning it doesn't start any work. */
+export interface ProjectTodo {
+  id: string;
+  title: string;
+  notes: string;
+  status: TodoStatus;
+  /** The agent who should do it. */
+  assigneeId?: string;
+  /** 'user', or the id of the agent who added it. */
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+  /** Who last changed it: 'user' or an agent id. */
+  updatedBy: string;
+}
+export type TodoInput = Partial<Pick<ProjectTodo, 'title' | 'notes' | 'status'>> & { assigneeId?: string | null };
+export interface GitCommit { hash: string; subject: string; author: string; at: number }
+export interface GitBranch {
+  name: string;
+  current: boolean;
+  last: GitCommit;
+  /** Commits ahead of/behind the base branch; absent for the base itself. */
+  ahead?: number;
+  behind?: number;
+  /** A Relay task worktree branch (relay/task/…). */
+  relayTask: boolean;
+}
+/** A project's Git state for the project page; `error` is set (and the rest empty) when it can't be read. */
+export interface ProjectGit {
+  repo: boolean;
+  error?: string;
+  current?: string;
+  base?: string;
+  /** Changed and untracked files in the project folder. */
+  uncommitted: number;
+  branches: GitBranch[];
+  /** Total local branches; `branches` holds the most recent ones. */
+  branchCount: number;
+  /** Latest commits on the current branch. */
+  recent: GitCommit[];
+  /** The `origin` remote as a web page link, when it's an http(s) or SSH URL; `label` is e.g. owner/repo. */
+  remote?: { url: string; label: string; github: boolean };
+}
+/** One uncommitted change; `path` is relative to the repository root, `from` is a rename's old path. */
+export interface GitChange { path: string; from?: string; kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict'; staged: boolean }
+/** A Markdown file in the project: in its root or in a docs-like folder. `path` is relative, with forward slashes. */
+export interface ProjectDoc { path: string; title: string; modifiedAt: number }
 export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'tint'>>;
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
@@ -202,7 +256,23 @@ export interface ProjectWorkspace {
   createdAt: number;
 }
 
+export interface QueuedMessage {
+  id: string; botId: string; text: string; mentions: AgentRef[];
+  sessionId: string; configuration: string; createdAt: number; error?: string;
+}
+export type QueueCommand =
+  | { action: 'resume' }
+  | { action: 'clear' }
+  | { action: 'delete' | 'rebind'; id: string }
+  | { action: 'move'; id: string; index: number }
+  | { action: 'hold'; id: string; token: string }
+  | { action: 'cancel'; id: string; token: string }
+  | { action: 'edit'; id: string; token: string; text: string; mentions: string[] };
+
 export interface Bot {
+  queue?: QueuedMessage[];
+  queuePaused?: { reason: string; at: number };
+  queueEditing?: { id: string; token: string };
   id: string;
   name: string;
   label: string;
@@ -235,6 +305,10 @@ export interface Bot {
   pinned?: boolean;
   /** Guided setup after creation: 'pending' while the agent interviews the user and proposes its setup. */
   setup?: 'pending' | 'done';
+  /** Agents this agent's run is waiting on right now (message_agent calls in flight). Live only; cleared on load. */
+  waitingOn?: AgentRef[];
+  /** How the latest run ended; avatars react only to a new 'done' or 'error', never to a stop or a chat switch. */
+  lastRun?: { outcome: 'done' | 'stopped' | 'error'; at: number; id?: string };
   createdAt: number;
   lastActivityAt: number;
 }
@@ -359,6 +433,10 @@ export interface Message {
   mentions?: AgentRef[];
   /** A request from another agent (role 'user' in this agent's chat). */
   fromAgent?: AgentRef;
+  /** All output of a turn answering another agent (also set retrospectively by send_report). */
+  peerRunOf?: AgentRef & { exchangeId?: string };
+  /** Incoming report: its recipient may answer the user, so this does not start a hidden peer run. */
+  peerReport?: boolean;
   /** role 'agent': this agent asking another one. */
   exchange?: AgentExchange;
   /** role 'memory': the agent saved, changed or forgot a memory. */
@@ -383,6 +461,10 @@ export interface AccountStatus {
   detail?: string;
   /** A browser sign-in is in progress. */
   pending?: boolean;
+  registrationId?: string;
+  planEnabled?: boolean;
+  showPlanWelcome?: boolean;
+  registrations?: { id: string; label: string; signedIn: boolean }[];
 }
 
 export interface ProviderConfig {
@@ -421,6 +503,8 @@ export interface Settings {
   primaryIntroSeen: boolean;
   /** Relay Memory: agents save facts and are given relevant ones at the start of each turn. Off keeps saved memories but hides them from agents. */
   memory: boolean;
+  /** Relay plays its own chime with agent notifications; off, they arrive silently. */
+  notificationSound: boolean;
 }
 
 /** The user's own avatar: an uploaded image (downscaled data URL) or initials on a color. */
@@ -535,6 +619,8 @@ export interface RelayApi {
   markRead(botId: string): Promise<void>;
   /** `mentions`: ids of agents @mentioned in the text; this agent asks them during its answer. */
   sendPrompt(botId: string, text: string, mentions?: string[]): Promise<void>;
+  submitPrompt(botId: string, text: string, mentions?: string[]): Promise<void>;
+  queueCommand(botId: string, command: QueueCommand): Promise<void>;
   interrupt(botId: string): Promise<void>;
   resetSession(botId: string): Promise<void>;
   startTask(botId: string, carryContext: boolean): Promise<void>;
@@ -546,8 +632,10 @@ export interface RelayApi {
   updateProvider(kind: ProviderKind, patch: Partial<Pick<ProviderConfig, 'baseUrl' | 'protocol' | 'defaultModel' | 'authMode'>>): Promise<void>;
   refreshAccounts(): Promise<AppState['accounts']>;
   /** Opens the ChatGPT sign-in page in the browser and resolves when sign-in finishes. */
-  signInOpenAI(): Promise<AccountStatus>;
+  signInOpenAI(add?: boolean): Promise<AccountStatus>;
   signOutOpenAI(): Promise<AccountStatus>;
+  selectOpenAIAccount(id: string): Promise<AccountStatus>;
+  cancelOpenAISignIn(): Promise<void>;
   setProviderKey(kind: ProviderKind, key: string | null): Promise<void>;
   testProvider(kind: ProviderKind): Promise<ProviderTestResult>;
   detectRuntimes(): Promise<AppState['runtimes']>;
@@ -562,6 +650,16 @@ export interface RelayApi {
   /** Forgets the project in Relay; never touches its folder, branches or worktrees. */
   removeProject(id: string): Promise<void>;
   openProjectFolder(id: string): Promise<void>;
+  /** The project's task list, edited by the user (agents use the Relay tools). */
+  addTodo(projectId: string, input: TodoInput & { title: string }): Promise<ProjectTodo>;
+  updateTodo(projectId: string, id: string, input: TodoInput): Promise<ProjectTodo>;
+  removeTodo(projectId: string, id: string): Promise<void>;
+  projectGit(id: string): Promise<ProjectGit>;
+  /** Commits on `branch` that aren't on the base branch (or its latest commits when it is the base). */
+  branchCommits(id: string, branch: string): Promise<GitCommit[]>;
+  uncommittedChanges(id: string): Promise<{ changes: GitChange[]; total: number }>;
+  projectDocs(id: string): Promise<ProjectDoc[]>;
+  openProjectDoc(id: string, path: string): Promise<void>;
   // Skills
   getSkillCatalog(refresh?: boolean): Promise<CatalogEntry[]>;
   readSkill(skillId: string): Promise<SkillDetail>;

@@ -12,7 +12,7 @@ const SIGN_IN_TIMEOUT = 5 * 60_000;
 interface OAuthRecord { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; verifier?: string; redirectUrl?: string; port?: number }
 
 export class SignInRequiredError extends Error {
-  constructor() { super('Sign in required. Open this service in Connectors and choose Sign in.'); }
+  constructor() { super('Sign in required. Open this service in Extensions and choose Sign in.'); }
 }
 
 const keyFor = (id: string) => 'mcp-oauth:' + id;

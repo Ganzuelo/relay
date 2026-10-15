@@ -1,9 +1,14 @@
 {
   "name": "relay",
   "version": "0.1.0",
-  "description": "",
+  "description": "A local desktop workspace for AI conversations and agents.",
+  "license": "MIT",
   "main": "dist/main/main.cjs",
   "scripts": {
+    "test:chatgpt": "node scripts/test-openai-auth.mjs && node scripts/test-codex-isolation.mjs && node scripts/test-chatgpt-sessions.mjs",
+    "test:motion": "node scripts/test-motion.mjs",
+    "test:queue-ui": "node scripts/test-queue-ui.cjs",
+    "test:queue": "node scripts/test-queue.mjs",
     "test:projects": "node scripts/test-projects.mjs",
     "test:paths": "node scripts/test-paths.mjs",
     "test:routines": "node scripts/test-routines.mjs",
@@ -31,7 +36,7 @@
   "keywords": [],
   "type": "module",
   "productName": "Relay",
-  "private": "true",
+  "private": true,
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.296",
     "@anthropic-ai/sdk": "^0.133.0",

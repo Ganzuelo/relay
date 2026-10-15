@@ -8,8 +8,8 @@ const DEFAULT_BASE: Partial<Record<ProviderKind, string>> = { xai: 'https://api.
 
 function client(config: ProviderConfig, apiKey: string | undefined) {
   const baseURL = config.baseUrl || DEFAULT_BASE[config.kind];
-  if (config.kind === 'muse' && !baseURL) throw new Error('Set the Muse base URL in Providers first.');
-  if (!apiKey) throw new Error('Add an API key in Providers first.');
+  if (config.kind === 'muse' && !baseURL) throw new Error('Set the Muse base URL in Models first.');
+  if (!apiKey) throw new Error('Add an API key in Models first.');
   return new OpenAI({ apiKey, baseURL });
 }
 
@@ -37,7 +37,7 @@ function makeAdapter(kind: ProviderKind): ProviderAdapter {
       const config = ctx.provider!;
       if (kind === 'muse' && config.protocol === 'anthropic') return anthropicAdapter.run(ctx);
       const model = ctx.bot.model || config.defaultModel;
-      if (!model) throw new Error('Choose a model for this provider in Providers, or set one on the agent.');
+      if (!model) throw new Error('Choose a model for this provider in Models, or set one on the agent.');
       const api = client(config, ctx.apiKey);
       const turns = ctx.history
         .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.trim())

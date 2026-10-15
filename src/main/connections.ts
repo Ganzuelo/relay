@@ -38,7 +38,7 @@ export class ConnectionService {
   private affected(id: string) { return this.host.state.bots.filter(b => b.mcpConnectionIds?.includes(id)).map(b => b.id); }
   private credentials(id: string): McpCredentials & { oauth: string[] } {
     const c = this.get(id); const raw = getKey('mcp:' + id);
-    if (c.hasCredentials && !raw) throw new Error('Saved credentials cannot be decrypted. Replace them in Connectors.');
+    if (c.hasCredentials && !raw) throw new Error('Saved credentials cannot be decrypted. Replace them in Extensions.');
     const saved = raw ? credentialSchema.parse(JSON.parse(raw)) : { headers: {}, env: {} };
     return { ...saved, oauth: oauthRecord.secrets(id) };
   }

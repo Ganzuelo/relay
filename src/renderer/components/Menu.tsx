@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../lib/ui';
 
 export type MenuItem =
   | { separator: true }
-  | { icon?: IconName; label: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
+  | { icon?: IconName; leading?: ReactNode; label: string; sub?: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
 
 /** Menus that take keyboard focus and arrow keys (pickers and right-click menus). */
-const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu']);
+const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu', 'assignee-menu']);
 
 interface Props {
   anchor: HTMLElement;
@@ -69,7 +69,8 @@ export function Menu({ anchor, items, placement, point, width, className, onClos
           <button type="button" key={i} role="menuitem" className={'menu__item' + (item.danger ? ' is-danger' : '')} disabled={item.disabled} title={item.hint}
             onClick={() => { item.onSelect?.(); onClose(); }}>
             {item.icon && <Icon name={item.icon} size={14} className="menu__icon" />}
-            <span className="menu__label">{item.label}</span>
+            {item.leading}
+            <span className="menu__label">{item.label}{item.sub && <span className="menu__sub">{item.sub}</span>}</span>
             {item.trailing && <span className="menu__trailing">{item.trailing}</span>}
             {item.chevron && <Icon name="chevron-right" size={12} className="menu__chevron" />}
           </button>

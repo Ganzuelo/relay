@@ -91,16 +91,21 @@ export function Avatar({ avatar, size = 36, motion, seed, followPointer = false 
       seed: seed ?? uid, compact: size < 48, followPointer, state: motion,
     });
     return () => { handle.current?.detach(); handle.current = null; };
-    // Re-rig only when the SVG itself changes; state and pointer updates go through the handle.
-  }, [rigged, animated]);
+    // Re-rig when the SVG or the agent changes (the seed is its identity: rhythm, glances, blinks); state and
+    // pointer updates go through the handle.
+  }, [rigged, animated, seed, size < 48]);
 
   useEffect(() => { if (motion) handle.current?.setState(motion); }, [motion]);
   useEffect(() => { handle.current?.setFollowPointer(followPointer); }, [followPointer]);
 
-  // Spin when the Bot's look changes, like Grok Bot does after editing the avatar.
-  const look = `${avatar.shape}/${avatar.color}`;
-  const lastLook = useRef(look);
-  useEffect(() => { if (lastLook.current !== look) { lastLook.current = look; handle.current?.poke('spin'); } }, [look]);
+  // Spin when the agent's look is edited; showing a different agent here (same component, new seed) never spins.
+  const look = `${seed ?? ''}|${avatar.shape}/${avatar.color}`;
+  const lastLook = useRef({ seed, look });
+  useEffect(() => {
+    const was = lastLook.current;
+    lastLook.current = { seed, look };
+    if (was.seed === seed && was.look !== look) handle.current?.poke('spin');
+  }, [look, seed]);
 
   // Hovering an animated avatar makes it watch the cursor.
   const hover = (v: boolean) => () => handle.current?.setHovered(v);
