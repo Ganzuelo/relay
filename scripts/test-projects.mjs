@@ -34,7 +34,7 @@ await build({ stdin: { contents: "export * from './src/main/projects'; export * 
 globalThis.__projectsProfile = fixture;
 const require = createRequire(import.meta.url);
 const { ProjectService, canonicalFolder, foldersOverlap, projectLocation, defaultState, loadState, saveState, configuration, initializeSessions,
-  projectActivity, projectTasks, sortProjects, agentProject, remoteLink } = require(path.join(fixture, 'test.cjs'));
+  projectActivity, projectTasks, sortProjects, agentProject, remoteLink, cloneSource, cloneRepository } = require(path.join(fixture, 'test.cjs'));
 const state = defaultState();
 let changes = 0;
 const service = new ProjectService({ state, workspaceRoot: storage, changed: () => changes++ });
@@ -264,6 +264,14 @@ assert.equal(agentProject({ projects: [] }, bluey), undefined);
 
 // Repository link and project docs (header link and Docs section).
 {
+  assert.deepEqual(cloneSource('Ganzuelo/relay'), { url: 'https://github.com/Ganzuelo/relay.git', name: 'relay' });
+  assert.deepEqual(cloneSource(' https://github.com/Ganzuelo/relay '), { url: 'https://github.com/Ganzuelo/relay', name: 'relay' });
+  assert.deepEqual(cloneSource('git@github.com:Ganzuelo/relay.git'), { url: 'git@github.com:Ganzuelo/relay.git', name: 'relay' });
+  assert.equal(cloneSource('github.com/a/b').url, 'https://github.com/a/b');
+  for (const bad of ['', '--upload-pack=x', 'relay', 'file:///c/repo', 'C:/repos/relay', 'owner/repo extra']) assert.throws(() => cloneSource(bad), /owner\/repo/, bad);
+  fs.mkdirSync(path.join(fixture, 'clone-parent', 'relay'), { recursive: true });
+  await assert.rejects(() => cloneRepository('Ganzuelo/relay', path.join(fixture, 'clone-parent')), /already exists/, 'never clones over an existing folder');
+  await assert.rejects(() => cloneRepository('Ganzuelo/relay', path.join(fixture, 'missing-parent')), /Choose the folder/);
   assert.deepEqual(remoteLink('git@github.com:Ganzuelo/relay.git'), { url: 'https://github.com/Ganzuelo/relay', label: 'Ganzuelo/relay', github: true });
   assert.deepEqual(remoteLink('https://user:secret@github.com/Ganzuelo/relay.git'), { url: 'https://github.com/Ganzuelo/relay', label: 'Ganzuelo/relay', github: true }, 'credentials are dropped');
   assert.equal(remoteLink('ssh://git@gitlab.example.com:2222/team/sub/app.git').url, 'https://gitlab.example.com/team/sub/app');
@@ -289,4 +297,4 @@ assert.equal(agentProject({ projects: [] }, bluey), undefined);
   for (const f of ['README.md', 'src/code-notes.md']) fs.rmSync(path.join(repo, f));
   fs.rmSync(path.join(repo, 'docs'), { recursive: true });
 }
-console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; task list rules, the read-only Git overview, the repository link and project docs. No vendor calls.');
+console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; task list rules, the read-only Git overview, the repository link, clone addresses and project docs. No vendor calls.');

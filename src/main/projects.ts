@@ -93,6 +93,39 @@ export function remoteLink(remote: string): ProjectGit['remote'] {
   return { url: `https://${host}/${label}`, label, github: host === 'github.com' };
 }
 
+/** A clone URL from what the user typed: owner/repo (GitHub), an https URL or an SSH address. */
+export function cloneSource(input: string): { url: string; name: string } {
+  const text = typeof input === 'string' ? input.trim() : '';
+  if (!text || text.startsWith('-') || /\s/.test(text)) throw new Error('Enter a repository like owner/repo or its GitHub URL.');
+  const short = /^([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(text);
+  const url = short ? `https://github.com/${short[1]}/${short[2]}.git`
+    : /^https:\/\/[^/\s]+\/.+/i.test(text) || /^(ssh:\/\/)?[\w.-]+@[\w.-]+[:/].+/i.test(text) ? text
+    : /^github\.com\//i.test(text) ? `https://${text}` : '';
+  if (!url) throw new Error('Enter a repository like owner/repo or its GitHub URL.');
+  const name = url.replace(/\/+$/, '').split(/[/:]/).pop()!.replace(/\.git$/i, '');
+  if (!name || name === '.' || name === '..') throw new Error('That address doesn’t name a repository.');
+  return { url, name };
+}
+
+/** Clones `source` into a new folder named after the repository inside `parent`, and returns that folder. */
+export async function cloneRepository(source: string, parent: string): Promise<string> {
+  const { url, name } = cloneSource(source);
+  if (!isFolder(parent)) throw new Error('Choose the folder to clone into.');
+  const target = path.join(canonicalFolder(parent), name);
+  if (fs.existsSync(target)) throw new Error(`${target} already exists. Choose another folder, or add that folder as a local project.`);
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const key of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG)/i.test(key)) delete env[key];
+  await new Promise<void>((resolve, reject) =>
+    // Hooks off, as elsewhere; the credential helper can still sign in to a private repository.
+    execFile('git', ['-c', `core.hooksPath=${os.devNull}`, 'clone', '--', url, target], { env, windowsHide: true, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' }, (error, _stdout, stderr) => {
+      if (!error) { resolve(); return; }
+      const reason = stderr.split('\n').map(l => l.trim()).filter(l => /^(fatal|error|remote):/i.test(l)).join(' ') || error.message;
+      reject(new Error(/could not read Username|Authentication failed|Repository not found|terminal prompts disabled/i.test(reason)
+        ? `Couldn’t clone ${url}. Check the address, and that you’re signed in to Git with access to it.` : `Couldn’t clone ${url}: ${reason.replace(/^fatal:\s*/i, '')}`));
+    }));
+  return target;
+}
+
 /** Markdown files in the project root and docs-like folders, newest first. */
 function findDocs(root: string): ProjectDoc[] {
   const found: ProjectDoc[] = [];

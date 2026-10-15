@@ -174,18 +174,11 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
   const head = (
     <div className="project-page__section-head">
       <h2 className="settings-section__title">{remote?.github ? 'GitHub' : 'Git'}</h2>
-      <span className="git-section__actions">
-        {remote && (
-          <a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>
-            {remote.label}<Icon name="external-link" size={13} />
-          </a>
-        )}
-        {git?.repo && (
-          <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}>
-            <Icon name="refresh-cw" size={14} />
-          </button>
-        )}
-      </span>
+      {git?.repo && (
+        <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}>
+          <Icon name="refresh-cw" size={14} />
+        </button>
+      )}
     </div>
   );
   if (!git) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">Reading Git…</div></div></div>;
@@ -193,8 +186,10 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
   if (git.error) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row"><span className="confirm-dialog__error">{git.error}</span></div></div></div>;
 
   const last = git.recent[0];
-  const branches = allBranches ? git.branches : git.branches.slice(0, BRANCHES_SHOWN);
-  const hidden = git.branches.length - branches.length;
+  // The current branch is the summary row, so the list holds the others.
+  const others = git.branches.filter(b => !b.current);
+  const branches = allBranches ? others : others.slice(0, BRANCHES_SHOWN);
+  const hidden = others.length - branches.length;
   return (
     <div className="settings-section">
       {head}
@@ -202,18 +197,20 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
         <div className="settings-row git-summary">
           <Icon name="git-branch" size={16} />
           <span className="settings-row__stack">
-            <span>On <strong className="git-branch-name">{git.current ?? 'no branch'}</strong>
+            <span><strong className="git-branch-name">{git.current ?? 'no branch'}</strong>
+              {git.current && <span className="git-pill is-current">Current</span>}
+              {git.current && git.current === git.base && <span className="git-pill">Base</span>}
               {git.uncommitted > 0
                 ? <button className="git-pill is-warn is-button" title="See uncommitted changes" onClick={() => setViewing(true)}>{git.uncommitted} uncommitted {git.uncommitted === 1 ? 'change' : 'changes'}</button>
                 : <span className="git-pill">Clean</span>}</span>
-            <span className="text-secondary">{last ? `Last commit ${ago(last.at)}: ${last.subject} (${last.author})` : 'No commits yet.'}</span>
+            <span className="text-secondary git-branch__last">{last ? `Last commit ${ago(last.at)}: ${last.subject} (${last.author})` : 'No commits yet.'}</span>
           </span>
+          {remote && (
+            <a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>
+              {remote.label}<Icon name="external-link" size={13} />
+            </a>
+          )}
         </div>
-        {git.branches.length > 0 && (
-          <div className="git-section__label text-tertiary">
-            Branches{git.base ? ` · ahead and behind ${git.base}` : ''}
-          </div>
-        )}
         {branches.map(b => {
           const expanded = open === b.name, list = commits[b.name];
           return (
@@ -223,8 +220,7 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
                 <span className="settings-row__stack git-branch__text">
                   <span className="git-branch__name">
                     <span className="git-branch-name">{b.name}</span>
-                    {b.current && <span className="git-pill is-current">Current</span>}
-                    {b.name === git.base && <span className="git-pill">Base</span>}
+                        {b.name === git.base && <span className="git-pill">Base</span>}
                     {b.relayTask && <span className="git-pill">Agent task</span>}
                   </span>
                   <span className="text-secondary git-branch__last">{b.last.subject} · {b.last.author} · {ago(b.last.at)}</span>
@@ -246,7 +242,7 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
             </div>
           );
         })}
-        {(hidden > 0 || allBranches) && git.branches.length > BRANCHES_SHOWN && (
+        {others.length > BRANCHES_SHOWN && (
           <button className="settings-row project-doc__more text-secondary" onClick={() => setAllBranches(a => !a)}>
             {allBranches ? 'Show fewer branches' : `Show ${hidden} more ${hidden === 1 ? 'branch' : 'branches'}`}
           </button>

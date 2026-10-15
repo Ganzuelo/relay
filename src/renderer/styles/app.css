@@ -905,10 +905,14 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .project-dialog .field--area { min-height: 60px; }
 .project-dialog__heading { display: flex; align-items: center; gap: 12px; }
 .project-field { display: flex; flex-direction: column; gap: 6px; }
+/* .field grows along a row; in this column that would collapse its height. */
+.project-field > .field { flex: none; }
 .project-field__label { font-size: 12px; line-height: 16px; color: var(--sand-text-secondary); }
 .project-field__row { display: flex; align-items: center; gap: 8px; }
 .project-field__path { display: flex; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-field__path.is-empty { color: var(--sand-text-quaternary); }
+.project-field__hint { font-size: 12px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-dialog__source { align-self: flex-start; }
 .project-field__error { font-size: 12px; line-height: 16px; color: var(--sand-text-danger-primary); }
 .icon-picker { display: flex; flex-direction: column; gap: 10px; }
 .icon-picker__tints { display: flex; gap: 8px; }
@@ -926,11 +930,9 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .project-page__name { margin: 0; font-size: 22px; font-weight: 650; line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .project-page__path { font-size: 13px; line-height: 18px; color: var(--sand-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .project-page__path.is-error { color: var(--sand-text-danger-primary); }
-.git-section__actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.git-section__repo { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; line-height: 16px; color: var(--sand-text-secondary); text-decoration: none; white-space: nowrap; }
+.git-section__repo { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-size: 12px; line-height: 16px; color: var(--sand-text-secondary); text-decoration: none; white-space: nowrap; }
 .git-section__repo:hover { color: var(--sand-text-primary); }
 .git-section__repo svg { flex: none; }
-.git-section__label { padding: 10px 14px 4px; border-top: 0.5px solid var(--hairline); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .project-page__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .project-page__actions .pill-button.is-empty { color: var(--sand-text-secondary); }
 .project-instructions { width: min(560px, calc(100vw - 32px)); }
@@ -1005,6 +1007,8 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .git-pill.is-current { color: #30d158; background: color-mix(in srgb, #30d158 14%, transparent); }
 .git-summary { justify-content: flex-start; gap: 12px; }
 .git-summary > svg { color: var(--sand-text-secondary); flex: none; }
+.git-summary > .settings-row__stack { flex: 1; min-width: 0; }
+.git-summary + .git-branch { border-top: 0.5px solid var(--hairline); }
 .git-pill.is-button { border: 0; font-family: inherit; cursor: pointer; }
 .git-pill.is-warn.is-button:hover { background: color-mix(in srgb, #ff9f0a 24%, transparent); }
 .git-branch + .git-branch { border-top: 0.5px solid var(--hairline); }

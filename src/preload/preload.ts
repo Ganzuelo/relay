@@ -52,6 +52,7 @@ const api: RelayApi = {
   createProject: call('createProject') as RelayApi['createProject'],
   updateProject: call('updateProject') as RelayApi['updateProject'],
   trustRepository: call('trustRepository') as RelayApi['trustRepository'],
+  cloneRepository: call('cloneRepository') as RelayApi['cloneRepository'],
   removeProject: call('removeProject') as RelayApi['removeProject'],
   openProjectFolder: call('openProjectFolder') as RelayApi['openProjectFolder'],
   addTodo: call('addTodo') as RelayApi['addTodo'],

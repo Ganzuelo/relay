@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Coordinator } from './coordinator';
-import { trustRepository } from './projects';
+import { cloneRepository, trustRepository } from './projects';
 import { saveState } from './store';
 import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
@@ -175,6 +175,7 @@ function registerIpc() {
     if (error) throw new Error(error);
   });
   handle('trustRepository', folder => trustRepository(folder));
+  handle('cloneRepository', (source, parent) => cloneRepository(source, parent));
   handle('openProjectFolder', async id => {
     const error = await shell.openPath(coordinator.projects.get(id).path);
     if (error) throw new Error(error);

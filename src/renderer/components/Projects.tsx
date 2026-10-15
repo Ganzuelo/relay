@@ -307,11 +307,18 @@ function errorField(message: string): 'name' | 'path' | 'instructions' | 'form' 
 export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCreated(id: string): void }) {
   const [form, setForm] = useState<Required<ProjectInput>>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', tint: 0 });
   const [nameEdited, setNameEdited] = useState(false);
-  const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'instructions' | 'form', string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'repo' | 'instructions' | 'form', string>>>({});
   const [saving, setSaving] = useState(false);
   // Git refused the folder's repository because another account owns it; the user can trust it and retry.
   const [trustable, setTrustable] = useState(false);
+  // Start from a folder on disk, or clone a repository into a new folder first.
+  const [source, setSource] = useState<'folder' | 'clone'>('folder');
+  const [repo, setRepo] = useState('');
+  const [parent, setParent] = useState('');
+  const [cloning, setCloning] = useState(false);
   const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
+  const repoName = (text: string) => text.trim().replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '') ?? '';
+  const target = source === 'clone' && parent && repoName(repo) ? `${parent.replace(/[\\/]+$/, '')}\\${repoName(repo)}` : '';
 
   const choose = async () => {
     const folder = await api().chooseDirectory();
@@ -325,12 +332,30 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
     api().trustRepository(form.path).then(create, e => { setSaving(false); setErrors({ path: cleanError(e) }); });
   };
   const nameProblem = (name: string) => name.includes('@') ? 'Project names can’t contain @.' : '';
-  const create = () => {
+  const create = async () => {
     setTrustable(false);
-    const local = { path: form.path ? undefined : 'Choose a folder.', name: form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.' };
-    if (local.path || local.name) { setErrors(local); return; }
-    setSaving(true);
-    api().createProject({ ...form, name: form.name.trim() }).then(p => onCreated(p.id), e => {
+    const name = form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.';
+    let folder = form.path;
+    if (source === 'clone') {
+      const local = { repo: repo.trim() ? undefined : 'Enter a repository.', path: parent ? undefined : 'Choose where to put it.', name };
+      if (local.repo || local.path || local.name) { setErrors(local); return; }
+      setSaving(true); setCloning(true);
+      try {
+        folder = await api().cloneRepository(repo, parent);
+        // The clone is done; from here on it's an ordinary local folder.
+        setSource('folder'); set({ path: folder });
+      } catch (e) {
+        setSaving(false); setCloning(false);
+        setErrors({ repo: cleanError(e) });
+        return;
+      }
+      setCloning(false);
+    } else {
+      const local = { path: form.path ? undefined : 'Choose a folder.', name };
+      if (local.path || local.name) { setErrors(local); return; }
+      setSaving(true);
+    }
+    api().createProject({ ...form, path: folder, name: form.name.trim() }).then(p => onCreated(p.id), e => {
       setSaving(false);
       const message = cleanError(e);
       setTrustable(/doesn’t trust this repository/.test(message));
@@ -344,6 +369,35 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
         <ProjectTile project={form} size={36} />
         <h2 className="confirm-dialog__title">New project</h2>
       </div>
+      <div className="tabs tabs--inline project-dialog__source" role="tablist" aria-label="Start from">
+        {([['folder', 'Local folder'], ['clone', 'Clone from GitHub']] as const).map(([value, label]) => (
+          <button key={value} type="button" role="tab" aria-selected={source === value} className={'tab' + (source === value ? ' is-selected' : '')} disabled={saving}
+            onClick={() => { setSource(value); setErrors({}); setTrustable(false); }}>{label}</button>
+        ))}
+      </div>
+      {source === 'clone' ? (
+        <>
+          <label className="project-field">
+            <span className="project-field__label">Repository</span>
+            <input className={'field' + (errors.repo ? ' is-invalid' : '')} value={repo} autoFocus spellCheck={false} placeholder="owner/repo or https://github.com/owner/repo" aria-invalid={!!errors.repo}
+              onChange={e => {
+                setRepo(e.target.value); setErrors(x => ({ ...x, repo: undefined }));
+                if (!nameEdited) set({ name: repoName(e.target.value).slice(0, 40) });
+              }} />
+            {errors.repo && <span className="project-field__error" role="alert">{errors.repo}</span>}
+          </label>
+          <div className="project-field">
+            <span className="project-field__label">Clone into</span>
+            <span className="project-field__row">
+              <span className={'field project-field__path' + (parent ? '' : ' is-empty') + (errors.path ? ' is-invalid' : '')} title={parent}>{parent || 'No folder chosen'}</span>
+              <button type="button" className="pill-button pill-button--small" disabled={saving}
+                onClick={async () => { const folder = await api().chooseDirectory(); if (folder) { setParent(folder); setErrors(x => ({ ...x, path: undefined })); } }}>Choose…</button>
+            </span>
+            {errors.path && <span className="project-field__error" role="alert">{errors.path}</span>}
+            {target && !errors.path && <span className="text-tertiary project-field__hint">Creates {target}</span>}
+          </div>
+        </>
+      ) : (
       <div className="project-field">
         <span className="project-field__label">Folder</span>
         <span className="project-field__row">
@@ -358,6 +412,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
           </span>
         )}
       </div>
+      )}
       <label className="project-field">
         <span className="project-field__label">Name</span>
         <input className={'field' + (errors.name ? ' is-invalid' : '')} value={form.name} maxLength={40} aria-invalid={!!errors.name}
@@ -377,7 +432,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
       {errors.form && <p className="confirm-dialog__error" role="alert">{errors.form}</p>}
       <div className="confirm-dialog__actions">
         <button className="pill-button" onClick={onClose}>Cancel</button>
-        <button className="pill-button pill-button--primary" disabled={saving} onClick={create}>Create project</button>
+        <button className="pill-button pill-button--primary" disabled={saving} onClick={() => { void create(); }}>{cloning ? 'Cloning…' : source === 'clone' ? 'Clone and create' : 'Create project'}</button>
       </div>
     </Modal>
   );
