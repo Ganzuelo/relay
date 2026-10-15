@@ -14,7 +14,10 @@ globalThis.__fakeSpawn = (executable, args, options) => {
   const p = new EventEmitter(); p.stdout = new PassThrough(); p.stderr = new PassThrough();
   let threadId;
   const receive = msg => setImmediate(() => p.stdout.write(JSON.stringify(msg) + '\n'));
-  const thread = () => ({ id: threadId, path: path.join(mode === 'shared' ? directory : options.env.CODEX_HOME, `${threadId}.jsonl`) });
+  const thread = () => {
+    const location = path.join(mode === 'shared' || mode === 'resume-shared' ? directory : options.env.CODEX_HOME, `${threadId}.jsonl`);
+    return { id: threadId, path: mode === 'resume-namespaced' ? path.toNamespacedPath(location) : location };
+  };
   p.stdin = { end() {}, write(line) {
     const m = JSON.parse(line); if (m.method) methods.push(m.method);
     if (m.method === 'initialize') receive({ id: m.id, result: {} });
@@ -58,6 +61,11 @@ assert.equal(threads[0].modelProvider, 'openai_chatgpt_plan');
 assert.equal(threads[0].config['model_providers.openai_chatgpt_plan.requires_openai_auth'], false);
 const resume = context(); resume.runtimeBinding = events.find(e => e.binding).binding; resume.bot.sessionRef = 'private-resume';
 methods = []; await codexAdapter.run(resume); assert.ok(methods.includes('thread/resume')); assert.ok(!methods.includes('thread/start'));
+// Windows resumes load canonical rollout paths from SQLite (\\?\ prefix).
+mode = 'resume-namespaced'; methods = []; const beforeResume = turnCount;
+await codexAdapter.run(resume); assert.ok(methods.includes('thread/resume')); assert.equal(turnCount, beforeResume + 1);
+mode = 'resume-shared'; const beforeSharedResume = turnCount;
+await assert.rejects(codexAdapter.run(resume), /shared history outside Relay/); assert.equal(turnCount, beforeSharedResume);
 mode = 'resume-network'; methods = []; await assert.rejects(codexAdapter.run(resume), /Network unavailable/); assert.ok(!methods.includes('thread/start'));
 mode = 'shared'; const before = turnCount; await assert.rejects(codexAdapter.run(context()), /shared history outside Relay/); assert.equal(turnCount, before);
 mode = 'interrupted'; await assert.rejects(codexAdapter.run(context()), /interrupted/);

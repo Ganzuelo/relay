@@ -42,7 +42,7 @@ Built 2026-10-13, modeled on Grok Bot 0.70.2.
 ## Pinging the user
 
 First live test ("tell @Bandit to ping me"): the handoff worked, but Relay had no way for an agent to alert the user, so Claude Code used its built-in `PushNotification`, which targets its terminal and skipped silently. Now:
-- Relay MCP tool `notify_user(message)`: Windows notification titled with the agent's name (click opens its chat), taskbar flash when Relay isn't focused, and an event line in the agent's chat. Needs an active run; at most 3 per turn; 300 characters.
+- Relay MCP tool `notify_user(message)`: a persistent item in the notification bell and an event line in the agent chat. When Relay is unfocused, it also shows a desktop alert and flashes the taskbar; clicking the alert opens the matching inbox item. See [notifications.md](notifications.md). Needs an active run; at most 3 per turn; 300 characters.
 - Claude Code's `PushNotification` is disallowed in Relay. Asked agents are told the user reads their chat in Relay and to use `notify_user`.
 
 ## Primary agent (Grok Bot's "primary Bot")
@@ -54,7 +54,7 @@ Relay:
 - Sidebar: a gold role chip (reads "Primary" without a role) and the primary pinned first. (The earlier star badge was removed.)
 - The primary gets coordinator instructions (break work into parts, delegate by role, combine results, say who did what). With delegation on, its `message_agent(s)` calls to unmentioned agents need no approval (`initiatedBy: 'primary'`); other agents still ask.
 - `message_agents` (any agent): up to 5 different agents in parallel (`Promise.allSettled`); each reply or failure is reported under its own heading.
-- Not built: proactive check-ins (needs scheduled routines).
+- Not built: proactive check-ins. Scheduled routines now exist ([routines.md](routines.md)) but don't drive check-ins yet.
 
 ## Rules
 

@@ -543,7 +543,23 @@ export interface McpConnection extends McpConnectionInput {
   tools: McpToolInfo[];
 }
 
+export interface RelayNotification {
+  id: string;
+  kind: 'approval' | 'ping';
+  botId: string;
+  agentName: string;
+  title: string;
+  body: string;
+  createdAt: number;
+  readAt?: number;
+  dismissedAt?: number;
+  messageId?: string;
+  sessionId?: string;
+  approval?: ApprovalInfo;
+}
+
 export interface AppState {
+  notifications: RelayNotification[];
   projects: Project[];
   routines: Routine[];
   mcpConnections: McpConnection[];
@@ -578,7 +594,10 @@ export type AppEvent =
   | { type: 'skill-sources'; sources: SkillSource[] }
   | { type: 'settings'; settings: Settings }
   /** An agent pinged the user (notify_user): main shows a desktop notification. */
-  | { type: 'notify'; botId: string; title: string; body: string }
+  | { type: 'notify'; botId: string; title: string; body: string; notificationId?: string }
+  | { type: 'notifications'; notifications: RelayNotification[] }
+  | { type: 'notification-alert'; notificationId: string }
+  | { type: 'open-notification'; notificationId: string }
   /** Main asks the window to open an agent's chat (e.g. a notification was clicked). */
   | { type: 'open-bot'; botId: string }
   /** Saved memories changed (the review list refetches). */
@@ -626,6 +645,8 @@ export interface RelayApi {
   startTask(botId: string, carryContext: boolean): Promise<void>;
   switchTask(botId: string, sessionId: string): Promise<void>;
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string): Promise<void>;
+  markNotificationRead(id?: string): Promise<void>;
+  dismissNotification(id: string): Promise<void>;
   respondApproval(botId: string, requestId: string, approve: boolean, remember?: boolean): Promise<void>;
   /** Forgets the always-allowed tools of one agent on one connection. */
   resetAppGrants(botId: string, connectionId: string): Promise<void>;

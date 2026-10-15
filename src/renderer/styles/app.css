@@ -1142,3 +1142,88 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 }
 .chat__billing { padding: 0 16px 6px; color: var(--sand-text-secondary, #999); font-size: 11px; }
 .chat__billing a { color: inherit; text-decoration: underline; }
+
+/* Persistent notification inbox and quick approval review. */
+.notification-bell { position: relative; overflow: visible; }
+.notification-badge {
+  position: absolute; top: 1px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px;
+  background: var(--sand-bg-accent-bright); color: #fff; box-shadow: 0 0 0 2px var(--sand-bg-chrome);
+  font-size: 10px; line-height: 16px; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.notifications-dropdown {
+  position: fixed; z-index: 1000; width: min(380px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden;
+  border: 0.909px solid var(--hairline-strong); border-radius: 14px; background: var(--sand-bg-elevated); color: var(--sand-text-primary);
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.5); outline: none; animation: pop 0.16s var(--ease); transform-origin: top left; -webkit-app-region: no-drag;
+}
+
+/* Header: title on the left, quiet actions on the right. */
+.notifications-header { display: flex; align-items: center; gap: 4px; flex: none; height: 48px; padding: 0 8px 0 16px; border-bottom: 0.909px solid var(--hairline); }
+.notifications-header h2 { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; }
+.notifications-header__icon { width: 28px; height: 28px; }
+.notifications-header__icon:first-child { margin-left: -8px; }
+.notifications-header__spacer { flex: 1; }
+.notifications-mark-read:hover, .notification-review__actions .text-button:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
+.notifications-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px; }
+
+/* Inbox rows: avatar, who + when, what, and approval state. */
+.notification-list { margin: 0; padding: 0; list-style: none; }
+.notification-row { position: relative; border-radius: 10px; }
+.notification-row + .notification-row { margin-top: 2px; }
+.notification-row:hover, .notification-row:focus-within { background: var(--sand-bg-hover); }
+.notification-item {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 9px 12px 9px 14px; border-radius: 10px;
+  text-align: left; color: inherit;
+}
+.notification-item:focus-visible, .notification-dismiss:focus-visible, .notifications-header button:focus-visible, .notification-review__actions button:focus-visible {
+  outline: 2px solid var(--sand-bg-accent-bright); outline-offset: -2px;
+}
+.notification-item .avatar, .notification-item .notification-avatar-fallback { margin-top: -1px; }
+.notification-item__body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.notification-item__line { display: flex; align-items: baseline; gap: 10px; }
+.notification-item__time { flex: none; font-size: 12px; line-height: 18px; color: var(--sand-text-tertiary); font-variant-numeric: tabular-nums; }
+.notification-item__title {
+  flex: 1; min-width: 0; font-size: 13px; line-height: 18px; color: var(--sand-text-secondary); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.notification-item__title strong { font-weight: 600; color: var(--sand-text-primary); }
+.notification-row.is-unread .notification-item__title { color: var(--sand-text-primary); }
+.notification-unread-dot { position: absolute; left: 5px; top: 16px; width: 6px; height: 6px; border-radius: 9999px; background: var(--sand-bg-accent-bright); }
+
+.notification-status { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; height: 20px; padding: 0 8px; border-radius: 9999px; font-size: 12px; font-weight: 500; line-height: 16px; color: var(--sand-text-tertiary); background: var(--sand-bg-secondary); }
+.notification-status--pending { color: var(--sand-text-yellow-primary); background: var(--sand-text-yellow-quaternary); }
+.notification-status--pending::before { content: ""; width: 6px; height: 6px; border-radius: 9999px; background: currentColor; }
+.notification-status--approved { color: var(--sand-text-success-primary); background: var(--sand-text-success-quaternary); }
+
+/* Dismiss replaces the timestamp while the row is hovered or focused. */
+.notification-dismiss { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; opacity: 0; transition: opacity 0.12s ease-out, background-color 0.12s ease-out; }
+.notification-row:hover .notification-dismiss, .notification-row:focus-within .notification-dismiss { opacity: 1; }
+.notification-row:has(.notification-dismiss):is(:hover, :focus-within) .notification-item__time { visibility: hidden; }
+
+/* Empty inbox. */
+.notifications-empty { display: flex; flex-direction: column; align-items: center; padding: 32px 32px 36px; text-align: center; }
+.notifications-empty__icon { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-bottom: 12px; border-radius: 9999px; background: var(--sand-bg-secondary); color: var(--sand-icon-tertiary); }
+.notifications-empty__title { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; }
+.notifications-empty__text { margin: 4px 0 0; max-width: 240px; font-size: 13px; line-height: 18px; color: var(--sand-text-tertiary); }
+
+/* Review: who sent it, then the request itself. */
+.notification-review { display: flex; flex-direction: column; gap: 14px; padding: 10px 10px 6px; }
+.notification-review__from { display: flex; align-items: flex-start; gap: 10px; padding: 0 2px; }
+.notification-review__from .avatar, .notification-review__from .notification-avatar-fallback { margin-top: -1px; }
+.notification-review__who { flex: 1; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.notification-review__name { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.notification-review__name strong { font-weight: 600; }
+/* The line above already says who is asking for what. */
+.notification-review .question-card__title { display: none; }
+.notification-review__time { font-size: 12px; line-height: 18px; color: var(--sand-text-tertiary); }
+.notification-review__title { margin: 0; font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notification-review__note { margin: 0; font-size: 13px; color: var(--sand-text-tertiary); }
+.notification-review .msg { padding: 0; max-width: 100%; }
+.notification-review .question-card { width: 100%; max-width: 100%; border-radius: 14px; background: var(--sand-bg-secondary); box-shadow: inset 0 0 0 0.909px var(--hairline); }
+.notification-review .question-card__title { color: var(--sand-text-primary); }
+.notification-review .question-card__detail { max-height: 180px; overflow: auto; }
+.notification-review .question-card__actions { flex-wrap: wrap; }
+.notification-review__actions { display: flex; gap: 4px; margin: 0 -6px; padding-top: 10px; border-top: 0.909px solid var(--hairline); }
+
+.notification-avatar-fallback { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: 9999px; background: var(--sand-bg-secondary-hover); color: var(--sand-text-secondary); font-size: 12px; font-weight: 600; }
+.notification-error { margin: 6px 10px; padding: 8px 10px; border-radius: 8px; background: var(--sand-bg-danger-secondary); color: var(--sand-text-danger-primary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .notifications-dropdown { animation: none; } }

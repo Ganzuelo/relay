@@ -138,6 +138,8 @@ function registerIpc() {
   handle('startTask', (...args) => coordinator.startTask(...args as Parameters<Coordinator['startTask']>));
   handle('switchTask', (...args) => coordinator.switchTask(...args as Parameters<Coordinator['switchTask']>));
   handle('saveTaskContext', (...args) => coordinator.saveTaskContext(...args as Parameters<Coordinator['saveTaskContext']>));
+  handle('markNotificationRead', id => coordinator.markNotificationRead(id));
+  handle('dismissNotification', id => coordinator.dismissNotification(id));
   handle('respondApproval', (id, requestId, approve, remember) => coordinator.respondApproval(id, requestId, approve, !!remember));
   handle('resetAppGrants', (botId, connectionId) => coordinator.connections.resetGrants(botId, connectionId));
   handle('updateProvider', (kind, patch) => coordinator.updateProvider(kind, patch));
@@ -210,14 +212,17 @@ function registerIpc() {
   handle('undoMemory', (botId, messageId) => coordinator.undoMemory(botId, messageId));
   coordinator.onEvent(event => {
     win?.webContents.send('event', event);
-    if (event.type === 'notify') notify(event.botId, event.title, event.body);
+    if (event.type === 'notify' && !win?.isFocused()) {
+      if (event.notificationId) win?.webContents.send('event', { type: 'notification-alert', notificationId: event.notificationId });
+      notify(event.botId, event.title, event.body, event.notificationId);
+    }
   });
 }
 
 /** Held until closed or clicked; a garbage-collected Notification loses its click handler. */
 const shown = new Set<Notification>();
-/** An agent's ping (notify_user): a desktop notification that opens its chat, plus a taskbar flash. */
-function notify(botId: string, title: string, body: string) {
+/** Background approval/ping alert; clicking opens the matching inbox item. */
+function notify(botId: string, title: string, body: string, notificationId?: string) {
   if (win && !win.isFocused()) win.flashFrame(true);
   if (!Notification.isSupported()) return;
   // Always silent: the window plays Relay's own chime (if it's on) instead of the system sound.
@@ -228,7 +233,7 @@ function notify(botId: string, title: string, body: string) {
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.show(); win.focus();
-    win.webContents.send('event', { type: 'open-bot', botId });
+    win.webContents.send('event', notificationId ? { type: 'open-notification', notificationId } : { type: 'open-bot', botId });
   });
   n.on('close', () => shown.delete(n));
   n.show();

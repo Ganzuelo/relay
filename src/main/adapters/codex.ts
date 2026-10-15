@@ -294,6 +294,8 @@ function verifyPrivateThread(thread: Json | undefined, home: string, ephemeral: 
   // Fail before inference if a launcher/daemon ignored Relay's storage namespace.
   if (ephemeral && !thread?.path) return;
   if (typeof thread?.path !== 'string') throw new Error('Codex did not confirm a private thread path. Update Codex before continuing.');
-  const relative = path.relative(home, path.resolve(thread.path));
+  // New threads can use DOS paths, while resume reads canonical \\?\ paths from
+  // SQLite. Compare both in the same Windows namespace before checking containment.
+  const relative = path.relative(path.toNamespacedPath(path.resolve(home)), path.toNamespacedPath(path.resolve(thread.path)));
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Codex selected shared history outside Relay. No model request was sent.');
 }

@@ -5,6 +5,8 @@
   "license": "MIT",
   "main": "dist/main/main.cjs",
   "scripts": {
+    "test:notifications": "node scripts/test-notifications.mjs",
+    "test:notifications-ui": "node scripts/test-notifications-ui.cjs",
     "test:chatgpt": "node scripts/test-openai-auth.mjs && node scripts/test-codex-isolation.mjs && node scripts/test-chatgpt-sessions.mjs",
     "test:motion": "node scripts/test-motion.mjs",
     "test:queue-ui": "node scripts/test-queue-ui.cjs",

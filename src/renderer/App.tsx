@@ -83,7 +83,7 @@ export function App() {
   useEffect(() => api().onEvent(e => { if (e.type === 'open-bot') openBot(e.botId); }), [openBot]);
   const soundOn = useRef(true);
   soundOn.current = state?.settings.notificationSound !== false;
-  useEffect(() => api().onEvent(e => { if (e.type === 'notify' && soundOn.current) playChime(); }), []);
+  useEffect(() => api().onEvent(e => { if (e.type === 'notification-alert' && soundOn.current) playChime(); }), []);
 
   // Grok Bot introduces the primary Bot once there is a team to coordinate; shown once, then from Settings.
   const primaryMissing = !!state && state.settings.onboarded && !state.settings.primaryIntroSeen && state.bots.length >= 2

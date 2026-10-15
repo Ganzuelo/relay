@@ -15,6 +15,7 @@ const secretsPath = () => path.join(dir(), 'secrets.json');
 
 export function defaultState(): AppState {
   return {
+    notifications: [],
     projects: [],
     routines: [],
     mcpConnections: [],
@@ -76,6 +77,8 @@ export function loadState(): AppState {
       if (m.tool?.status === 'running') m.tool.status = 'error';
       if (m.approval?.status === 'pending') m.approval.status = 'expired';
     }
+    state.notifications ??= [];
+    for (const n of state.notifications) if (n.approval?.status === 'pending') n.approval.status = 'expired';
     return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return base;

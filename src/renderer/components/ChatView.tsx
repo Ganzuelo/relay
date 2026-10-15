@@ -438,9 +438,19 @@ function PairView({ bot, peer, focus, state, onClose, onOpenBot }: { bot: Bot; p
   );
 }
 
-function ApprovalCard({ message: m, bot }: { message: Message; bot: Bot }) {
+export function ApprovalCard({ message: m, bot, quick = false }: { message: Message; bot: Pick<Bot, 'id' | 'name'>; quick?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const responding = useRef(false);
+  const respond = async (approve: boolean, remember = false) => {
+    if (responding.current) return;
+    responding.current = true; setBusy(true); setError('');
+    try { await api().respondApproval(bot.id, m.approval!.requestId, approve, remember); }
+    catch (err) { setError((err as Error).message); }
+    finally { responding.current = false; setBusy(false); }
+  };
   const a = m.approval!;
-  const label = { pending: '', approved: a.remembered ? (a.rememberLabel ? 'Allowed for this task' : 'Always allowed') : 'Allowed', denied: 'Declined', expired: 'Expired' }[a.status];
+  const label = { pending: '', approved: a.remembered ? (a.rememberLabel ? 'Allowed for this task' : 'Always allowed') : quick ? 'Approved' : 'Allowed', denied: quick ? 'Rejected' : 'Declined', expired: 'Expired' }[a.status];
   return (
     <div className="msg msg--bot">
       <div className="question-card">
@@ -448,11 +458,12 @@ function ApprovalCard({ message: m, bot }: { message: Message; bot: Bot }) {
         <pre className="question-card__detail">{a.detail}</pre>
         {a.status === 'pending' ? (
           <div className="question-card__actions">
-            <button className="pill-button" onClick={() => api().respondApproval(bot.id, a.requestId, false)}>Decline</button>
-            {a.canRemember && <button className="pill-button" title={a.rememberHint ?? `Don't ask again when ${bot.name} uses this read-only tool`} onClick={() => api().respondApproval(bot.id, a.requestId, true, true)}>{a.rememberLabel ?? 'Always allow'}</button>}
-            <button className="pill-button pill-button--primary" onClick={() => api().respondApproval(bot.id, a.requestId, true)}>Allow</button>
+            <button className="pill-button" disabled={busy} onClick={() => void respond(false)}>{quick ? 'Reject' : 'Decline'}</button>
+            {a.canRemember && <button className="pill-button" title={a.rememberHint ?? `Don't ask again when ${bot.name} uses this read-only tool`} disabled={busy} onClick={() => void respond(true, true)}>{a.rememberLabel ?? 'Always allow'}</button>}
+            <button className="pill-button pill-button--primary" disabled={busy} onClick={() => void respond(true)}>{quick ? 'Approve' : 'Allow'}</button>
           </div>
         ) : <span className="status-chip"><span className="status-chip__dot" />{label}</span>}
+        {error && <p role="alert" className="notification-error">{error}</p>}
       </div>
     </div>
   );

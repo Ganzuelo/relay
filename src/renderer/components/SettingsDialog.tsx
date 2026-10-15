@@ -115,7 +115,7 @@ function General({ state, onChoosePrimary }: { state: AppState; onChoosePrimary?
         <h3 className="settings-section__title">Notifications</h3>
         <div className="settings-card">
           <div className="settings-row">
-            <span className="settings-row__stack"><span>Play a sound</span><span className="text-secondary">A short chime when an agent sends you a notification.</span></span>
+            <span className="settings-row__stack"><span>Play a sound</span><span className="text-secondary">A short chime for agent pings and approval requests when Relay is unfocused.</span></span>
             <span className="settings-row__controls">
               <button className="text-button" onClick={playChime}>Preview</button>
               <Toggle ariaLabel="Notification sound" checked={s.notificationSound !== false}

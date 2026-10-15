@@ -35,6 +35,8 @@ const api: RelayApi = {
   startTask: call('startTask') as RelayApi['startTask'],
   switchTask: call('switchTask') as RelayApi['switchTask'],
   saveTaskContext: call('saveTaskContext') as RelayApi['saveTaskContext'],
+  markNotificationRead: call('markNotificationRead') as RelayApi['markNotificationRead'],
+  dismissNotification: call('dismissNotification') as RelayApi['dismissNotification'],
   respondApproval: call('respondApproval') as RelayApi['respondApproval'],
   resetAppGrants: call('resetAppGrants') as RelayApi['resetAppGrants'],
   updateProvider: call('updateProvider') as RelayApi['updateProvider'],

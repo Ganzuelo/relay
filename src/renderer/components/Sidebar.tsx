@@ -1,3 +1,4 @@
+import { NotificationBell } from './Notifications';
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AppState, Bot } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
@@ -106,8 +107,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
         <div className="sidebar__brand" role="img" aria-label="Relay">
           <span className="sidebar__logo"><Icon name="workflow" size={16} /></span>
         </div>
-        {/* Not wired up yet: notifications come later. */}
-        <button className="icon-button icon-button--ghost" aria-label="Notifications" title="Notifications"><Icon name="bell" size={18} /></button>
+        <NotificationBell state={state} onOpenBot={onSelect} />
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
         <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" size={20} /></button>
       </div>

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
 import type { Project, QueueCommand, QueuedMessage, TodoInput, TodoStatus } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
@@ -484,6 +484,15 @@ export class Coordinator implements AgentToolHost {
       if (run.peerRunOf) m.peerRunOf = run.peerRunOf;
     }
     if (i >= 0) list[i] = m; else list.push(m);
+    if (m.approval) {
+      const n = this.state.notifications.find(n => n.messageId === m.id && n.kind === 'approval');
+      if (n) { n.approval = { ...m.approval }; this.publishNotifications(); }
+      else if (m.approval.status === 'pending') this.addNotification({
+        kind: 'approval', botId: m.botId, agentName: this.bot(m.botId).name,
+        title: m.approval.title, body: m.approval.detail, createdAt: m.createdAt,
+        messageId: m.id, sessionId: m.sessionId, approval: { ...m.approval },
+      });
+    }
     this.emit({ type: 'message', message: m });
     this.persist();
   }
@@ -714,6 +723,8 @@ export class Coordinator implements AgentToolHost {
     this.interrupt(botId);
     this.state.bots = this.state.bots.filter(b => b.id !== botId);
     delete this.state.messages[botId];
+    for (const n of this.state.notifications) if (n.botId === botId && n.approval?.status === 'pending') n.approval.status = 'expired';
+    this.publishNotifications();
     this.emit({ type: 'bot-removed', botId });
     this.persist();
   }
@@ -783,8 +794,35 @@ export class Coordinator implements AgentToolHost {
 
   interrupt(botId: string) { const bot = this.bot(botId); try { this.pauseQueue(bot, 'Stopped'); } finally { this.runs.get(botId)?.abort.abort(); } }
 
+  private publishNotifications() {
+    this.emit({ type: 'notifications', notifications: this.state.notifications });
+    this.persist();
+  }
+
+  private addNotification(input: Omit<RelayNotification, 'id'>) {
+    const n = { ...input, id: randomUUID() };
+    this.state.notifications.push(n);
+    this.publishNotifications();
+    this.emit({ type: 'notify', botId: n.botId, title: n.kind === 'approval' ? n.agentName + ' needs approval' : n.agentName, body: n.title, notificationId: n.id });
+    return n;
+  }
+
+  markNotificationRead(id?: string) {
+    for (const n of this.state.notifications) if ((!id || n.id === id) && !n.readAt) n.readAt = Date.now();
+    this.publishNotifications();
+  }
+
+  dismissNotification(id: string) {
+    const n = this.state.notifications.find(n => n.id === id);
+    if (!n || n.approval?.status === 'pending') return;
+    n.dismissedAt = Date.now(); n.readAt ??= Date.now(); this.publishNotifications();
+  }
+
   respondApproval(botId: string, requestId: string, approve: boolean, remember = false) {
-    this.runs.get(botId)?.approvals.get(requestId)?.(approve, remember);
+    const run = this.runs.get(botId);
+    const respond = run?.approvals.get(requestId);
+    if (!respond || run?.abort.signal.aborted) throw new Error('This approval is no longer pending.');
+    respond(approve, remember);
   }
 
   /** Asks the user to approve something an agent wants to do mid-run through Relay's own tools. */
@@ -1102,9 +1140,10 @@ export class Coordinator implements AgentToolHost {
           this.putMessage(m);
           bot.status = 'waiting'; this.putBot(bot);
           const finish = (ok: boolean, keep?: boolean) => {
+            if (m.approval!.status !== 'pending') return;
             run.approvals.delete(requestId);
             if (ok && keep && offer) { this.grantFolder(bot, offer); m.approval!.remembered = true; }
-            m.approval!.status = ok ? 'approved' : 'denied';
+            m.approval!.status = run.abort.signal.aborted ? 'expired' : ok ? 'approved' : 'denied';
             this.putMessage(m);
             bot.status = 'working'; this.putBot(bot);
             resolve(ok);
@@ -1223,8 +1262,8 @@ export class Coordinator implements AgentToolHost {
     run.notifications++;
     run.breakText?.();
     this.putMessage({ id: randomUUID(), botId: agentId, role: 'event', text: `${bot.name} sent you a notification: ${body}`, createdAt: Date.now(), runId: run.id });
-    this.emit({ type: 'notify', botId: agentId, title: bot.name, body });
-    return `Notified ${this.state.settings.userName || 'the user'} with a desktop notification from you (clicking it opens your chat). Don't send another for the same thing.`;
+    this.addNotification({ kind: 'ping', botId: agentId, agentName: bot.name, title: body, body, createdAt: Date.now(), sessionId: bot.activeSessionId });
+    return `Notified ${this.state.settings.userName || 'the user'} in the Relay notification inbox (with a desktop alert when Relay is unfocused). Don't send another for the same thing.`;
   }
 
   // ---- Project task lists: Relay MCP tools list_project_tasks and manage_project_task ----

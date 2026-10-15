@@ -63,7 +63,8 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Handle a retired model (today the vendor error just shows in chat).
 
 ### Not built yet (from the status table)
-- [ ] Notifications (the sidebar bell is a placeholder), Computer tab, voice, file attachments, group chats, avatar Generate/Upload, light theme.
+- [x] Notification bell: approval requests and agent pings, persistent read/dismiss state, quick review dropdown. See [notifications.md](notifications.md).
+- [ ] Computer tab, voice, file attachments, group chats, avatar Generate/Upload, light theme.
 - [ ] Message actions Grok has: reactions, Reply, sidebar sections, Hide from sidebar.
 - [ ] Packaging: installer and exe icon (the `.ico` is ready).
 

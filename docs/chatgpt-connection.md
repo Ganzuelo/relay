@@ -62,6 +62,11 @@ private home. Broken resume transport/auth errors stop the turn; only recognized
 missing-thread errors create a recovery thread. Interrupted turns are failures,
 not completed answers.
 
+On Windows, new-thread paths and resumed SQLite paths can use different spellings
+of the same location (`C:\...` versus `\\?\C:\...`). Relay normalizes both the
+private home and returned path into the Windows namespace before checking
+containment. Outside-home paths remain blocked before inference.
+
 ## Verification and release status
 
 Run `npm run test:chatgpt` for synthetic OAuth/JWT validation, concurrent token
@@ -75,6 +80,13 @@ fresh scratch homes. A complete turn against a loopback Responses fixture sent
 `store:false` and `stream:true`, completed successfully, and persisted one thread
 in private SQLite with zero matching rows in global Codex SQLite. No remote model
 request, real login, refresh, logout or user-profile migration was performed.
+
+A subsequent local-only probe reproduced the follow-up failure: after restarting
+the app-server, `thread/resume` returned a `\\?\` path that the original guard
+incorrectly rejected. With normalization, two turns completed on the same thread
+across separate app-server processes, using two loopback Responses requests and
+no remote inference. The adapter regression suite covers namespaced private
+resumes and rejects outside-home resumes without sending a model request.
 
 Before v1: confirm integration eligibility, complete a real Relay authorization
 with an eligible account, and verify refresh/resume plus absence of new test chats
