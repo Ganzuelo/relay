@@ -19,3 +19,10 @@ export function Modal({ children, onClose, className, ariaLabel }: { children: R
     </div>
   );
 }
+
+/** A dialog, or the same content as a pane inside Settings. */
+export function Shell({ embedded, className, onClose, ariaLabel, children }: { embedded?: boolean; className: string; onClose(): void; ariaLabel: string; children: ReactNode }) {
+  return embedded
+    ? <section className={className + ' is-embedded'} aria-label={ariaLabel}>{children}</section>
+    : <Modal className={className} onClose={onClose} ariaLabel={ariaLabel}>{children}</Modal>;
+}

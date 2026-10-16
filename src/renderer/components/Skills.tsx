@@ -4,7 +4,7 @@ import { MAX_AGENT_SKILLS } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { parseFrontmatterBody } from '../lib/skillText';
 import { Markdown } from '../lib/markdown';
-import { Modal } from './Modal';
+import { Modal, Shell } from './Modal';
 import { Toggle } from './controls';
 
 const originLabel = (s: SkillInfo) =>
@@ -184,7 +184,7 @@ export function SkillViewer({ state, skillId, botId, onClose }: { state: AppStat
 
 type BrowserTab = 'catalog' | 'installed' | 'sources';
 
-export function SkillBrowser({ state, botId, onClose, onView }: { state: AppState; botId?: string; onClose(): void; onView(id: string): void }) {
+export function SkillBrowser({ state, botId, onClose, onView, embedded }: { state: AppState; botId?: string; onClose(): void; onView(id: string): void; embedded?: boolean }) {
   const [tab, setTab] = useState<BrowserTab>('catalog');
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
   const [query, setQuery] = useState('');
@@ -214,7 +214,7 @@ export function SkillBrowser({ state, botId, onClose, onView }: { state: AppStat
   };
 
   return (
-    <Modal className="connect skill-browser" onClose={onClose} ariaLabel="Skills">
+    <Shell embedded={embedded} className="connect skill-browser" onClose={onClose} ariaLabel="Skills">
       <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
       <div className="connect__header">
         <h2 className="connect__title">{bot ? `Add skills to ${bot.name}` : 'Skills'}</h2>
@@ -291,7 +291,7 @@ export function SkillBrowser({ state, botId, onClose, onView }: { state: AppStat
         const entry = entries.find(c => c.key === preview);
         return entry && <CatalogPreview entry={entry} action={installButton(entry)} onClose={() => setPreview(null)} />;
       })()}
-    </Modal>
+    </Shell>
   );
 }
 

@@ -10,8 +10,8 @@ Rejected alternatives: grouping agents under projects (agents jump between group
 
 ## Project row
 
-- **Tile:** 36×36 rounded square, `border-radius: 10px` (matches `ProviderMark`), same size and alignment as `.bot-row__avatar`. A Lucide icon, about 19px and light-coloured, is centred on a tinted background. The square shape tells projects apart from agents, which are round or shaped.
-- **Tint:** the user picks 1 of 8 muted tints. Default: the first tint.
+- **Tile:** 36×36 rounded square, `border-radius: 10px` (matches `ProviderMark`), same size and alignment as `.bot-row__avatar`. A Lucide icon, about 19px and drawn in the project's color, is centred on a muted wash of that color. The square shape tells projects apart from agents, which are round or shaped.
+- **Color:** the same palette as agents (the 11 agent colors plus a custom hex). Default: black, which draws a white icon on gray. Projects saved with the older 8-tint index move to the nearest agent color on load.
 - **Icon:** the user picks from a curated set of about 60 Lucide icons (a grid, no search). Default: `folder`. Add the paths to `src/renderer/lib/icons.tsx` the same way as the existing icons (lucide-static 0.460.0, ISC). Store the icon name on the project. If a saved name is unknown, show `folder`.
 - **Activity dot:** bottom-right corner of the tile, `right: -2px; bottom: -2px`, 10px, with a 2px ring in the row background colour (the ring switches colour on hover and when the row is selected). Colours:
   - green `#30d158`: at least one agent is working on a task in this project
@@ -49,7 +49,7 @@ Opened by clicking a project row. It shows:
 - branches with recent commits (reviewed merges are still stage 4)
 - a **Start task** button: choose an agent, describe the work
 
-Clicking the tile in the header opens the icon and tint picker.
+Clicking the tile in the header opens the icon and color popover (search, icon grid, color swatches). Each pick saves immediately; the sidebar's **Change icon…** opens the same popover.
 
 ## Starting work
 
@@ -65,7 +65,7 @@ Removing a project never touches the folder or git. The confirmation says so. Fo
 
 ## New project dialog
 
-Fields: folder (picker), name (defaults to the folder name), icon and tint (defaults: folder, first tint), and optional instructions. Show validation errors inline (name clash, `@` in the name, folder doesn't exist).
+The **Create project** dialog: the name field with the project's tile at its left (clicking the tile opens the icon and color popover), a source-folder drop zone (drop a folder, or **Add** to pick one; its *this computer ▾* menu switches to cloning from GitHub), a short tip, and optional instructions behind **Add instructions** in the footer. The name defaults to the folder or repository name until edited. Defaults: folder icon, black. Show validation errors inline (name clash, `@` in the name, folder doesn't exist).
 
 ## States
 
@@ -77,7 +77,7 @@ Fields: folder (picker), name (defaults to the folder name), icon and tint (defa
 
 ## Data model
 
-`Project` has `icon: string`, `tint: number`, `pinned: boolean` and `lastActivityAt: number`, with defaults when older saved data is loaded. The preload API has `listProjects`, `createProject`, `updateProject` and `removeProject`. The renderer derives live tasks and dot state from `TaskSession.projectId` and agent status.
+`Project` has `icon: string`, `color: AvatarColor | HexColor`, `pinned: boolean` and `lastActivityAt: number`, with defaults when older saved data is loaded. The preload API has `listProjects`, `createProject`, `updateProject` and `removeProject`. The renderer derives live tasks and dot state from `TaskSession.projectId` and agent status.
 
 ## Known limitation in v1
 

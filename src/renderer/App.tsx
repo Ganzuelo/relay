@@ -6,7 +6,6 @@ import { playChime } from './lib/sound';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { DetailsPanel } from './components/DetailsPanel';
-import { Menu } from './components/Menu';
 import { SettingsDialog, type SettingsSection } from './components/SettingsDialog';
 import { SearchPalette } from './components/SearchPalette';
 import { NewChat } from './components/NewChat';
@@ -29,7 +28,6 @@ export function App() {
   const [creating, setCreating] = useState<{ name: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [overlay, setOverlay] = useState<Overlay>(null);
-  const [accountMenu, setAccountMenu] = useState<HTMLElement | null>(null);
   // Skill dialogs stack above other overlays (the viewer can open from the browser).
   const [skillBrowser, setSkillBrowser] = useState<{ botId?: string } | null>(null);
   const [skillView, setSkillView] = useState<{ id: string; botId?: string } | null>(null);
@@ -120,7 +118,7 @@ export function App() {
         <div className="titlebar" aria-hidden />
       <Sidebar state={state} selectedId={newChat || creating || project ? null : selectedId} onSelect={openBot}
         onSearch={() => setOverlay({ kind: 'search' })} onNewChat={() => { setProjectId(null); setNewChat(true); }}
-        onAccount={setAccountMenu}
+        onSettings={() => setOverlay({ kind: 'settings' })}
         onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog}
         selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
       <main className="main">
@@ -145,18 +143,8 @@ export function App() {
           onBrowseSkills={() => setSkillBrowser({ botId: bot.id })} onViewSkill={id => setSkillView({ id, botId: bot.id })} />
       )}
 
-      {accountMenu && (
-        <Menu anchor={accountMenu} placement="above-start" width={228} onClose={() => setAccountMenu(null)} items={[
-          { icon: 'cpu', label: 'Models', onSelect: () => setOverlay({ kind: 'connect', view: 'providers' }) },
-          { icon: 'plug', label: 'Extensions', onSelect: () => setOverlay({ kind: 'connect', view: 'connectors' }) },
-          { icon: 'cube', label: 'Skills', onSelect: () => setSkillBrowser({}) },
-          { icon: 'brain', label: 'Memory', onSelect: () => setOverlay({ kind: 'settings', section: 'memory' }) },
-          { icon: 'settings-gear', label: 'Settings', onSelect: () => setOverlay({ kind: 'settings' }) },
-          { separator: true },
-          { icon: 'person-add', label: 'New agent', onSelect: () => setCreating({ name: '' }) },
-        ]} />
-      )}
-      {overlay?.kind === 'settings' && <SettingsDialog key={overlay.section ?? 'general'} state={state} initialSection={overlay.section} onClose={() => setOverlay(null)} onChoosePrimary={setPrimaryDialog} />}
+      {overlay?.kind === 'settings' && <SettingsDialog key={overlay.section ?? 'general'} state={state} initialSection={overlay.section} onClose={() => setOverlay(null)} onChoosePrimary={setPrimaryDialog}
+        onViewSkill={id => setSkillView({ id })} />}
       {overlay?.kind === 'search' && <SearchPalette state={state} onOpenBot={openBot} onOpenSettings={() => setOverlay({ kind: 'settings' })} onClose={() => setOverlay(o => (o?.kind === 'search' ? null : o))} />}
       {overlay?.kind === 'connect' && <ConnectDialog key={overlay.view} state={state} view={overlay.view} initial={overlay.initial} onClose={() => setOverlay(null)} />}
       {skillBrowser && <SkillBrowser state={state} botId={skillBrowser.botId} onClose={() => setSkillBrowser(null)} onView={id => setSkillView({ id, botId: skillBrowser.botId })} />}

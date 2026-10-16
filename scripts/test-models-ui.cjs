@@ -82,7 +82,7 @@ async function main() {
   // New connection UI: no OAuth button is clicked and no account credentials are used.
   await evaluate('[...document.querySelectorAll(".change-model button")].find(b=>b.textContent.trim()==="Cancel").click()');
   await evaluate('window.relay.updateProvider("openai",{authMode:"account"})');
-  await click('.account-button');
+  await click('[aria-label="Settings"]');
   await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Models").click()');
   await wait(()=>evaluate('Boolean([...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==="Open OpenAI"))'),'provider cards');
   await click('[aria-label="Open OpenAI"]');

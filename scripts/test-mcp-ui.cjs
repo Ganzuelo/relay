@@ -72,8 +72,8 @@ async function main() {
 
   const state=()=>evaluate('window.relay.getState()');
   const button=text=>evaluate('[...document.querySelectorAll(".connect button")].find(x=>x.textContent.trim()==='+JSON.stringify(text)+').click()');
-  // Extensions opens from the account menu (the footer "Connect Apps" button was removed).
-  const openApps=async()=>{await evaluate('document.querySelector("[aria-label=\\"Open account menu\\"]").click()');await wait(()=>evaluate('Boolean([...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Extensions"))'),'account menu');await evaluate('[...document.querySelectorAll(".menu__label")].find(x=>x.textContent==="Extensions").click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Extensions');};
+  // Extensions is a Settings section; the sidebar's settings button opens Settings.
+  const openApps=async()=>{await evaluate('document.querySelector("[aria-label=\\"Settings\\"]").click()');await wait(()=>evaluate('Boolean([...document.querySelectorAll(".settings__nav-item")].find(x=>x.textContent==="Extensions"))'),'settings');await evaluate('[...document.querySelectorAll(".settings__nav-item")].find(x=>x.textContent==="Extensions").click()');await wait(()=>evaluate('Boolean(document.querySelector(".connect"))'),'Extensions');};
   await openApps();await click('[aria-label="Add custom extension"]');
   await input('[aria-label="Connection name"]','Fixture Notes');
   await input('[aria-label="MCP server URL"]',fixture.url);

@@ -206,7 +206,76 @@ function ProjectRenameField({ project, onDone }: { project: Project; onDone(): v
   );
 }
 
-@@ICONS@@
+const iconLabel = (name: string) => name.replace(/-\d+$/, '').replace(/-/g, ' ');
+
+/** Search, the icon grid and the color swatches. Every pick applies immediately. */
+function IconPicker({ icon, color, onChange }: { icon: string; color: Project['color']; onChange(patch: Pick<ProjectPatch, 'icon' | 'color'>): void }) {
+  const [query, setQuery] = useState('');
+  const current = projectIcon(icon);
+  const q = query.trim().toLowerCase();
+  const icons = q ? PROJECT_ICONS.filter(name => iconLabel(name).includes(q)) : PROJECT_ICONS;
+  return (
+    <div className="icon-picker">
+      <label className="icon-picker__search">
+        <Icon name="search" size={14} />
+        <input autoFocus value={query} placeholder="Search icons" aria-label="Search icons" spellCheck={false} onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && icons.length) { e.preventDefault(); onChange({ icon: icons[0] }); } }} />
+      </label>
+      <div className="icon-picker__grid" role="radiogroup" aria-label="Icon">
+        {icons.map(name => (
+          <button key={name} type="button" role="radio" aria-checked={name === current} aria-label={iconLabel(name)} title={iconLabel(name)}
+            className={'icon-picker__icon' + (name === current ? ' is-selected' : '')} style={name === current ? { color: inkColor(color) } : undefined} onClick={() => onChange({ icon: name })}>
+            <Icon name={name} size={18} strokeWidth={1.75} />
+          </button>
+        ))}
+        {icons.length === 0 && <p className="icon-picker__empty text-tertiary">No icons match “{query.trim()}”.</p>}
+      </div>
+      <div className="icon-picker__divider" />
+      <ColorSwatches className="icon-picker__colors" noun="project color" value={color} onChange={c => onChange({ color: c })} />
+    </div>
+  );
+}
+
+/** The icon picker in a popover beside `anchor`. Closes on an outside press or Escape. */
+function IconPopover({ anchor, icon, color, onChange, onClose }: { anchor: HTMLElement; icon: string; color: Project['color']; onChange(patch: Pick<ProjectPatch, 'icon' | 'color'>): void; onClose(): void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const place = () => {
+      const a = anchor.getBoundingClientRect(), el = ref.current!;
+      const w = el.offsetWidth, h = el.offsetHeight;
+      // Below the anchor, or above it when there's no room.
+      const top = a.bottom + 6 + h > innerHeight - 8 && a.top - 6 - h >= 8 ? a.top - 6 - h : a.bottom + 6;
+      setPos({ left: Math.max(8, Math.min(a.left, innerWidth - w - 8)), top: Math.max(8, Math.min(top, innerHeight - h - 8)) });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(ref.current!);
+    window.addEventListener('resize', place);
+    return () => { observer.disconnect(); window.removeEventListener('resize', place); };
+  }, [anchor]);
+  useEffect(() => {
+    const down = (e: globalThis.MouseEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) onClose(); };
+    // `.menu` on the popover keeps an open dialog underneath from also closing on this Escape.
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); anchor.focus(); } };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
+  }, [anchor, onClose]);
+  return (
+    <div ref={ref} className="menu icon-popover" role="dialog" aria-label="Icon and color" style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}>
+      <IconPicker icon={icon} color={color} onChange={onChange} />
+    </div>
+  );
+}
+
+/** Restyles a saved project from the sidebar or its page; each pick saves straight away. */
+function ProjectIconPopover({ project, anchor, onClose }: { project: Project | undefined; anchor: HTMLElement; onClose(): void }) {
+  useEffect(() => { if (!project) onClose(); }, [project, onClose]);
+  if (!project) return null;
+  return <IconPopover anchor={anchor} icon={project.icon} color={project.color} onClose={onClose}
+    onChange={patch => { api().updateProject(project.id, patch).catch(() => {}); }} />;
+}
 
 /** Project instructions and whether agents may edit the folder's AGENTS.md/CLAUDE.md, opened from the page header. */
 function InstructionsDialog({ project, onClose }: { project: Project; onClose(): void }) {
@@ -261,7 +330,205 @@ function errorField(message: string): 'name' | 'path' | 'instructions' | 'form' 
   return 'form';
 }
 
-@@DIALOG@@
+type Source = 'folder' | 'clone';
+const SOURCES: Record<Source, { lead: string; place: string; label: string; icon: 'display' | 'git-branch' }> = {
+  folder: { lead: 'Add a folder on', place: 'this computer', label: 'This computer', icon: 'display' },
+  clone: { lead: 'Clone a repository from', place: 'GitHub', label: 'GitHub', icon: 'git-branch' },
+};
+
+export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCreated(id: string): void }) {
+  const [form, setForm] = useState<Required<ProjectInput>>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', color: 'black' });
+  const [nameEdited, setNameEdited] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'repo' | 'instructions' | 'form', string>>>({});
+  const [saving, setSaving] = useState(false);
+  // Git refused the folder's repository because another account owns it; the user can trust it and retry.
+  const [trustable, setTrustable] = useState(false);
+  // Start from a folder on disk, or clone a repository into a new folder first.
+  const [source, setSource] = useState<Source>('folder');
+  const [sourceMenu, setSourceMenu] = useState<HTMLElement | null>(null);
+  const [repo, setRepo] = useState('');
+  const [parent, setParent] = useState('');
+  const [cloning, setCloning] = useState(false);
+  const [styling, setStyling] = useState<HTMLElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [showInstructions, setShowInstructions] = useState(false);
+  const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
+  const repoName = (text: string) => text.trim().replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '') ?? '';
+  const target = source === 'clone' && parent && repoName(repo) ? `${parent.replace(/[\\/]+$/, '')}\\${repoName(repo)}` : '';
+
+  const applyFolder = (folder: string) => {
+    set({ path: folder, ...(nameEdited ? {} : { name: folderName(folder).slice(0, 40) }) });
+    setErrors(e => ({ ...e, path: undefined, ...(nameEdited ? {} : { name: undefined }) }));
+    setTrustable(false);
+  };
+  const choose = async () => {
+    const folder = await api().chooseDirectory();
+    if (folder) applyFolder(folder);
+  };
+  const chooseParent = async () => {
+    const folder = await api().chooseDirectory();
+    if (folder) { setParent(folder); setErrors(x => ({ ...x, path: undefined })); }
+  };
+  const pickSource = (next: Source) => { setSource(next); setErrors({}); setTrustable(false); };
+
+  // A folder dropped on the zone is the project folder, or in clone mode where the clone goes.
+  const isFileDrag = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+  const drop = (e: DragEvent) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault(); setDragging(false);
+    if (saving) return;
+    const item = Array.from(e.dataTransfer.items).find(i => i.kind === 'file');
+    const file = e.dataTransfer.files[0];
+    const folder = file && item?.webkitGetAsEntry()?.isDirectory ? api().pathForFile(file) : '';
+    if (!folder) { setErrors(x => ({ ...x, path: 'Drop a folder, not a file.' })); return; }
+    if (source === 'clone') { setParent(folder); setErrors(x => ({ ...x, path: undefined })); }
+    else applyFolder(folder);
+  };
+
+  const trust = () => {
+    setSaving(true);
+    api().trustRepository(form.path).then(create, e => { setSaving(false); setErrors({ path: cleanError(e) }); });
+  };
+  const nameProblem = (name: string) => name.includes('@') ? 'Project names can’t contain @.' : '';
+  const create = async () => {
+    setTrustable(false);
+    const name = form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.';
+    let folder = form.path;
+    if (source === 'clone') {
+      const local = { repo: repo.trim() ? undefined : 'Enter a repository.', path: parent ? undefined : 'Choose where to put it.', name };
+      if (local.repo || local.path || local.name) { setErrors(local); return; }
+      setSaving(true); setCloning(true);
+      try {
+        folder = await api().cloneRepository(repo, parent);
+        // The clone is done; from here on it's an ordinary local folder.
+        setSource('folder'); set({ path: folder });
+      } catch (e) {
+        setSaving(false); setCloning(false);
+        setErrors({ repo: cleanError(e) });
+        return;
+      }
+      setCloning(false);
+    } else {
+      const local = { path: form.path ? undefined : 'Add a folder.', name };
+      if (local.path || local.name) { setErrors(local); return; }
+      setSaving(true);
+    }
+    api().createProject({ ...form, path: folder, name: form.name.trim() }).then(p => onCreated(p.id), e => {
+      setSaving(false);
+      const message = cleanError(e);
+      setTrustable(/doesn’t trust this repository/.test(message));
+      const field = errorField(message);
+      if (field === 'instructions') setShowInstructions(true);
+      setErrors({ [field]: /ENOENT|no such file/i.test(message) ? 'This folder doesn’t exist.' : message });
+    });
+  };
+
+  const sourcePicker = (
+    <span className="project-drop__lead">
+      {SOURCES[source].lead}
+      <button type="button" className="project-drop__source" disabled={saving} aria-haspopup="menu" aria-expanded={!!sourceMenu}
+        onClick={e => setSourceMenu(sourceMenu ? null : e.currentTarget)}>
+        {SOURCES[source].place}<Icon name="chevron-down" size={12} />
+      </button>
+    </span>
+  );
+
+  return (
+    <Modal className="project-create" onClose={onClose} ariaLabel="Create project">
+      <div className="project-create__head">
+        <h2 className="project-create__title">Create project</h2>
+        <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button>
+      </div>
+
+      <label className="project-create__label" htmlFor="project-name">Project name</label>
+      <div className={'project-name' + (errors.name ? ' is-invalid' : '')}>
+        <ProjectTile project={form} size={28} label="Choose icon and color" expanded={!!styling} onClick={e => setStyling(styling ? null : e.currentTarget)} />
+        <input id="project-name" className="project-name__input" value={form.name} maxLength={40} autoFocus aria-invalid={!!errors.name} placeholder="Project name" spellCheck={false}
+          onChange={e => { set({ name: e.target.value }); setNameEdited(true); setErrors(x => ({ ...x, name: nameProblem(e.target.value) || undefined })); }}
+          onKeyDown={e => { if (e.key === 'Enter' && !saving) void create(); }} />
+      </div>
+      {errors.name && <span className="project-field__error" role="alert">{errors.name}</span>}
+
+      <span className="project-create__label">Source folder</span>
+      <div className={'project-drop' + (dragging ? ' is-over' : '') + (errors.path || errors.repo ? ' is-invalid' : '')}
+        onDragEnter={e => { if (isFileDrag(e)) { e.preventDefault(); setDragging(true); } }}
+        onDragOver={e => { if (isFileDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+        onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+        onDrop={drop}>
+        {source === 'folder' && form.path ? (
+          <div className="project-drop__chosen">
+            <Icon name="folder" size={18} />
+            <span className="project-drop__text">
+              <span className="project-drop__name">{folderName(form.path)}</span>
+              <span className="project-drop__path" title={form.path}>{form.path}</span>
+            </span>
+            <button type="button" className="text-button" disabled={saving} onClick={choose}>Change</button>
+            <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="Remove folder" disabled={saving}
+              onClick={() => { set({ path: '' }); setTrustable(false); setErrors(x => ({ ...x, path: undefined })); }}><Icon name="close" size={14} /></button>
+          </div>
+        ) : source === 'folder' ? (
+          <div className="project-drop__empty">
+            {sourcePicker}
+            <button type="button" className="project-drop__add" onClick={choose}><Icon name="folder-open" size={14} />Add</button>
+            <span className="project-drop__hint">or drop a folder here</span>
+          </div>
+        ) : (
+          <div className="project-drop__clone">
+            {sourcePicker}
+            <input className={'field' + (errors.repo ? ' is-invalid' : '')} value={repo} spellCheck={false} placeholder="owner/repo or https://github.com/owner/repo"
+              aria-label="Repository" aria-invalid={!!errors.repo} disabled={saving}
+              onChange={e => {
+                setRepo(e.target.value); setErrors(x => ({ ...x, repo: undefined }));
+                if (!nameEdited) set({ name: repoName(e.target.value).slice(0, 40) });
+              }} />
+            {errors.repo && <span className="project-field__error" role="alert">{errors.repo}</span>}
+            <span className="project-drop__into">
+              <span className="text-secondary">Clone into</span>
+              <span className={'project-drop__path' + (parent ? '' : ' is-empty')} title={parent}>{parent || 'a folder you choose or drop here'}</span>
+              <button type="button" className="text-button" disabled={saving} onClick={chooseParent}>{parent ? 'Change' : 'Choose…'}</button>
+            </span>
+            {target && !errors.path && <span className="text-tertiary project-field__hint">Creates {target}</span>}
+          </div>
+        )}
+      </div>
+      {errors.path && <span className="project-field__error" role="alert">{errors.path}</span>}
+      {trustable && (
+        <span className="project-field__row">
+          <span className="text-tertiary">Trusting it adds the folder to Git’s safe.directory list for your account.</span>
+          <button type="button" className="pill-button pill-button--small" disabled={saving} onClick={trust}>Trust folder</button>
+        </span>
+      )}
+
+      {showInstructions && (
+        <>
+          <label className="project-create__label" htmlFor="project-instructions">Instructions</label>
+          <textarea id="project-instructions" className={'field field--area' + (errors.instructions ? ' is-invalid' : '')} value={form.instructions} maxLength={8000} rows={3}
+            autoFocus={!form.instructions} placeholder="What agents should know when working in this folder" onChange={e => set({ instructions: e.target.value })} />
+          {errors.instructions && <span className="project-field__error" role="alert">{errors.instructions}</span>}
+        </>
+      )}
+
+      <div className="project-create__tip">
+        <Icon name="lightbulb" size={16} />
+        <p>Projects keep an agent’s tasks, docs and Git history around one folder. Agents follow the project’s instructions whenever they work in it.</p>
+      </div>
+
+      {errors.form && <p className="confirm-dialog__error" role="alert">{errors.form}</p>}
+      <div className="project-create__foot">
+        <button type="button" className="text-button" aria-expanded={showInstructions} onClick={() => setShowInstructions(v => !v)}>
+          {showInstructions ? 'Hide instructions' : form.instructions ? 'Instructions' : 'Add instructions'}<Icon name={showInstructions ? 'chevron-down' : 'chevron-right'} size={12} />
+        </button>
+        <button className="pill-button pill-button--primary" disabled={saving} onClick={() => { void create(); }}>
+          {cloning ? 'Cloning…' : source === 'clone' ? 'Clone and create' : 'Create project'}
+        </button>
+      </div>
+
+      {sourceMenu && <Menu anchor={sourceMenu} placement="below-start" className="context-menu" width={200} onClose={() => setSourceMenu(null)}
+        items={(Object.keys(SOURCES) as Source[]).map(key => ({ icon: SOURCES[key].icon, label: SOURCES[key].label, trailing: key === source ? '✓' : undefined, onSelect: () => pickSource(key) }))} />}
+      {styling && <IconPopover anchor={styling} icon={form.icon} color={form.color} onChange={set} onClose={() => setStyling(null)} />}
+    </Modal>
+  );
+}
 
 interface PageProps {
   state: AppState;

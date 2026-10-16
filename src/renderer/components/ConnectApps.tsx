@@ -4,7 +4,7 @@ import { ACCOUNT_PROVIDERS, RUNTIME_INFO } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { providerConnected, usesAccount } from '../lib/providers';
 import { Select } from './controls';
-import { Modal } from './Modal';
+import { Modal, Shell } from './Modal';
 import { McpCards, McpDetail, presetFor } from './McpConnections';
 import { ProviderMark } from './Sidebar';
 
@@ -19,8 +19,11 @@ const DOCS: Record<RuntimeKind, string> = {
 
 export type ConnectView = 'providers' | 'connectors';
 
-/** Models (agent runtimes and model providers; view id 'providers') or Extensions (MCP services; view id 'connectors'), each opened from the account menu. */
-export function ConnectDialog({ state, view, onClose, initial }: { state: AppState; view: ConnectView; onClose(): void; initial?: RuntimeKind }) {
+/**
+ * Models (agent runtimes and model providers; view id 'providers') or Extensions (MCP services; view id 'connectors'),
+ * as Settings sections (`embedded`), or as a dialog when opened for one runtime (onboarding, an agent's model setup).
+ */
+export function ConnectDialog({ state, view, onClose, initial, embedded }: { state: AppState; view: ConnectView; onClose(): void; initial?: RuntimeKind; embedded?: boolean }) {
   const [detail, setDetail] = useState<RuntimeKind | null>(initial ?? null);
   const [mcpDetail, setMcpDetail] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -32,7 +35,7 @@ export function ConnectDialog({ state, view, onClose, initial }: { state: AppSta
   const connectedCount = view === 'providers' ? connected.length : state.mcpConnections.filter(c => c.status === 'connected').length;
 
   return (
-    <Modal className={"connect" + (view === 'connectors' ? ' connect--extensions' : '')} onClose={onClose} ariaLabel={title}>
+    <Shell embedded={embedded} className={"connect" + (view === 'connectors' ? ' connect--extensions' : '')} onClose={onClose} ariaLabel={title}>
       {mcpDetail ? (() => {
         const connection = state.mcpConnections.find(c => c.id === mcpDetail);
         const preset = presetFor(mcpDetail.startsWith('preset:') ? mcpDetail.slice(7) : connection?.presetId);
@@ -84,10 +87,9 @@ export function ConnectDialog({ state, view, onClose, initial }: { state: AppSta
           </div>
         </>
       )}
-    </Modal>
+    </Shell>
   );
 }
-
 function Detail({ state, kind, onBack, onClose }: { state: AppState; kind: RuntimeKind; onBack(): void; onClose(): void }) {
   const info = RUNTIME_INFO[kind];
   return (

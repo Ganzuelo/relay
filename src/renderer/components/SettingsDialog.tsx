@@ -8,19 +8,28 @@ import { RolesSettings } from './Roles';
 import { BotAvatar } from './BotAvatar';
 import { UserAvatarPicker } from './UserAvatar';
 import { MemorySettings } from './Memory';
+import { ConnectDialog } from './ConnectApps';
+import { SkillBrowser } from './Skills';
 
-export type SettingsSection = 'general' | 'roles' | 'memory' | 'computer' | 'updates';
+export type SettingsSection = 'general' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'updates';
 type Section = SettingsSection;
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'general', label: 'General', icon: 'gear' },
+  { id: 'models', label: 'Models', icon: 'cpu' },
+  { id: 'extensions', label: 'Extensions', icon: 'plug' },
+  { id: 'skills', label: 'Skills', icon: 'cube' },
   { id: 'roles', label: 'Roles', icon: 'person-add' },
   { id: 'memory', label: 'Memory', icon: 'brain' },
   { id: 'computer', label: 'Computer', icon: 'display' },
   { id: 'updates', label: 'Updates', icon: 'cloud-download' },
 ];
 
-export function SettingsDialog({ state, onClose, onChoosePrimary, initialSection }: { state: AppState; onClose(): void; onChoosePrimary?(mode: 'intro' | 'choose'): void; initialSection?: Section }) {
+/** Sections that bring their own header, search and close button (they also open as dialogs elsewhere). */
+const PANES = new Set<Section>(['models', 'extensions', 'skills']);
+
+export function SettingsDialog({ state, onClose, onChoosePrimary, onViewSkill, initialSection }: { state: AppState; onClose(): void; onChoosePrimary?(mode: 'intro' | 'choose'): void; onViewSkill?(id: string): void; initialSection?: Section }) {
   const [section, setSection] = useState<Section>(initialSection ?? 'general');
+  const pane = PANES.has(section);
   return (
     <Modal className="settings" onClose={onClose} ariaLabel="Relay settings">
       <nav className="settings__nav" aria-label="Settings sections">
@@ -30,9 +39,12 @@ export function SettingsDialog({ state, onClose, onChoosePrimary, initialSection
           </button>
         ))}
       </nav>
-      <div className="settings__content">
-        <button className="settings__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
-        <h2 className="settings__title">{SECTIONS.find(s => s.id === section)!.label}</h2>
+      <div className={'settings__content' + (pane ? ' settings__content--pane' : '')}>
+        {!pane && <button className="settings__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>}
+        {!pane && <h2 className="settings__title">{SECTIONS.find(s => s.id === section)!.label}</h2>}
+        {section === 'models' && <ConnectDialog embedded state={state} view="providers" onClose={onClose} />}
+        {section === 'extensions' && <ConnectDialog embedded state={state} view="connectors" onClose={onClose} />}
+        {section === 'skills' && <SkillBrowser embedded state={state} onClose={onClose} onView={id => onViewSkill?.(id)} />}
         {section === 'general' && <General state={state} onChoosePrimary={onChoosePrimary} />}
         {section === 'roles' && <RolesSettings state={state} />}
         {section === 'memory' && <MemorySettings state={state} />}

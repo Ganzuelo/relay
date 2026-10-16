@@ -29,7 +29,7 @@ interface Props {
   onSelect(id: string): void;
   onSearch(): void;
   onNewChat(): void;
-  onAccount(anchor: HTMLElement): void;
+  onSettings(): void;
   /** Mark an agent unread; the open chat keeps it unread until the user opens it again. */
   onMarkUnread(id: string): void;
   onChoosePrimary(mode: 'intro' | 'choose'): void;
@@ -42,7 +42,7 @@ interface Props {
 
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAccount, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
   // Grok Bot pins the primary Bot; pinned agents follow it, then the rest by recent activity.
   const primary = state.settings.primaryAgentId;
   const rank = (b: Bot) => (b.id === primary ? 2 : b.pinned ? 1 : 0);
@@ -166,13 +166,14 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onAc
         <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
       </div>
       <div className="sidebar__footer">
-        <button className="account-button" aria-label="Open account menu" onClick={e => onAccount(e.currentTarget)}>
+        <div className="account-button">
           <UserAvatar settings={state.settings} size={36} />
           <span className="account-button__text">
             <span className="account-button__name">{state.settings.userName || 'You'}</span>
             {state.settings.userOrg && <span className="account-button__org">{state.settings.userOrg}</span>}
           </span>
-        </button>
+        </div>
+        <button className="icon-button icon-button--ghost sidebar__settings" aria-label="Settings" title="Settings (Ctrl+,)" onClick={onSettings}><Icon name="settings-gear" size={18} /></button>
       </div>
       {menu && menuBot && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={220}
         items={items(menuBot)} onClose={() => {

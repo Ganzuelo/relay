@@ -1,6 +1,6 @@
 # Connecting services to Relay
 
-MCP connections are called **Extensions** in the app (account menu › Extensions, plug icon; internally still MCP connections, view id `connectors`). Open **Extensions › Add custom extension**. Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection.
+MCP connections are called **Extensions** in the app (Settings › Extensions, plug icon; internally still MCP connections, view id `connectors`). Open **Extensions › Add custom extension**. Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection.
 
 ## Suggested services
 
