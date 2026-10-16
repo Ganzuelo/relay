@@ -8,6 +8,7 @@ import { ColorSwatches } from './ColorPicker';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { Select } from './controls';
+import { SidebarSection } from './SidebarSection';
 import { ProjectDocs, ProjectGitSection, ProjectTodos, useProjectGit } from './ProjectPanels';
 
 const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
@@ -102,11 +103,10 @@ export function ProjectsSection({ state, selectedProjectId, missing, onOpenProje
   const menuProject = menu && state.projects.find(p => p.id === menu.projectId);
 
   return (
-    <section className="sidebar__section" aria-label="Projects">
-      <div className="sidebar__section-header">
-        <h2 className="sidebar__section-title">Projects</h2>
-        <button className="icon-button icon-button--ghost icon-button--small" aria-label="New project" title="New project" onClick={() => setCreating(true)}><Icon name="plus" size={16} /></button>
-      </div>
+    <>
+      <SidebarSection name="Projects" storageKey="relay.sidebar.projects.collapsed" action={
+        <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="New project" title="New project" onClick={() => setCreating(true)}><Icon name="plus" size={16} /></button>
+      }>
       {projects.map((project, i) => {
         // A hairline separates pinned projects from the rest, as for agents.
         const divider = project.pinned && i < projects.length - 1 && !projects[i + 1].pinned ? <div className="sidebar__divider" role="separator" /> : null;
@@ -164,6 +164,7 @@ export function ProjectsSection({ state, selectedProjectId, missing, onOpenProje
         );
       })}
       {projects.length === 0 && <p className="sidebar__hint">Group work on a folder. Press + to add a project.</p>}
+      </SidebarSection>
       {menu && menuProject && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={220}
         items={items(menuProject)} onClose={() => {
           const anchor = menu.anchor;
@@ -173,7 +174,7 @@ export function ProjectsSection({ state, selectedProjectId, missing, onOpenProje
       {picking && <ProjectIconPopover project={state.projects.find(p => p.id === picking.projectId)} anchor={picking.anchor} onClose={() => setPicking(null)} />}
       {removing && <RemoveProjectDialog project={removing} onClose={() => setRemoving(null)} />}
       {creating && <NewProjectDialog onClose={() => setCreating(false)} onCreated={id => { setCreating(false); onOpenProject(id); }} />}
-    </section>
+    </>
   );
 }
 

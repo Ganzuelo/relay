@@ -35,6 +35,10 @@ function reduce(state: AppState | null, action: Action): AppState | null {
       const list = state.messages[e.botId] ?? [];
       return { ...state, messages: { ...state.messages, [e.botId]: list.map(m => (m.id === e.messageId ? { ...m, text: m.text + e.delta } : m)) } };
     }
+    case 'message-removed': {
+      const list = state.messages[e.botId];
+      return list ? { ...state, messages: { ...state.messages, [e.botId]: list.filter(m => m.id !== e.messageId) } } : state;
+    }
     case 'providers': return { ...state, providers: e.providers };
     case 'runtimes': return { ...state, runtimes: e.runtimes };
     case 'accounts': return { ...state, accounts: e.accounts };

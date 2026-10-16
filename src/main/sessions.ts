@@ -21,6 +21,7 @@ export function configuration(bot: Bot, state: AppState): string {
   const task = bot.sessions?.find(s => s.id === bot.activeSessionId);
   const project = state.projects?.find(p => p.id === task?.projectId);
   const projectConfig = task?.projectId ? [task.projectId, project?.path, project?.instructions, project?.instructionFilePolicy, task.workspace?.executionPath] : undefined;
+  // Index 5 is the agent permission mode. `permissionsOnlyChange` depends on that position.
   return JSON.stringify([bot.runtime, bot.model, bot.cwd, bot.instructions, bot.role, bot.permissions, bot.mcpConnectionIds?.map(id => { const c = state.mcpConnections.find(c => c.id === id); return [id, c?.enabled, c?.transport, c?.url, c?.command, c?.args]; }),
     provider?.authMode ?? 'account', provider?.baseUrl, provider?.protocol, provider?.defaultModel, ...(projectConfig ? [projectConfig] : []),
     ...(usesChatGPT(bot, state) ? [{ chatgptRegistration: state.accounts.openai.registrationId ?? null, namespace: 'relay-codex-v1' }] : [])]);
@@ -48,6 +49,23 @@ export function initializeSessions(state: AppState) {
     for (const message of state.messages[bot.id] ?? []) message.sessionId ??= bot.activeSessionId;
   }
 }
+/** Position of the agent permission mode in the fingerprint array from `configuration`. */
+const PERMISSION_FINGERPRINT_INDEX = 5;
+
+/** True when two fingerprints differ only by the agent's permission mode. The task and vendor thread can continue. */
+export function permissionsOnlyChange(previous: string, next: string): boolean {
+  if (previous === next) return false;
+  try {
+    const previousConfig = JSON.parse(previous);
+    const nextConfig = JSON.parse(next);
+    if (!Array.isArray(previousConfig) || !Array.isArray(nextConfig) || previousConfig.length !== nextConfig.length) return false;
+    previousConfig[PERMISSION_FINGERPRINT_INDEX] = nextConfig[PERMISSION_FINGERPRINT_INDEX];
+    return JSON.stringify(previousConfig) === JSON.stringify(nextConfig);
+  } catch {
+    return false;
+  }
+}
+
 /** The parts of a configuration fingerprint that decide which model answers: runtime, model, provider sign-in mode
  * and, for "Default", the provider's default model. Conversation never carries across an engine change. */
 export function engineOf(config: string): string {

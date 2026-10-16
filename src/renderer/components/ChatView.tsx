@@ -7,6 +7,7 @@ import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
+import { FormCardView, TableCardView } from './DataCards';
 import { MemoryCard, MemoryEditor } from './Memory';
 import { Modal } from './Modal';
 import { accentFill, accentText, api, dayLabel, Icon, inkColor, neutralAccent } from '../lib/ui';
@@ -155,11 +156,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
         <div className="transcript__inner" ref={inner}>{items}</div>
       </div>
       <div className="chat__composer" inert={!!pair}>
-        {(bot.runtime === 'codex' || bot.runtime === 'openai') && <div className="chat__billing">
-          {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey'
-            ? 'Using API key · billed separately'
-            : <>{state.accounts.openai.planEnabled ? `Using ChatGPT plan · ${state.accounts.openai.email ?? 'connected account'}` : 'Connect ChatGPT to Relay in Models'} · <a href="https://chatgpt.com/#settings/Usage">Manage usage</a></>}
-        </div>}
+        {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
         <Composer key={place} bot={bot} agents={state.bots.filter(b => b.id !== bot.id)} spellcheck={spellcheck} neutral={neutral} />
       </div>
       {pair && <PairView key={pair.peer.id + (pair.focus ?? '')} bot={bot} peer={pair.peer} focus={pair.focus} state={state} onClose={closePair} onOpenBot={onOpenBot} />}
@@ -210,6 +207,10 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       return <SkillProposalCard state={state} message={m} onView={onViewSkill} />;
     case 'ui':
       return m.ui ? <UiViewCard message={m} bot={bot} /> : null;
+    case 'table':
+      return m.table ? <TableCardView message={m} /> : null;
+    case 'form':
+      return m.form ? <FormCardView message={m} bot={bot} messages={state.messages[bot.id] ?? []} /> : null;
     case 'memory':
       return m.memory ? <MemoryCard message={m} bot={bot} onReview={onReviewMemory} /> : null;
     case 'question':
@@ -231,6 +232,10 @@ function displayTool(t: NonNullable<Message['tool']>) {
   if (!relay) return t;
   // The arguments are the view's HTML; never dump them into the card.
   if (relay[1] === 'render_ui') return { ...t, name: t.status === 'error' ? "Couldn't build the view" : 'Building an interactive view…', detail: '', output: t.status === 'error' ? t.output : undefined };
+  if (relay[1] === 'show_table' || relay[1] === 'show_form') {
+    const what = relay[1] === 'show_table' ? 'table' : 'form';
+    return { ...t, name: t.status === 'error' ? `Couldn't show the ${what}` : `Preparing a ${what}…`, detail: '', output: t.status === 'error' ? t.output : undefined };
+  }
   let detail = t.detail;
   try { const a = JSON.parse(t.detail); detail = [a.tool ?? a.name, a.file].filter(Boolean).join(' · ') || ''; } catch { /* keep raw */ }
   return { ...t, name: RELAY_TOOL_LABELS[relay[1]] ?? relay[1], detail };
@@ -547,6 +552,18 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
     window.addEventListener('relay-attachments', update);
     return () => window.removeEventListener('relay-attachments', update);
   }, [attachmentKey]);
+
+  // Other parts of the chat can start a message for the user to finish (e.g. "Ask for changes" on a view).
+  useEffect(() => {
+    const compose = (e: Event) => {
+      const { botId, text: start } = (e as CustomEvent<{ botId: string; text: string }>).detail;
+      if (botId !== bot.id) return;
+      setText(start);
+      requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(start.length, start.length); } });
+    };
+    window.addEventListener('relay-compose', compose);
+    return () => window.removeEventListener('relay-compose', compose);
+  });
 
   // Listen on the whole conversation, including the transcript; normal text drags keep their browser behavior.
   useEffect(() => {

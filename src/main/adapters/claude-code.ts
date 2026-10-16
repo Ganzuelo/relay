@@ -5,6 +5,11 @@ import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
 import { autoApprovalReason, OUTSIDE_FOLDER, suggestedFolder, writeTarget } from '../risk';
 import { SETUP_TOOL_NAMES } from '../setup';
 import { anthropicContent } from '../attachments';
+import { uiDraft } from '../intelligentUi';
+
+const RENDER_UI = 'mcp__relay__render_ui';
+/** How often a streaming view is re-parsed and redrawn. */
+const UI_DRAFT_MS = 120;
 
 // The SDK is ESM-only; load it lazily from the CommonJS main bundle.
 const loadSdk = () => import('@anthropic-ai/claude-agent-sdk');
@@ -131,6 +136,9 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
 
   const toolNames = new Map<string, { name: string; detail: string }>();
   let streamedText = false;
+  // render_ui calls being written, by content block index: the input JSON so far, re-parsed at most every UI_DRAFT_MS.
+  const views = new Map<number, { id: string; json: string; shownAt: number }>();
+  const showView = (v: { id: string; json: string; shownAt: number }) => { v.shownAt = Date.now(); ctx.emit({ type: 'ui-draft', id: v.id, draft: uiDraft(v.json) }); };
   for await (const msg of q) {
     switch (msg.type) {
       case 'system':
@@ -141,6 +149,13 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
         const ev = msg.event;
         if (msg.parent_tool_use_id) break; // subagent output stays inside its tool card
         if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') { ctx.emit({ type: 'text-delta', text: ev.delta.text }); streamedText = true; }
+        if (ev.type === 'content_block_start' && ev.content_block.type === 'tool_use' && ev.content_block.name === RENDER_UI) views.set(ev.index, { id: ev.content_block.id, json: '', shownAt: 0 });
+        const view = 'index' in ev ? views.get(ev.index) : undefined;
+        if (view && ev.type === 'content_block_delta' && ev.delta.type === 'input_json_delta') {
+          view.json += ev.delta.partial_json;
+          if (Date.now() - view.shownAt >= UI_DRAFT_MS) showView(view);
+        }
+        if (view && ev.type === 'content_block_stop') { showView(view); views.delete(ev.index); }
         break;
       }
       case 'assistant': {

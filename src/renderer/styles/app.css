@@ -135,8 +135,14 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
 
 /* Projects section: square tiles tell projects apart from agents, whose avatars are round or shaped. */
 .sidebar__section { display: flex; flex-direction: column; gap: 4px; flex: none; margin-top: 12px; }
-.sidebar__section-header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 2px 0 8px; }
-.sidebar__section-title { margin: 0; font-size: 11px; font-weight: 600; line-height: 16px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sand-text-tertiary); }
+.sidebar__section:first-child { margin-top: 0; }
+.sidebar__section-header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 2px; }
+.sidebar__section-title { flex: 1; min-width: 0; margin: 0; font-size: 11px; font-weight: 600; line-height: 16px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sand-text-tertiary); }
+.sidebar__section-toggle { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 6px; border-radius: 6px; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; }
+.sidebar__section-toggle:hover { background: var(--sand-bg-hover); color: var(--sand-text-secondary); }
+.sidebar__section-toggle:focus-visible { outline: 2px solid var(--sand-border-focus-primary); outline-offset: -2px; }
+.sidebar__section-content { display: flex; flex-direction: column; gap: 4px; }
+.sidebar__section-content[hidden] { display: none; }
 .icon-button--small { width: 26px; height: 26px; }
 .sidebar__hint { margin: 0; padding: 4px 8px 8px; font-size: 13px; line-height: 18px; color: var(--sand-text-tertiary); }
 .project-tile {
@@ -207,10 +213,11 @@ button.project-tile:hover { filter: brightness(1.15); }
 
 /* ---------- Chat ---------- */
 .chat { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
-.chat-drop-overlay { position: absolute; inset: 8px; z-index: 40; pointer-events: none; border: 2px dashed var(--chat-accent); border-radius: 20px; background: color-mix(in srgb, var(--sand-fill-bubble-agent) 94%, transparent); display: grid; place-items: center; }
-.chat-drop-overlay > div { display: flex; align-items: center; flex-direction: column; gap: 12px; color: var(--sand-text-primary); }
-.chat-drop-overlay strong { font-size: 22px; }
-.chat-drop-overlay span, .attachment-status { font-size: 13px; color: var(--sand-text-secondary); }
+.chat-drop-overlay { position: absolute; inset: 8px; z-index: 40; pointer-events: none; border: 2px dashed var(--chat-accent); border-radius: 20px; background: rgb(18 18 18 / 92%); display: grid; place-items: center; }
+.chat-drop-overlay > div { display: flex; align-items: center; flex-direction: column; gap: 14px; max-width: calc(100% - 32px); padding: 28px 32px; border: 1px solid var(--sand-border-primary-translucent); border-radius: 20px; background: #202020; box-shadow: 0 12px 40px rgb(0 0 0 / 25%); color: var(--sand-text-primary); text-align: center; }
+.chat-drop-overlay strong { font-size: 24px; line-height: 1.3; }
+.chat-drop-overlay span { font-size: 15px; line-height: 1.5; color: #e0e0e0; }
+.attachment-status { font-size: 13px; color: var(--sand-text-secondary); }
 .attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; white-space: normal; }
 .attachment { display: flex; align-items: center; gap: 10px; position: relative; width: 220px; max-width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--sand-border-primary-translucent); border-radius: 14px; background: var(--sand-fill-bubble-agent); color: var(--sand-text-primary); }
 .attachment__preview, .attachment__icon { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 8px; object-fit: cover; }
@@ -676,11 +683,37 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 
 /* ---------- Intelligent UI (interactive views) ---------- */
 .msg--wide { display: block; }
-.ui-view { width: min(720px, 100%); border-radius: 18px; overflow: hidden; background: #161616; box-shadow: inset 0 0 0 0.909px var(--hairline-strong); }
+/* Views sit inline in the answer like native content (transparent frame, no box); actions float in on hover. */
+.ui-view { position: relative; width: min(720px, 100%); }
+.ui-view:not(.ui-view--replaced) > .ui-view__head { position: absolute; z-index: 2; top: -6px; right: -6px; height: 30px; padding: 0 4px; gap: 2px; border: 0.909px solid var(--hairline-strong); border-radius: 10px; background: var(--sand-bg-elevated, #1e1e1e); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); opacity: 0; transform: translateY(2px); transition: opacity 0.15s, transform 0.15s; pointer-events: none; }
+.ui-view:not(.ui-view--replaced):is(:hover, :focus-within) > .ui-view__head, .ui-view.is-building > .ui-view__head { opacity: 1; transform: none; pointer-events: auto; }
+.ui-view:not(.ui-view--replaced) > .ui-view__head > .icon, .ui-view:not(.ui-view--replaced) > .ui-view__head > .ui-view__title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ui-view:not(.ui-view--replaced) > .ui-view__head .ui-view__actions { margin: 0; }
+.ui-view:not(.ui-view--replaced) > .ui-view__head .ui-view__status { margin: 0 8px; }
+.ui-view--replaced { border-radius: 14px; box-shadow: inset 0 0 0 0.909px var(--hairline-strong); }
+.ui-view__error { border-radius: 10px; margin-top: 6px; }
 .ui-view__head { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font-size: 12px; color: var(--sand-text-secondary); border-bottom: 0.5px solid var(--hairline); }
 .ui-view__head .icon { color: var(--sand-icon-tertiary); }
 .ui-view__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ui-view__frame { display: block; width: 100%; border: 0; background: #161616; transition: height 0.18s var(--ease); }
+.ui-view__frame { display: block; width: 100%; border: 0; background: transparent; color-scheme: dark; transition: height 0.18s var(--ease); }
+/* Streaming: the finished view loads invisibly over the draft, then takes its place. */
+.ui-view__body { position: relative; }
+.ui-view__frame--pending { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.ui-view__status { margin-left: auto; flex: none; color: var(--sand-text-tertiary); animation: pulse 1.6s ease-in-out infinite; }
+.ui-view__placeholder { position: absolute; inset: 3px; border-radius: 16px; overflow: hidden; background: rgba(245, 245, 245, 0.035); }
+.ui-view__placeholder::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 20%, rgba(245, 245, 245, 0.06) 50%, transparent 80%); transform: translateX(-100%); animation: ui-shimmer 1.4s ease-in-out infinite; }
+@keyframes ui-shimmer { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .ui-view__status, .ui-view__placeholder::after { animation: none; } }
+.ui-view__push, .ui-view__actions { margin-left: auto; }
+.ui-view__actions { display: inline-flex; gap: 2px; margin-right: -8px; }
+.ui-view__head .icon-button--ghost { width: 24px; height: 24px; }
+.ui-view__head .text-button { padding: 2px 6px; font-size: 12px; }
+.ui-view--replaced .ui-view__head { border-bottom: 0; }
+.ui-view--replaced .ui-view__status { animation: none; }
+/* Open larger: the view's own frame fills most of the window and scrolls inside. */
+.ui-expanded { display: flex; flex-direction: column; width: min(1200px, 92vw); height: 88vh; background: #161616; }
+.ui-expanded .ui-view__head { flex: none; height: 40px; padding-right: 8px; }
+.ui-expanded__frame { flex: 1; width: 100%; border: 0; background: #161616; }
 .ui-view__error { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: 12px; line-height: 16px; color: var(--sand-text-danger-primary); background: var(--sand-bg-danger-secondary); }
 .ui-view__note { padding: 6px 12px; font-size: 12px; color: var(--sand-text-tertiary); }
 
@@ -1317,3 +1350,29 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .tool-deck__spread > .msg { padding: 0; }
 .tool-deck__spread .tool-card { box-shadow: inset 0 0 0 0.5px var(--hairline-strong), 0 2px 5px #0003; }
 .tool-deck button:focus-visible { outline: 2px solid var(--sand-bg-accent-bright); outline-offset: 2px; }
+
+/* ---------- Native Intelligent UI cards: show_table and show_form ---------- */
+.data-card { width: min(720px, 100%); border-radius: 18px; overflow: hidden; background: #161616; box-shadow: inset 0 0 0 0.909px var(--hairline-strong); }
+.data-table__scroll { max-height: 420px; overflow: auto; }
+.data-table__scroll:focus-visible { outline: 2px solid var(--sand-border-focus-primary); outline-offset: -2px; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.data-table th { position: sticky; top: 0; z-index: 1; padding: 0; background: #1c1c1c; text-align: left; font-weight: 500; color: var(--sand-text-secondary); border-bottom: 0.5px solid var(--hairline-strong); }
+.data-table th button { display: flex; width: 100%; align-items: center; gap: 4px; padding: 8px 12px; text-align: inherit; white-space: nowrap; }
+.data-table th button:hover { color: var(--sand-text-primary); }
+.data-table th.is-num button { justify-content: flex-end; }
+.data-table__sort { width: 10px; color: var(--sand-text-tertiary); }
+.data-table td { padding: 7px 12px; border-bottom: 0.5px solid var(--hairline); vertical-align: top; overflow-wrap: anywhere; }
+.data-table tbody tr:hover { background: rgba(245, 245, 245, 0.03); }
+.data-table .is-num { text-align: right; white-space: nowrap; }
+.data-card__foot { display: flex; gap: 12px; justify-content: space-between; padding: 7px 12px; font-size: 12px; color: var(--sand-text-tertiary); }
+.data-card__foot > span:first-child { flex: none; white-space: nowrap; }
+.data-card__source { text-align: right; }
+.form-card { gap: 10px; }
+.form-card__fields { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.form-card__fields .field { width: 100%; }
+.form-card__fields small { font-size: 12px; }
+.form-card__check { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 8px; font-size: 13px; color: var(--sand-text-primary); }
+.form-card__check small { grid-column: 2; color: var(--sand-text-tertiary); }
+.form-card__check input { width: 16px; height: 16px; margin: 0; accent-color: var(--sand-text-accent-primary, #1884fc); }
+.form-card__req { color: var(--sand-text-tertiary); }
+.form-card__fields:disabled { opacity: 0.6; }

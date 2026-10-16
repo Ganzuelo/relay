@@ -7,6 +7,7 @@ import { UserAvatar } from './UserAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { ProjectsSection } from './Projects';
+import { SidebarSection } from './SidebarSection';
 import { agentProject, type ProjectTask } from '../../shared/projectActivity';
 import { useReorderAnimation } from '../lib/useReorderAnimation';
 import { agentPhase } from '../../shared/agentPhase';
@@ -28,7 +29,7 @@ interface Props {
   selectedId: string | null;
   onSelect(id: string): void;
   onSearch(): void;
-  onNewChat(): void;
+  onNewAgent(): void;
   onSettings(): void;
   /** Mark an agent unread; the open chat keeps it unread until the user opens it again. */
   onMarkUnread(id: string): void;
@@ -42,7 +43,7 @@ interface Props {
 
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
   // Grok Bot pins the primary Bot; pinned agents follow it, then the rest by recent activity.
   const primary = state.settings.primaryAgentId;
   const rank = (b: Bot) => (b.id === primary ? 2 : b.pinned ? 1 : 0);
@@ -109,9 +110,11 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onSe
         </div>
         <NotificationBell state={state} onOpenBot={onSelect} />
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
-        <button className="icon-button icon-button--ghost" aria-label="New chat" title="New chat" onClick={onNewChat}><Icon name="plus" size={20} /></button>
       </div>
       <div className="sidebar__list">
+        <SidebarSection name="Agents" storageKey="relay.sidebar.agents.collapsed" action={
+          <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="New agent" title="New agent" onClick={onNewAgent}><Icon name="plus" size={16} /></button>
+        }>
         <nav className="sidebar__group" aria-label="Agents" ref={listRef}
           onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)}
           // Only keyboard focus holds the order; a clicked row keeps focus after the click and shouldn't freeze it.
@@ -161,8 +164,9 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewChat, onSe
               </div>
             );
           })}
-          {bots.length === 0 && <p className="sidebar__empty">No agents yet. Press + to create one.</p>}
+          {bots.length === 0 && <p className="sidebar__hint">No agents yet. Press + to create one.</p>}
         </nav>
+        </SidebarSection>
         <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
       </div>
       <div className="sidebar__footer">

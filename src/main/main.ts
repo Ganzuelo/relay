@@ -245,7 +245,7 @@ function notify(botId: string, title: string, body: string, notificationId?: str
 
 app.whenReady().then(async () => {
   coordinator = new Coordinator();
-  handleUiScheme(id => coordinator.findUiView(id));
+  handleUiScheme(id => coordinator.findUiView(id), botId => coordinator.uiAccent(botId));
   const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui, coordinator, coordinator.memoryTools, coordinator.setupTools);
   await mcp.start();
   coordinator.setMcp(mcp);

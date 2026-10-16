@@ -147,7 +147,7 @@ export interface TaskSession {
   /** Old shared Codex thread retained for reference; never resumed by the isolated runtime. */
   legacySessionRef?: string;
   runtimeBinding?: { version: 1; registrationId: string; namespace: string };
-  /** Configuration fingerprint prevents resuming a thread with stale role or permissions. */
+  /** Configuration fingerprint. A permission-only difference keeps this thread; other differences start a continuation. */
   configuration: string;
   checkpoint: TaskCheckpoint;
   /** Bounded excerpts, explicitly not a generated summary. */
@@ -348,7 +348,7 @@ export interface SetupProposal {
 /** What the user approved, after editing the proposal card. */
 export interface SetupApproval { role: string; instructions: string; skillKeys: string[] }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'agent' | 'memory' | 'question' | 'setup';
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'memory' | 'question' | 'setup';
 
 // ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
 
@@ -414,7 +414,21 @@ export interface AgentExchange {
 }
 
 /** An interactive view an agent rendered (Intelligent UI). Shown in a sandboxed iframe served from relay-ui://widget/<message id>. */
-export interface UiView { title: string; html: string; css?: string; js?: string; height?: number }
+export interface UiView {
+  title: string; html: string; css?: string; js?: string; height?: number;
+  /** A newer version of this view (its message id): the card collapses into a link to it. */
+  replacedBy?: string;
+}
+
+/** A data table an agent showed (show_table): rendered natively, sortable, copyable. */
+export interface TableCard { title: string; columns: string[]; rows: (string | number)[][]; source?: string }
+
+/** A form an agent asked the user to fill in (show_form). Submitting sends the answers as the user's next message. */
+export interface FormCard { title: string; intro?: string; fields: FormField[]; submitLabel?: string }
+export interface FormField {
+  id: string; label: string; type: 'text' | 'textarea' | 'number' | 'select' | 'date' | 'checkbox';
+  options?: string[]; required?: boolean; placeholder?: string; help?: string; min?: number; max?: number; default?: string | number | boolean;
+}
 
 /** An agent's proposal to save a new skill or change one; resolved from the chat card or the Skills tab. */
 export interface SkillProposalInfo { skillId: string; name: string; kind: 'new' | 'update'; status: 'pending' | 'approved' | 'discarded' }
@@ -444,6 +458,8 @@ export interface Message {
   approval?: ApprovalInfo;
   skill?: SkillProposalInfo;
   ui?: UiView;
+  table?: TableCard;
+  form?: FormCard;
   /** User messages: agents the user @mentioned. */
   mentions?: AgentRef[];
   /** A request from another agent (role 'user' in this agent's chat). */
@@ -602,6 +618,8 @@ export type AppEvent =
   | { type: 'bot-removed'; botId: string }
   | { type: 'message'; message: Message }
   | { type: 'message-delta'; botId: string; messageId: string; delta: string }
+  /** A message the window showed but main never saved (an abandoned view draft). */
+  | { type: 'message-removed'; botId: string; messageId: string }
   | { type: 'providers'; providers: AppState['providers'] }
   | { type: 'runtimes'; runtimes: AppState['runtimes'] }
   | { type: 'accounts'; accounts: AppState['accounts'] }
