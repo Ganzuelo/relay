@@ -24,7 +24,7 @@ export function App() {
   const state = useAppState();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newChat, setNewChat] = useState(false);
-  // The new-agent stepper, opened from the new-chat view; holds the name typed there.
+  // The new-agent stepper, opened from the sidebar's + or the new-chat view; holds any name typed there.
   const [creating, setCreating] = useState<{ name: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [overlay, setOverlay] = useState<Overlay>(null);
@@ -117,7 +117,7 @@ export function App() {
     <div className="app">
         <div className="titlebar" aria-hidden />
       <Sidebar state={state} selectedId={newChat || creating || project ? null : selectedId} onSelect={openBot}
-        onSearch={() => setOverlay({ kind: 'search' })} onNewChat={() => { setProjectId(null); setNewChat(true); }}
+        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { setProjectId(null); setNewChat(false); setCreating({ name: '' }); }}
         onSettings={() => setOverlay({ kind: 'settings' })}
         onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog}
         selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
