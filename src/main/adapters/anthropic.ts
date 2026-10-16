@@ -1,5 +1,6 @@
 // Claude API provider adapter (Anthropic Messages API, streaming).
 import Anthropic from '@anthropic-ai/sdk';
+import { anthropicContent } from '../attachments';
 import type { BetaMessageStreamParams } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { ProviderAdapter, RunContext } from './types';
 import type { ProviderConfig } from '../../shared/types';
@@ -31,9 +32,9 @@ export const anthropicAdapter: ProviderAdapter = {
   async run(ctx: RunContext) {
     const model = ctx.bot.model || ctx.provider?.defaultModel || DEFAULT_MODEL;
     const messages: Anthropic.Beta.BetaMessageParam[] = ctx.history
-      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.trim())
-      .map(m => ({ role: m.role as 'user' | 'assistant', content: m.text }));
-    messages.push({ role: 'user', content: ctx.prompt });
+      .filter(m => (m.role === 'user' || m.role === 'assistant') && (m.text.trim() || m.attachments?.length))
+      .map(m => ({ role: m.role as 'user' | 'assistant', content: m.role === 'user' && m.attachments?.length ? anthropicContent(m.text, m.attachments) : m.text }));
+    messages.push({ role: 'user', content: ctx.attachments?.length ? anthropicContent(ctx.prompt, ctx.attachments) : ctx.prompt });
 
     const useFallback = FALLBACK_MODELS.has(model);
     const params: BetaMessageStreamParams = {

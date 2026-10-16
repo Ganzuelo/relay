@@ -18,6 +18,7 @@ export interface RunContext {
   /** Prior user/assistant messages, oldest first, excluding the new prompt. */
   history: Message[];
   prompt: string;
+  attachments?: import('../../shared/types').Attachment[];
   /** Bounded checkpoint and excerpts for a missing or unavailable vendor session. */
   recoveryContext?: string;
   /** Captured at dispatch. A runtime must never substitute a different account. */

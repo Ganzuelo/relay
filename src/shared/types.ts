@@ -175,8 +175,8 @@ export interface Project {
   instructionFilePolicy: InstructionFilePolicy;
   /** Lucide icon name from the renderer's PROJECT_ICONS; unknown names show `folder`. */
   icon: string;
-  /** Index into the sidebar's PROJECT_TINT_COUNT muted tints. */
-  tint: number;
+  /** Accent for the project's tile, from the agent palette or a custom `#rrggbb`. */
+  color: AvatarColor | HexColor;
   /** Pinned projects stay at the top of the Projects section. */
   pinned: boolean;
   /** Updated when a project task changes state; orders the Projects section. */
@@ -185,10 +185,13 @@ export interface Project {
   /** The project's task list: what's planned and who does it. The primary agent keeps it; the user can edit it. */
   todos: ProjectTodo[];
 }
-export const PROJECT_TINT_COUNT = 8;
+/** Projects saved before colors stored a tint index; each maps to the nearest agent color. */
+export const LEGACY_PROJECT_TINTS: AvatarColor[] = ['black', 'blue', 'cyan', 'green', 'yellow', 'orange', 'magenta', 'violet'];
+export const isAvatarColor = (c: unknown): c is AvatarColor | HexColor =>
+  typeof c === 'string' && ((AVATAR_COLORS as readonly string[]).includes(c) || isHexColor(c));
 export type TodoStatus = 'todo' | 'doing' | 'blocked' | 'done';
 export const TODO_STATUSES: TodoStatus[] = ['todo', 'doing', 'blocked', 'done'];
-/** One entry in a project's task list. Tracking only: assigning it doesn't start any work. */
+/** One entry in a project's task list. Assigning it from the project page messages the agent. */
 export interface ProjectTodo {
   id: string;
   title: string;
@@ -235,7 +238,7 @@ export interface ProjectGit {
 export interface GitChange { path: string; from?: string; kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict'; staged: boolean }
 /** A Markdown file in the project: in its root or in a docs-like folder. `path` is relative, with forward slashes. */
 export interface ProjectDoc { path: string; title: string; modifiedAt: number }
-export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'tint'>>;
+export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color'>>;
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
 export interface ProjectInfo extends Project { folderMissing: boolean }
@@ -256,10 +259,21 @@ export interface ProjectWorkspace {
   createdAt: number;
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+}
+
 export interface QueuedMessage {
+  attachments?: Attachment[];
   id: string; botId: string; text: string; mentions: AgentRef[];
   sessionId: string; configuration: string; createdAt: number; error?: string;
+  /** Set when the message hands a project task to the agent; delivering it marks the task in progress. */
+  todo?: TodoRef;
 }
+export interface TodoRef { projectId: string; todoId: string }
 export type QueueCommand =
   | { action: 'resume' }
   | { action: 'clear' }
@@ -417,6 +431,7 @@ export interface ApprovalInfo {
 }
 
 export interface Message {
+  attachments?: Attachment[];
   id: string;
   botId: string;
   role: MessageRole;
@@ -637,8 +652,10 @@ export interface RelayApi {
   createPrimaryAgent(): Promise<Bot>;
   markRead(botId: string): Promise<void>;
   /** `mentions`: ids of agents @mentioned in the text; this agent asks them during its answer. */
-  sendPrompt(botId: string, text: string, mentions?: string[]): Promise<void>;
-  submitPrompt(botId: string, text: string, mentions?: string[]): Promise<void>;
+  importAttachments(files: { name: string; bytes: Uint8Array }[]): Promise<Attachment[]>;
+  attachmentPreview(id: string): Promise<string>;
+  sendPrompt(botId: string, text: string, mentions?: string[], attachmentIds?: string[]): Promise<void>;
+  submitPrompt(botId: string, text: string, mentions?: string[], attachmentIds?: string[]): Promise<void>;
   queueCommand(botId: string, command: QueueCommand): Promise<void>;
   interrupt(botId: string): Promise<void>;
   resetSession(botId: string): Promise<void>;
@@ -662,6 +679,8 @@ export interface RelayApi {
   detectRuntimes(): Promise<AppState['runtimes']>;
   updateSettings(patch: Partial<Settings>): Promise<void>;
   chooseDirectory(): Promise<string | null>;
+  /** The path of a file or folder dropped on the page (empty when it has none). Synchronous. */
+  pathForFile(file: File): string;
   // Projects
   listProjects(): Promise<ProjectInfo[]>;
   createProject(input: ProjectInput): Promise<Project>;
@@ -677,6 +696,8 @@ export interface RelayApi {
   addTodo(projectId: string, input: TodoInput & { title: string }): Promise<ProjectTodo>;
   updateTodo(projectId: string, id: string, input: TodoInput): Promise<ProjectTodo>;
   removeTodo(projectId: string, id: string): Promise<void>;
+  /** Messages the assignee with the task (queued behind anything they're doing). */
+  sendTodo(projectId: string, id: string): Promise<void>;
   projectGit(id: string): Promise<ProjectGit>;
   /** Commits on `branch` that aren't on the base branch (or its latest commits when it is the base). */
   branchCommits(id: string, branch: string): Promise<GitCommit[]>;

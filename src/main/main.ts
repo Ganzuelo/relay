@@ -9,6 +9,7 @@ import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
 import { attachContextMenu } from './contextMenu';
 import { closeCodexServers } from './adapters/codex';
+import { importAttachments, attachmentPreview } from './attachments';
 
 // One process owns rotating OAuth credentials for each Electron profile.
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -130,8 +131,10 @@ function registerIpc() {
   handle('createPrimaryAgent', () => coordinator.createPrimaryAgent());
   handle('markRead', id => coordinator.markRead(id));
   // Events stream while the promise is pending; validation errors reach the composer.
-  handle('sendPrompt', (id, text, mentions) => coordinator.sendPrompt(id, text, mentions));
-  handle('submitPrompt', (id, text, mentions) => coordinator.submitPrompt(id, text, mentions));
+  handle('importAttachments', importAttachments);
+  handle('attachmentPreview', attachmentPreview);
+  handle('sendPrompt', (id, text, mentions, attachments) => coordinator.sendPrompt(id, text, mentions, attachments));
+  handle('submitPrompt', (id, text, mentions, attachments) => coordinator.submitPrompt(id, text, mentions, undefined, attachments));
   handle('queueCommand', (id, command) => coordinator.queueCommand(id, command));
   handle('interrupt', id => coordinator.interrupt(id));
   handle('resetSession', id => coordinator.resetSession(id));
@@ -168,6 +171,7 @@ function registerIpc() {
   handle('addTodo', (projectId, input) => coordinator.addTodo(projectId, input));
   handle('updateTodo', (projectId, id, input) => coordinator.updateTodo(projectId, id, input));
   handle('removeTodo', (projectId, id) => coordinator.projects.removeTodo(projectId, id));
+  handle('sendTodo', (projectId, id) => coordinator.sendTodo(projectId, id));
   handle('projectGit', id => coordinator.projects.gitOverview(id));
   handle('branchCommits', (id, branch) => coordinator.projects.branchCommits(id, branch));
   handle('uncommittedChanges', id => coordinator.projects.uncommittedChanges(id));

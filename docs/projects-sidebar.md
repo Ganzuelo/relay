@@ -1,6 +1,6 @@
 # Projects in the sidebar: design spec
 
-Status: design approved by Josh, 2026-10-14. Implements stage 3 of `docs/projects.md` (sidebar, creation, project page). Backend context: `ProjectService` and the `Project` / `ProjectWorkspace` types exist; there is no IPC, preload API or UI yet, and the coordinator refuses to execute project tasks until stages 1–2 land.
+Status: design approved by Josh, 2026-10-14; built (checked against the code 2026-10-15). Implements stage 3 of `docs/projects.md` (sidebar, creation, project page). UI: `src/renderer/components/Projects.tsx` and `ProjectPanels.tsx`; activity and subtitles: `src/shared/projectActivity.ts`. The coordinator still refuses to execute project tasks until stages 1–2 land.
 
 ## Layout
 
@@ -33,6 +33,8 @@ Each project row can collapse and expand (chevron, keyboard accessible, state re
 ## Order and pinning
 
 Projects are sorted with pinned projects first, then by most recent activity (`lastActivityAt`, updated when a project task changes state). Pin and Unpin work the same way as for agents.
+
+Nothing updates `lastActivityAt` yet (`ProjectService.touch` exists but has no caller), so for now the sidebar orders projects by the latest activity of agents on their tasks. See `docs/projects.md`.
 
 ## Agent rows
 
@@ -73,10 +75,10 @@ Fields: folder (picker), name (defaults to the folder name), icon and tint (defa
 - **Many projects:** the section scrolls with the sidebar. Re-check if people commonly have more than about 15.
 - **Folder missing on disk:** the subtitle reads "Folder not found" in the error colour, and the project page offers Locate folder… or Remove.
 
-## Data changes
+## Data model
 
-Add `icon: string`, `tint: number`, `pinned: boolean`, `lastActivityAt: number` to `Project`, with defaults when older saved data is loaded. Add IPC and preload methods to list, create, update and remove projects. Derive live tasks and dot state from `Task.projectId` and bot status in the renderer.
+`Project` has `icon: string`, `tint: number`, `pinned: boolean` and `lastActivityAt: number`, with defaults when older saved data is loaded. The preload API has `listProjects`, `createProject`, `updateProject` and `removeProject`. The renderer derives live tasks and dot state from `TaskSession.projectId` and agent status.
 
 ## Known limitation in v1
 
-Until stages 1–2 ship, nothing creates project tasks, so the dots, task rows and subtitles will stay empty. Build them against the data model and cover them with tests using sample tasks.
+Until stages 1–2 ship, nothing creates project tasks, so in real use the dots, task rows and subtitles stay empty. They are covered by `npm run test:projects` using sample tasks.

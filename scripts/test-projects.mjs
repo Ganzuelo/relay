@@ -126,19 +126,24 @@ fs.writeFileSync(path.join(fixture, 'relay', 'state.json'), JSON.stringify(legac
 assert.deepEqual(loadState().projects, []);
 
 // Sidebar fields: defaults, migration of older saved projects, and the list/update/remove API.
-assert.deepEqual([project.icon, project.tint, project.pinned, typeof project.lastActivityAt], ['folder', 0, false, 'number']);
+assert.deepEqual([project.icon, project.color, project.pinned, typeof project.lastActivityAt], ['folder', 'black', false, 'number']);
 const older = structuredClone(state);
-for (const p of older.projects) { delete p.icon; delete p.tint; delete p.pinned; delete p.lastActivityAt; }
+for (const p of older.projects) { delete p.icon; delete p.color; delete p.pinned; delete p.lastActivityAt; }
+// Projects saved with a tint index move to the matching agent color; an unknown index falls back to black.
+older.projects[0].tint = 1;
 older.projects[1].tint = 99;
 fs.writeFileSync(path.join(fixture, 'relay', 'state.json'), JSON.stringify(older));
-for (const p of loadState().projects) {
-  assert.deepEqual([p.icon, p.tint, p.pinned], ['folder', 0, false]);
+const migrated = loadState().projects;
+assert.deepEqual(migrated.map(p => p.color), ['blue', 'black', ...migrated.slice(2).map(() => 'black')]);
+for (const p of migrated) {
+  assert.deepEqual([p.icon, 'tint' in p, p.pinned], ['folder', false, false]);
   assert.equal(p.lastActivityAt, p.createdAt, 'Older projects order by when they were added');
 }
-const styled = await service.save({ ...input, name: 'Styled', path: fs.mkdtempSync(path.join(os.tmpdir(), 'relay-project-styled-')), icon: 'rocket', tint: 3 });
-assert.deepEqual([styled.icon, styled.tint], ['rocket', 3]);
-await assert.rejects(() => service.update(styled.id, { tint: 8 }), /tint/);
-await assert.rejects(() => service.update(styled.id, { tint: 1.5 }), /tint/);
+const styled = await service.save({ ...input, name: 'Styled', path: fs.mkdtempSync(path.join(os.tmpdir(), 'relay-project-styled-')), icon: 'rocket', color: 'green' });
+assert.deepEqual([styled.icon, styled.color], ['rocket', 'green']);
+assert.equal((await service.update(styled.id, { color: '#12ab34' })).color, '#12ab34');
+await assert.rejects(() => service.update(styled.id, { color: 'teal' }), /color/);
+await assert.rejects(() => service.update(styled.id, { color: 3 }), /color/);
 await assert.rejects(() => service.update(styled.id, { icon: '<svg>' }), /icon/);
 await assert.rejects(() => service.update(styled.id, { name: 'a@b' }), /Project names/);
 await assert.rejects(() => service.update(styled.id, { name: 'example' }), /already exists/);
@@ -146,7 +151,7 @@ await assert.rejects(() => service.update(styled.id, { name: 'Agent' }), /same n
 await assert.rejects(() => service.update(styled.id, { pinned: 'yes' }), /pinned/);
 const pinnedAt = styled.lastActivityAt;
 assert.equal((await service.update(styled.id, { pinned: true })).pinned, true);
-assert.equal((await service.update(styled.id, { icon: 'bug', tint: 7 })).pinned, true, 'Restyling keeps the pin');
+assert.equal((await service.update(styled.id, { icon: 'bug', color: 'violet' })).pinned, true, 'Restyling keeps the pin');
 assert.equal(styled.lastActivityAt, pinnedAt, 'Pinning and restyling are not task activity');
 service.touch(styled.id);
 assert.ok(styled.lastActivityAt >= pinnedAt);

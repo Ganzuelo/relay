@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Bot, Message } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, Message } from '../../shared/types';
+import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
+import { Attachments } from './Attachments';
+import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
@@ -108,7 +111,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       { icon: 'copy' as const, label: selection ? 'Copy' : 'Copy message', onSelect: () => { navigator.clipboard.writeText(selection || m.text); } },
       ...(state.settings.memory !== false ? [{ icon: 'brain' as const, label: 'Remember this…', onSelect: () => setRemember(selection || m.text) }] : []),
       ...(retry ? [{ separator: true } as const, { icon: 'rotate-ccw' as const, label: 'Retry', disabled: busy, hint: busy ? `${bot.name} is still working.` : 'Send your last message again',
-        onSelect: () => { api().sendPrompt(bot.id, retryable!.prompt.text, retryable!.prompt.mentions?.map(a => a.id)); } }] : []),
+        onSelect: () => { api().sendPrompt(bot.id, retryable!.prompt.text, retryable!.prompt.mentions?.map(a => a.id), retryable!.prompt.attachments?.map(a => a.id)); } }] : []),
     ];
   };
 
@@ -118,11 +121,16 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   const anchors = new Map(runs.map(r => [r.anchor.id, r]));
   const activePeerRun = runs.find(r => r.messages.some(m => m.id === last?.id));
   let prevTs = 0;
-  for (const m of messages) {
+  const entries = toolStacks(messages.filter(m => !hidden.has(m.id) || anchors.has(m.id)), new Set(anchors.keys()));
+  for (const entry of entries) {
+    const m = entry.kind === 'stack' ? entry.messages[0] : entry.message;
     const peerRun = anchors.get(m.id);
     if (hidden.has(m.id) && !peerRun) continue;
     if (m.createdAt - prevTs > GAP_FOR_TIMESTAMP) items.push(<div key={'t' + m.id} className="timestamp">{dayLabel(m.createdAt)}</div>);
-    prevTs = m.createdAt;
+    prevTs = entry.kind === 'stack' ? entry.messages.at(-1)!.createdAt : m.createdAt;
+    if (entry.kind === 'stack' && entry.messages.length > 1) {
+      items.push(<ToolDeck key={m.id} messages={entry.messages} />); continue;
+    }
     items.push(peerRun
       ? <PeerLine key={m.id} message={m} bot={bot} state={state} onOpenPair={openPair} run={peerRun} active={peerRun === activePeerRun} />
       : <MessageItem key={m.id} message={m} bot={bot} accent={accent} neutral={neutral} state={state} onViewSkill={onViewSkill} onOpenBot={onOpenBot} onReviewMemory={onReviewMemory} onMenu={openMessageMenu} onOpenPair={openPair} />);
@@ -181,7 +189,10 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
   switch (m.role) {
     case 'user':
       if (m.fromAgent) return <PeerLine message={m} bot={bot} state={state} onOpenPair={onOpenPair} />;
-      return <div className="msg msg--user"><div onContextMenu={e => onMenu(m, e)} className={'bubble bubble--user' + (neutral ? ' is-neutral' : '')} style={{ background: accent, color: 'var(--chat-accent-fg, var(--sand-text-on-primary))' }}><MentionText text={m.text} mentions={m.mentions} bot={bot} state={state} /></div></div>;
+      return <div className="msg msg--user"><div className="user-message" onContextMenu={e => onMenu(m, e)}>
+        {!!m.attachments?.length && <Attachments files={m.attachments} />}
+        {!!m.text && <div className={'bubble bubble--user' + (neutral ? ' is-neutral' : '')} style={{ background: accent, color: 'var(--chat-accent-fg, var(--sand-text-on-primary))' }}><MentionText text={m.text} mentions={m.mentions} bot={bot} state={state} /></div>}
+      </div></div>;
     case 'agent':
       return m.exchange ? <ExchangeLine message={m} state={state} onOpenBot={onOpenBot} onOpenPair={onOpenPair} /> : null;
     case 'assistant':
@@ -191,16 +202,7 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
     case 'error':
       return <div className="msg msg--bot"><div className="bubble bubble--error"><Icon name="close" size={12} /> {m.text}</div></div>;
     case 'tool':
-      // Claude's deferred-tool lookup is plumbing, not work the user cares about.
-      if (m.tool!.name === 'ToolSearch') return null;
-      // A finished render_ui call is represented by the view itself.
-      if (/(?:^mcp__relay__|^relay · )render_ui$/.test(m.tool!.name) && m.tool!.status === 'done') return null;
-      // Asking another agent is shown as its exchange line (ExchangeLine).
-      if (/(?:^mcp__relay__|^relay · )message_agents?$/.test(m.tool!.name)) return null;
-      // Memory changes are shown as memory cards; only a failed attempt stays visible as a tool card.
-      if (/(?:^mcp__relay__|^relay · )(?:remember|update_memory|forget_memory)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
-      // Questions and setup proposals show as their own cards.
-      if (/(?:^mcp__relay__|^relay · )(?:ask_user|propose_setup)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
+      if (!visibleTool(m)) return null;
       return <ToolCard message={m} />;
     case 'approval':
       return <ApprovalCard message={m} bot={bot} />;
@@ -234,17 +236,41 @@ function displayTool(t: NonNullable<Message['tool']>) {
   return { ...t, name: RELAY_TOOL_LABELS[relay[1]] ?? relay[1], detail };
 }
 
-function ToolCard({ message: m }: { message: Message }) {
+function ToolDeck({ messages }: { messages: Message[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const deck = useRef<HTMLDivElement>(null);
+  const wasExpanded = useRef(false);
+  useEffect(() => {
+    if (!expanded && !wasExpanded.current) return;
+    wasExpanded.current = expanded;
+    deck.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+  }, [expanded]);
+  return <div ref={deck} className={'tool-deck' + (expanded ? ' is-expanded' : '')}>
+    {expanded ? <>
+      <button className="tool-deck__collapse" onClick={() => setExpanded(false)} aria-expanded="true">
+        <Icon name="chevron-down" size={12} /> {messages.length} completed cards · Stack cards
+      </button>
+      <div className="tool-deck__spread">{messages.map(m => <ToolCard key={m.id} message={m} />)}</div>
+    </> : <div className="tool-deck__pile">
+      {messages.length > 2 && <span className="tool-deck__back tool-deck__back--far" aria-hidden="true" />}
+      <span className="tool-deck__back tool-deck__back--near" aria-hidden="true" />
+      <ToolCard message={messages.at(-1)!} reveal={() => setExpanded(true)} count={messages.length} />
+    </div>}
+  </div>;
+}
+
+function ToolCard({ message: m, reveal, count }: { message: Message; reveal?(): void; count?: number }) {
   const [open, setOpen] = useState(false);
   const t = displayTool(m.tool!);
   return (
     <div className="msg msg--bot">
       <div className={'tool-card is-' + t.status}>
-        <button className="tool-card__head" onClick={() => setOpen(o => !o)} disabled={!t.output}>
+        <button className="tool-card__head" onClick={() => reveal ? reveal() : setOpen(o => !o)} disabled={!reveal && !t.output} aria-expanded={reveal ? false : open} aria-label={reveal ? `Show ${count} completed cards. Latest: ${t.name}, ${t.detail}` : undefined}>
           <span className="tool-card__status">{t.status === 'running' ? <span className="spinner" /> : <Icon name={t.status === 'done' ? 'check' : 'close'} size={12} />}</span>
           <span className="tool-card__name">{t.name}</span>
           <span className="tool-card__detail">{t.detail}</span>
-          {t.output && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />}
+          {reveal && <span className="tool-deck__count">{count} cards</span>}
+          {(t.output || reveal) && <Icon name={!reveal && open ? 'chevron-down' : 'chevron-right'} size={12} />}
         </button>
         {open && t.output && <pre className="tool-card__output">{t.output}</pre>}
       </div>
@@ -471,6 +497,20 @@ export function ApprovalCard({ message: m, bot, quick = false }: { message: Mess
 
 function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[]; spellcheck: boolean; neutral: boolean }) {
   const draftKey = `relay-draft:${bot.id}:${bot.activeSessionId ?? ''}`;
+  const attachmentKey = draftKey + ':attachments';
+  const readFiles = (): Attachment[] => {
+    try { const value = JSON.parse(localStorage.getItem(attachmentKey) ?? '[]'); return Array.isArray(value) ? value : []; } catch { return []; }
+  };
+  const [files, setFiles] = useState<Attachment[]>(readFiles);
+  const saveFiles = (value: Attachment[]) => {
+    localStorage.setItem(attachmentKey, JSON.stringify(value));
+    window.dispatchEvent(new CustomEvent('relay-attachments', { detail: attachmentKey }));
+  };
+  const [importing, setImporting] = useState(false);
+  const importPending = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const [dropTarget, setDropTarget] = useState<HTMLElement | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const [text, setDraft] = useState(() => localStorage.getItem(draftKey) ?? '');
   const setText = (value: string) => { localStorage.setItem(draftKey, value); setDraft(value); };
   const sending = useRef(false);
@@ -485,6 +525,58 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
   const ref = useRef<HTMLTextAreaElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   const busy = bot.status === 'working' || bot.status === 'waiting';
+
+  const addFiles = async (incoming: File[]) => {
+    if (!incoming.length || importPending.current) return;
+    importPending.current = true; setImporting(true); setError('');
+    try {
+      const existing = readFiles();
+      if (incoming.length + existing.length > MAX_ATTACHMENTS) throw new Error(`Attach up to ${MAX_ATTACHMENTS} files per message.`);
+      if (incoming.some(file => !file.size || file.size > MAX_ATTACHMENT_BYTES)) throw new Error('Files must be between 1 byte and 20 MB. Folders are not supported.');
+      if (incoming.reduce((n, f) => n + f.size, existing.reduce((n, f) => n + f.size, 0)) > MAX_ATTACHMENT_TOTAL) throw new Error('Attach at most 50 MB per message.');
+      const uploads = await Promise.all(incoming.map(async file => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
+      const added = await api().importAttachments(uploads);
+      saveFiles([...readFiles(), ...added]);
+      if (mounted.current) ref.current?.focus();
+    } catch (e) { if (mounted.current) setError((e as Error).message); }
+    finally { importPending.current = false; if (mounted.current) setImporting(false); }
+  };
+
+  useEffect(() => {
+    const update = (e: Event) => { if ((e as CustomEvent<string>).detail === attachmentKey) setFiles(readFiles()); };
+    window.addEventListener('relay-attachments', update);
+    return () => window.removeEventListener('relay-attachments', update);
+  }, [attachmentKey]);
+
+  // Listen on the whole conversation, including the transcript; normal text drags keep their browser behavior.
+  useEffect(() => {
+    const chat = ref.current?.closest<HTMLElement>('.chat');
+    if (!chat) return;
+    setDropTarget(chat);
+    let depth = 0;
+    const isFile = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+    const available = () => !chat.querySelector('.chat__composer[inert]');
+    const reset = () => { depth = 0; setDragging(false); };
+    const enter = (e: DragEvent) => { if (isFile(e) && available()) { e.preventDefault(); depth++; setDragging(true); } };
+    const over = (e: DragEvent) => { if (isFile(e)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = available() ? 'copy' : 'none'; } };
+    const leave = (e: DragEvent) => { if (isFile(e) && --depth <= 0) reset(); };
+    const drop = (e: DragEvent) => {
+      if (!isFile(e)) return;
+      e.preventDefault(); reset();
+      if (!available()) return;
+      if (Array.from(e.dataTransfer?.items ?? []).some(item => item.webkitGetAsEntry()?.isDirectory)) { setError('Folders are not supported. Attach individual files instead.'); return; }
+      void addFiles(Array.from(e.dataTransfer?.files ?? []));
+    };
+    const escape = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') reset(); };
+    chat.addEventListener('dragenter', enter); chat.addEventListener('dragover', over);
+    chat.addEventListener('dragleave', leave); chat.addEventListener('drop', drop);
+    window.addEventListener('dragend', reset); window.addEventListener('drop', reset); window.addEventListener('blur', reset); window.addEventListener('keydown', escape);
+    return () => {
+      chat.removeEventListener('dragenter', enter); chat.removeEventListener('dragover', over);
+      chat.removeEventListener('dragleave', leave); chat.removeEventListener('drop', drop);
+      window.removeEventListener('dragend', reset); window.removeEventListener('drop', reset); window.removeEventListener('blur', reset); window.removeEventListener('keydown', escape);
+    };
+  }, [attachmentKey]);
 
   useEffect(() => {
     const compose = (event: Event) => {
@@ -538,16 +630,19 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
 
   const send = () => {
     const t = text.trim();
-    if (!t || sending.current) return;
+    if ((!t && !files.length) || sending.current || importPending.current) return;
     if (mentioned.length > MAX_MENTIONS) { setError(`Mention up to ${MAX_MENTIONS} agents in one message.`); return; }
     sending.current = true;
     const submitted = text;
-    setText(''); setError(''); setDismissed(null);
-    api().submitPrompt(bot.id, t, mentioned.map(a => a.id)).catch(e => {
+    const submittedFiles = files;
+    setText(''); saveFiles([]); setError(''); setDismissed(null);
+    api().submitPrompt(bot.id, t, mentioned.map(a => a.id), files.map(f => f.id)).catch(e => {
       // A later draft must survive a failed submission, including when this composer has unmounted.
       const later = localStorage.getItem(draftKey) ?? '';
       const restored = submitted + (later ? '\n' + later : '');
       localStorage.setItem(draftKey, restored);
+      const laterFiles = readFiles();
+      saveFiles([...submittedFiles, ...laterFiles.filter(a => !submittedFiles.some(f => f.id === a.id))]);
       if (mounted.current) { setError((e as Error).message); setDraft(restored); }
     }).finally(() => { sending.current = false; });
   };
@@ -582,8 +677,12 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
 
   return (
     <div className="composer-wrap">
+      <input ref={picker} type="file" multiple accept={ATTACHMENT_ACCEPT} hidden aria-label="Choose attachments" onChange={e => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+      {dragging && dropTarget && createPortal(<div className="chat-drop-overlay" role="status"><div><Icon name="paperclip" size={32} /><strong>Drop files to attach</strong><span>Images, PDFs, and text files</span></div></div>, dropTarget)}
       <MessageQueue bot={bot} agents={agents} />
       {error && <p role="alert" className="skills-tab__error">{error}</p>}
+      {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
+      {importing && <p className="attachment-status" role="status">Adding files…</p>}
       {mentionOpen && (
         <div className="mention-menu" role="listbox" id={listId} aria-label="Mention">
           {rows.length ? rows.map((a, i) => (
@@ -621,12 +720,13 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
             spellCheck={spellcheck} value={text}
             onChange={e => { setText(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); }}
             onSelect={trackCaret} onKeyDown={onKey} onScroll={syncBackdrop}
+            onPaste={e => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); void addFiles(pasted); } }}
             onBlur={() => setDismissed(query?.start ?? null)} onFocus={() => setDismissed(null)} />
         </div>
         <div className="composer__right">
           {busy && <button className="round-28 round-28--accent" aria-label="Stop" title="Stop" onClick={() => api().interrupt(bot.id)}><span className="stop-square" /></button>}
-          {text.trim() ? (
-            <button className={'round-28 round-28--accent' + (neutral ? ' is-neutral' : '')} aria-label={busy || bot.queue?.length || bot.queuePaused ? "Queue message" : "Send message"} title={busy || bot.queue?.length || bot.queuePaused ? "Queue message" : "Send message"} onClick={send}><Icon name="arrow-up" size={14} /></button>
+          {text.trim() || files.length ? (
+            <button disabled={importing} className={'round-28 round-28--accent' + (neutral ? ' is-neutral' : '')} aria-label={busy || bot.queue?.length || bot.queuePaused ? "Queue message" : "Send message"} title={busy || bot.queue?.length || bot.queuePaused ? "Queue message" : "Send message"} onClick={send}><Icon name="arrow-up" size={14} /></button>
           ) : !busy ? (
             <>
               <button className="round-28 round-28--secondary" aria-label="Start voice input" title="Voice input isn't available in this build" disabled><Icon name="mic" size={14} /></button>
@@ -637,7 +737,7 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
       </div>
       {menu && (
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
-          { icon: 'paperclip', label: 'Attach files', disabled: true, hint: 'Not available yet' },
+          { icon: 'paperclip', label: 'Attach files', disabled: importing, onSelect: () => picker.current?.click() },
           { icon: 'pencil-square', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
         ]} />
       )}

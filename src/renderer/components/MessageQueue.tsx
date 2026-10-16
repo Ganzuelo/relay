@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Bot, QueueCommand, QueuedMessage } from '../../shared/types';
 import { mentionedAgents, mentionSegments } from '../../shared/mentions';
 import { api, Icon } from '../lib/ui';
+import { Attachments } from './Attachments';
 
 /** Separate inline editor: the composer draft is never borrowed to edit a queued item. */
 export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
@@ -65,6 +66,7 @@ export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
           (sibling as HTMLElement | null)?.focus();
         }
       }}>
+        {!!item.attachments?.length && <Attachments files={item.attachments} />}
         {editor?.item.id === item.id ? <div className="message-queue__editor">
           <textarea autoFocus aria-label="Edit queued message" maxLength={16000} value={editor.text} onChange={e => {
             const text = e.target.value; localStorage.setItem(`relay-queue-edit:${item.id}`, text); setEditor({ ...editor, text });

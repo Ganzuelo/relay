@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
-import type { Project, QueueCommand, QueuedMessage, TodoInput, TodoStatus } from '../shared/types';
+import type { Project, ProjectTodo, QueueCommand, QueuedMessage, TodoInput, TodoRef, TodoStatus } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, RUNTIME_INFO } from '../shared/types';
@@ -26,6 +26,8 @@ import { RoutineService } from './routines';
 import { ProjectService } from './projects';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
 import { realFolderPath } from './paths';
+import { resolveAttachments } from './attachments';
+import type { Attachment } from '../shared/types';
 import { triggerLabel, validateRoutine } from '../shared/routines';
 import type { RoutineInput } from '../shared/types';
 
@@ -870,20 +872,22 @@ export class Coordinator implements AgentToolHost {
   }
 
   /** Legacy awaited immediate send for non-composer flows; busy guards retain their existing semantics. */
-  async sendPrompt(botId: string, text: string, mentionIds: string[] = []) {
+  async sendPrompt(botId: string, text: string, mentionIds: string[] = [], attachmentIds: string[] = []) {
     const mentions = this.queueMentions(botId, mentionIds);
-    if (typeof text !== 'string' || !text.trim() || text.length > 16000) throw new Error('Write 1-16,000 characters.');
-    await this.execute(botId, text, { mentions });
+    const attachments = resolveAttachments(attachmentIds);
+    if (typeof text !== 'string' || (!text.trim() && !attachments.length) || text.length > 16000) throw new Error('Write a message or attach files (up to 16,000 characters).');
+    await this.execute(botId, text, { mentions, attachments });
   }
 
-  submitPrompt(botId: string, text: string, mentionIds: string[] = []) {
+  submitPrompt(botId: string, text: string, mentionIds: string[] = [], todo?: TodoRef, attachmentIds: string[] = []) {
     const bot = this.bot(botId);
     const mentions = this.queueMentions(botId, mentionIds);
-    if (typeof text !== 'string' || !text.trim() || text.length > 16000) throw new Error('Write 1-16,000 characters.');
+    const attachments = resolveAttachments(attachmentIds);
+    if (typeof text !== 'string' || (!text.trim() && !attachments.length) || text.length > 16000) throw new Error('Write a message or attach files (up to 16,000 characters).');
     if ((bot.queue?.length ?? 0) >= 10) throw new Error('Queue is full (10 messages).');
     // Always enqueue composer submissions: acceptance is durable and independent of model latency.
-    const item: QueuedMessage = { id: randomUUID(), botId, text, mentions,
-      sessionId: activeSession(bot).id, configuration: configuration(bot, this.state), createdAt: Date.now() };
+    const item: QueuedMessage = { id: randomUUID(), botId, text, mentions, ...(attachments.length ? { attachments } : {}),
+      sessionId: activeSession(bot).id, configuration: configuration(bot, this.state), createdAt: Date.now(), ...(todo ? { todo } : {}) };
     const queue = bot.queue ??= [];
     queue.push(item);
     try { saveState(this.state, true); } catch (e) { queue.pop(); throw e; }
@@ -911,7 +915,7 @@ export class Coordinator implements AgentToolHost {
         } else if (command.action === 'edit' || command.action === 'cancel') {
           if (bot.queueEditing?.id !== item.id || bot.queueEditing.token !== command.token) throw new Error('This edit is no longer active.');
           if (command.action === 'edit') {
-            if (typeof command.text !== 'string' || !command.text.trim() || command.text.length > 16000) throw new Error('Write 1-16,000 characters, or delete the item.');
+            if (typeof command.text !== 'string' || (!command.text.trim() && !item.attachments?.length) || command.text.length > 16000) throw new Error('Write 1-16,000 characters, attach files, or delete the item.');
             const mentions = this.queueMentions(botId, command.mentions);
             item.text = command.text; item.mentions = mentions; delete item.error;
           }
@@ -969,7 +973,7 @@ export class Coordinator implements AgentToolHost {
         this.preferQueue.delete(botId);
         try {
           const mentions = this.validateQueued(bot, item);
-          const result = await this.execute(botId, item.text, { mentions, queuedId: item.id });
+          const result = await this.execute(botId, item.text, { mentions, attachments: item.attachments, queuedId: item.id });
           if (result.outcome !== 'done') this.pauseQueue(bot, result.error || 'Stopped');
         } catch (e) {
           item.error = (e as Error).message || String(e);
@@ -983,7 +987,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
-  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; caller?: AgentCaller; kickoff?: boolean; report?: AgentRef; queuedId?: string } = {}): Promise<RunOutcome> {
+  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; attachments?: Attachment[]; caller?: AgentCaller; kickoff?: boolean; report?: AgentRef; queuedId?: string } = {}): Promise<RunOutcome> {
     const bot = this.bot(botId);
     if (usesChatGPT(bot, this.state)) {
       if (this.openAIChanging) throw new Error('Finish connecting ChatGPT before starting work.');
@@ -1003,7 +1007,8 @@ export class Coordinator implements AgentToolHost {
       this.putMessage({ id: randomUUID(), botId, role: 'error', text: notice, createdAt: Date.now() });
       return { outcome: 'error', reply: '', error: notice };
     }
-    if (!text.trim()) return { outcome: 'done', reply: '' };
+    const attachments = resolveAttachments(opts.attachments?.map(a => a.id));
+    if (!text.trim() && !attachments.length) return { outcome: 'done', reply: '' };
     if (text.length > 16000) throw new Error('Please keep a single message under 16,000 characters.');
     if (opts.queuedId) this.validateQueued(bot, bot.queue!.find(q => q.id === opts.queuedId)!);
     if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
@@ -1012,13 +1017,14 @@ export class Coordinator implements AgentToolHost {
     if (caller) session.requestedBy = { ...caller.agent, exchangeId: caller.exchangeId };
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
     if (!session.checkpoint.objective && !opts.kickoff) session.checkpoint.objective = text.slice(0, 2000);
-    if (session.title === 'New task' || session.title === 'Current task') session.title = opts.kickoff ? 'Setup' : text.replace(/\s+/g, ' ').slice(0, 70);
+    if (session.title === 'New task' || session.title === 'Current task') session.title = opts.kickoff ? 'Setup' : (text.trim() || attachments.map(a => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 70);
     const packet = [contextPacket(bot, session), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
     const recoveryContext = contextPacket(bot, session, history);
     const adapter = this.adapterFor(bot);
     const stateful = RELAY_CAPABLE.has(adapter);
-    if (!stateful && text.length + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message and saved context exceed the API context budget. Shorten the message, checkpoint, or instructions.');
-    const bounded = boundedHistory(history, Math.max(0, HISTORY_CHARS - text.length - packet.length - effectiveInstructions(bot).length));
+    const attachmentCost = attachments.reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
+    if (!stateful && text.length + attachmentCost + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message, attachments, and saved context exceed the API context budget. Shorten the message, attachments, checkpoint, or instructions.');
+    const bounded = boundedHistory(history, Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length));
     const runId = randomUUID();
     // Only a turn another agent asked for is peer work up front. A turn the user starts in a task that still owes a
     // report stays visible: it may be about something else entirely, and send_report re-tags it if it does report.
@@ -1029,6 +1035,7 @@ export class Coordinator implements AgentToolHost {
     if (opts.kickoff) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${bot.name} will ask a few questions to set itself up.`, createdAt: now });
     else {
       const message: Message = { id: randomUUID(), botId, sessionId: session.id, role: 'user', text, createdAt: now, runId, peerRunOf,
+        ...(attachments.length ? { attachments } : {}),
         ...(opts.report ? { peerReport: true } : {}),
         ...(mentions.length ? { mentions } : {}), ...(caller || opts.report ? { fromAgent: caller?.agent ?? opts.report } : {}) };
       if (opts.queuedId) {
@@ -1040,6 +1047,7 @@ export class Coordinator implements AgentToolHost {
         catch (e) { list.pop(); queue.splice(index, 0, item); throw e; }
         // Durable intent before vendor execution: at most once automatic dispatch, never automatic replay.
         this.emit({ type: 'message', message }); this.putBot(bot);
+        if (item.todo) this.startedTodo(bot, item.todo);
       } else this.putMessage(message);
     }
 
@@ -1124,6 +1132,7 @@ export class Coordinator implements AgentToolHost {
         prompt += `\n\n[Relay: the user @mentioned other agents, so Relay asked them. Use their replies in your answer.]\n\n${answers.join('\n\n')}`;
       }
       await adapter.run({
+        attachments,
         registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
         runtimeBinding: session.runtimeBinding,
         bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
@@ -1316,9 +1325,46 @@ export class Coordinator implements AgentToolHost {
     return `Updated task ${todo.id} in ${project.name}.`;
   }
 
-  /** User edits from the project page. */
-  addTodo(projectId: string, input: TodoInput) { return this.projects.addTodo(projectId, input, 'user'); }
-  updateTodo(projectId: string, id: string, input: TodoInput) { return this.projects.updateTodo(projectId, id, input, 'user'); }
+  /** User edits from the project page. Giving an open task to an agent messages them with it. */
+  addTodo(projectId: string, input: TodoInput) {
+    const todo = this.projects.addTodo(projectId, input, 'user');
+    if (todo.assigneeId && todo.status !== 'done') this.sendTodo(projectId, todo.id);
+    return todo;
+  }
+
+  updateTodo(projectId: string, id: string, input: TodoInput) {
+    const before = this.projects.todo(projectId, id).assigneeId;
+    const todo = this.projects.updateTodo(projectId, id, input, 'user');
+    if (todo.assigneeId && todo.assigneeId !== before && todo.status !== 'done') this.sendTodo(projectId, todo.id);
+    return todo;
+  }
+
+  /** Queues the task for its assignee, behind anything they're already doing. Delivery marks it in progress. */
+  sendTodo(projectId: string, id: string) {
+    const project = this.projects.get(projectId), todo = this.projects.todo(projectId, id);
+    if (!todo.assigneeId) throw new Error('Assign the task to an agent first.');
+    if (todo.status === 'done') throw new Error('This task is done. Reopen it first.');
+    const bot = this.bot(todo.assigneeId);
+    if (bot.queue?.some(q => q.todo?.todoId === id)) return;
+    this.submitPrompt(bot.id, this.todoBrief(project, todo), [], { projectId, todoId: id });
+  }
+
+  private todoBrief(project: Project, todo: ProjectTodo) {
+    const user = this.state.settings.userName || 'The user';
+    return [
+      `${user} assigned you a task in the ${project.name} project (folder: ${project.path}).`,
+      '', `Task: ${todo.title}`, ...(todo.notes ? ['', todo.notes] : []), '',
+      `Keep it current with manage_project_task (project "${project.name}", id ${todo.id}): add a short note when you learn something or change course, and mark it done, or blocked with what you need, when you stop.`,
+    ].join('\n');
+  }
+
+  /** The assignee has picked the task up: move it to in progress unless someone already moved it on. */
+  private startedTodo(bot: Bot, ref: TodoRef) {
+    try {
+      const todo = this.projects.todo(ref.projectId, ref.todoId);
+      if (todo.status === 'todo' && todo.assigneeId === bot.id) this.projects.updateTodo(ref.projectId, ref.todoId, { status: 'doing' }, bot.id);
+    } catch { /* the task or project was removed while queued */ }
+  }
 
   listAgents(agentId: string) {
     return this.state.bots.filter(b => b.id !== agentId).map(b => ({ id: b.id, name: b.name, role: b.label || undefined, busy: this.runs.has(b.id) }));

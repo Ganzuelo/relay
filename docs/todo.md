@@ -25,7 +25,7 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [x] Draw our own avatar shapes (2026-10-13).
 - [ ] **Own design tokens.** `src/renderer/styles/tokens.css` holds 295 `--sand-*` tokens captured from Grok (about 280 uses in `app.css`). Rename to a Relay prefix (e.g. `--relay-*`) and define our own palette; start at visual parity, then restyle. Also `accentFill`/`accentText` in `lib/ui.tsx` and the avatar SVGs' `--grok-bot-ink` variable.
 - [ ] **Remove Grok references from code comments and docs** (about 23 files in `src/` and `docs/`): rewrite as Relay's own behavior. Keep "Grok (xAI)" only as a provider name. Optional: rename the internal `Bot` type to `Agent`.
-- [ ] **Delete `simple.md`** (a "Hello World" placeholder from the first commit).
+- [x] **Delete `simple.md`** (a "Hello World" placeholder from the first commit) (2026-10-15).
 - [ ] Decide whether `docs/research/` (Grok screenshots and notes) belongs in the repo; the old rule was that research material stays in the gitignored `research/` folder.
 - [ ] When done: typecheck, build, the offline and UI test suites, check the README, push to `origin main`.
 
@@ -43,7 +43,7 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Full handoffs (spec §3 in [requirements-agents-skills.md](requirements-agents-skills.md)): context packets in both chats, a user "Hand off to…" action, worktrees for parallel edits.
 - [ ] Relay's own tool loop for API-key agents, so they get skills, handoffs, memory tools and routines.
 - [ ] Collapse several exchange lines in a row into "N messages with ● X".
-- [ ] Proactive check-ins for the primary agent (needs routines).
+- [ ] Proactive check-ins for the primary agent (routines are built; see [routines.md](routines.md)).
 
 ### Connectors (MCP)
 - [ ] A real OAuth sign-in with the user's account (e.g. Linear) and a tool call through an agent; so far OAuth is verified only against the local fixture.

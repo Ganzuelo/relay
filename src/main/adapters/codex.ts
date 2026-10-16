@@ -10,6 +10,7 @@ import { insideFolder, OUTSIDE_FOLDER, riskyCommand, suggestedFolder } from '../
 import { openAIAccounts } from '../openaiAccounts';
 import type { RuntimeCredentials } from '../openaiAuth';
 import { codexExecutable, codexLaunch } from '../codexLaunch';
+import { attachmentText, attachmentPath } from '../attachments';
 
 type Json = Record<string, any>;
 type Listener = (method: string, params: Json, id?: number | string) => void;
@@ -279,7 +280,11 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
   void done.catch(() => {});
   try {
     ctx.signal.throwIfAborted();
-    await server.request('turn/start', { threadId, input: [{ type: 'text', text: fresh && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${ctx.prompt}` : ctx.prompt, text_elements: [] }] }, 30_000);
+    const prompt = attachmentText(ctx.prompt, ctx.attachments, true) || 'Please review the attached files.';
+    await server.request('turn/start', { threadId, input: [
+      { type: 'text', text: fresh && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${prompt}` : prompt, text_elements: [] },
+      ...(ctx.attachments ?? []).filter(a => a.mime.startsWith('image/')).map(a => ({ type: 'localImage', path: attachmentPath(a.id) })),
+    ] }, 30_000);
     await done;
     ctx.signal.throwIfAborted();
   } finally { cleanup(); }

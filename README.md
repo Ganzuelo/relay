@@ -68,8 +68,15 @@ Tests run offline against fake model transports and local fixtures. They make no
 | Extensions (MCP) | `npm run test:mcp`, `npm run test:mcp-oauth`, `npm run test:mcp-ui` |
 | Model selection | `npm run test:models`, `npm run test:models-ui` |
 | Routines | `npm run test:routines`, `npm run test:routines-ui` |
+| Message queue | `npm run test:queue`, `npm run test:queue-ui` |
+| Projects and worktrees | `npm run test:projects` |
+| Guided agent setup | `npm run test:setup` |
+| File paths and mapped network drives | `npm run test:paths` |
+| Avatar motion | `npm run test:motion` |
 
 UI tests launch an isolated Electron profile on a local debug port and save screenshots to `scratch/captures/`.
+
+`test:projects` creates disposable Git repositories in `scratch/` and the system temp folder. `test:paths` also checks a mapped network drive when the machine has one; it only reads from the drive.
 
 ## Project layout
 
@@ -79,6 +86,9 @@ src/main/        Electron main process
   adapters/        one adapter per runtime (Claude Code, Codex, Anthropic, OpenAI-compatible)
   mcp.ts           Relay's local MCP server: skills, connectors, memory, views, messaging
   memory.ts        memory store (SQLite)
+  projects.ts      projects, task lists and Git worktrees
+  sessions.ts      task sessions
+  setup.ts         guided new-agent setup
   routines.ts      schedules and webhooks
   store.ts         JSON state and encrypted secrets
 src/preload/     the typed window.relay bridge
@@ -99,6 +109,10 @@ assets/          app icon
 - [Model selection](docs/model-selection.md)
 - [ChatGPT connections and isolated history](docs/chatgpt-connection.md)
 - [Interactive answers](docs/intelligent-ui.md)
+- [Message queue](docs/message-queue.md)
+- [Projects](docs/projects.md) and [Projects in the sidebar](docs/projects-sidebar.md)
+- [ChatGPT subscription isolation plan](docs/chatgpt-subscription-isolation-plan.md)
+- [Todo](docs/todo.md): outstanding work
 
 ## Status
 

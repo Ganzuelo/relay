@@ -561,6 +561,34 @@ try {
     c.projects.remove(project.id);
   });
 
+  await check('assigning a task from the project page messages the agent, who picks it up and reports back', async () => {
+    const project = await c.projects.save({ name: 'Shop', path: dir, instructions: '', instructionFilePolicy: 'ask' });
+    const todoOf = id => c.state.projects.find(p => p.id === project.id).todos.find(t => t.id === id);
+    const bot = id => c.state.bots.find(b => b.id === id);
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    let seen, statusDuringRun;
+    models.set(B.id, async ctx => {
+      seen = ctx.prompt; statusDuringRun = todoOf(id).status;
+      const r = await (await bridge(B.id)).callTool({ name: 'manage_project_task', arguments: { project: 'Shop', action: 'update', id, status: 'done', notes: 'Shipped' } });
+      assert.ok(!r.isError, textOf(r));
+    });
+    const unassigned = c.addTodo(project.id, { title: 'Nobody yet' });
+    assert.equal(bot(B.id).queue?.length ?? 0, 0, 'an unassigned task sends nothing');
+    const { id } = c.updateTodo(project.id, unassigned.id, { title: 'Add a cart', assigneeId: B.id });
+    assert.deepEqual(bot(B.id).queue.map(q => q.todo), [{ projectId: project.id, todoId: id }], 'assigning queues it for the agent');
+    c.sendTodo(project.id, id); // already queued or running: no duplicate
+    await until(() => todoOf(id).status === 'done' && bot(B.id).status === 'idle');
+    assert.match(seen, /Josh assigned you a task in the Shop project[\s\S]*Task: Add a cart[\s\S]*manage_project_task \(project "Shop", id /);
+    assert.equal(statusDuringRun, 'doing', 'delivery marks it in progress');
+    assert.equal(todoOf(id).notes, 'Shipped');
+    assert.equal(msgs(B.id).filter(m => m.role === 'user' && /Add a cart/.test(m.text)).length, 1, 'sent once');
+    assert.throws(() => c.sendTodo(project.id, id), /done/);
+    c.updateTodo(project.id, id, { status: 'todo', assigneeId: B.id });
+    assert.equal(bot(B.id).queue?.length ?? 0, 0, 'reopening without a new assignee sends nothing');
+    models.delete(B.id);
+    c.projects.remove(project.id);
+  });
+
   await check('runtime without Relay tools: Relay forwards the mention and passes the reply in', async () => {
     const plain = new Coordinator(); plain.state.skillSources = [];
     const a = plain.createBot({ name: 'Api', runtime: 'codex' }), b = plain.createBot({ name: 'Bo', runtime: 'codex' });

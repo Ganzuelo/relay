@@ -1,9 +1,11 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { AppEvent, RelayApi } from '../shared/types';
 
 const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
 
 const api: RelayApi = {
+  importAttachments: call('importAttachments') as RelayApi['importAttachments'],
+  attachmentPreview: call('attachmentPreview') as RelayApi['attachmentPreview'],
   saveRoutine: call('saveRoutine') as RelayApi['saveRoutine'],
   setRoutineEnabled: call('setRoutineEnabled') as RelayApi['setRoutineEnabled'],
   deleteRoutine: call('deleteRoutine') as RelayApi['deleteRoutine'],
@@ -50,6 +52,7 @@ const api: RelayApi = {
   cancelOpenAISignIn: call('cancelOpenAISignIn') as RelayApi['cancelOpenAISignIn'],
   updateSettings: call('updateSettings') as RelayApi['updateSettings'],
   chooseDirectory: call('chooseDirectory') as RelayApi['chooseDirectory'],
+  pathForFile: file => webUtils.getPathForFile(file),
   listProjects: call('listProjects') as RelayApi['listProjects'],
   createProject: call('createProject') as RelayApi['createProject'],
   updateProject: call('updateProject') as RelayApi['updateProject'],
@@ -60,6 +63,7 @@ const api: RelayApi = {
   addTodo: call('addTodo') as RelayApi['addTodo'],
   updateTodo: call('updateTodo') as RelayApi['updateTodo'],
   removeTodo: call('removeTodo') as RelayApi['removeTodo'],
+  sendTodo: call('sendTodo') as RelayApi['sendTodo'],
   projectGit: call('projectGit') as RelayApi['projectGit'],
   branchCommits: call('branchCommits') as RelayApi['branchCommits'],
   uncommittedChanges: call('uncommittedChanges') as RelayApi['uncommittedChanges'],

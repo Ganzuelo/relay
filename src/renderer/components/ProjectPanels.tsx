@@ -28,7 +28,7 @@ function who(state: AppState, id: string): string {
   return id === 'user' ? (state.settings.userName || 'You') : state.bots.find(b => b.id === id)?.name ?? 'a removed agent';
 }
 
-export function ProjectTodos({ state, project }: { state: AppState; project: Project }) {
+export function ProjectTodos({ state, project, onOpenAgent }: { state: AppState; project: Project; onOpenAgent(botId: string): void }) {
   const [title, setTitle] = useState('');
   const [assignee, setAssignee] = useState(UNASSIGNED);
   const [error, setError] = useState('');
@@ -47,7 +47,7 @@ export function ProjectTodos({ state, project }: { state: AppState; project: Pro
     if (!title.trim()) return;
     api().addTodo(project.id, { title, assigneeId: assignee || null }).then(() => { setTitle(''); setError(''); }, err => setError(cleanError(err)));
   };
-  const row = (t: ProjectTodo) => <TodoRow key={t.id} state={state} project={project} todo={t} agentOptions={agentOptions} onError={setError} />;
+  const row = (t: ProjectTodo) => <TodoRow key={t.id} state={state} project={project} todo={t} agentOptions={agentOptions} onError={setError} onOpenAgent={onOpenAgent} />;
 
   return (
     <div className="settings-section">
@@ -56,7 +56,7 @@ export function ProjectTodos({ state, project }: { state: AppState; project: Pro
         <span className="text-tertiary project-todos__count">{todos.length - done.length} open</span>
       </div>
       <p className="settings-section__note">
-        {primary ? `${primary.name} keeps this list as your primary agent. Agents update the tasks assigned to them, and you can edit anything.` : 'Agents keep this list as they plan and finish work, and you can edit anything. Choose a primary agent to have one agent manage it.'}
+        {primary ? `${primary.name} keeps this list as your primary agent. Assigning a task sends it to that agent, who keeps it updated as they work.` : 'Assigning a task sends it to that agent, who keeps it updated as they work. Choose a primary agent to have one agent manage the list.'}
       </p>
       <div className="settings-card project-todos">
         <form className="settings-row todo-add" onSubmit={add}>
@@ -89,7 +89,18 @@ export function ProjectTodos({ state, project }: { state: AppState; project: Pro
   );
 }
 
-function TodoRow({ state, project, todo, agentOptions, onError }: { state: AppState; project: Project; todo: ProjectTodo; agentOptions: SelectOption[]; onError(m: string): void }) {
+/** What the assignee is doing about this task right now, if anything. */
+export function todoLive(bot: Bot | undefined, todo: ProjectTodo): { kind: 'queued' | 'paused' | 'working' | 'waiting'; text: string } | null {
+  if (!bot || todo.status === 'done') return null;
+  if (bot.queue?.some(q => q.todo?.todoId === todo.id))
+    return bot.queuePaused ? { kind: 'paused', text: `Queued for ${bot.name}, paused` } : { kind: 'queued', text: bot.status === 'idle' ? `Sending to ${bot.name}…` : `Queued for ${bot.name}` };
+  if (todo.status !== 'doing') return null;
+  if (bot.status === 'working') return { kind: 'working', text: `${bot.name} is working` };
+  if (bot.status === 'waiting') return { kind: 'waiting', text: `${bot.name} needs you` };
+  return null;
+}
+
+function TodoRow({ state, project, todo, agentOptions, onError, onOpenAgent }: { state: AppState; project: Project; todo: ProjectTodo; agentOptions: SelectOption[]; onError(m: string): void; onOpenAgent(botId: string): void }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(todo.title);
   const [notes, setNotes] = useState(todo.notes);
@@ -98,6 +109,9 @@ function TodoRow({ state, project, todo, agentOptions, onError }: { state: AppSt
     api().updateTodo(project.id, todo.id, input).then(() => { onError(''); return true; }, e => { onError(cleanError(e)); return false; });
   const startEdit = () => { setTitle(todo.title); setNotes(todo.notes); setEditing(true); };
   const toggleDone = () => update({ status: todo.status === 'done' ? 'todo' : 'done' });
+  const live = todoLive(bot, todo);
+  const canSend = !!bot && todo.status !== 'done' && !live;
+  const send = () => api().sendTodo(project.id, todo.id).then(() => onError(''), e => onError(cleanError(e)));
   const meta = `${todo.createdBy === todo.updatedBy && todo.createdAt === todo.updatedAt ? 'Added' : 'Updated'} ${ago(todo.updatedAt)} by ${who(state, todo.updatedBy)}`;
 
   if (editing) return (
@@ -127,8 +141,15 @@ function TodoRow({ state, project, todo, agentOptions, onError }: { state: AppSt
         {todo.notes && <span className="todo-row__notes">{todo.notes}</span>}
         <span className="todo-row__meta">{meta}</span>
       </button>
+      {live && bot && <button className={'todo-live is-' + live.kind} onClick={() => onOpenAgent(bot.id)} title={`Open ${bot.name}'s chat`}>
+        <span className="todo-live__dot" aria-hidden />{live.text}
+      </button>}
+      {canSend && <button className="icon-button icon-button--ghost icon-button--small todo-row__send" onClick={send}
+        aria-label={`Send ${todo.title} to ${bot!.name}`} title={todo.status === 'todo' ? `Send to ${bot!.name}` : `Send to ${bot!.name} again`}>
+        <Icon name="play" size={13} />
+      </button>}
       <span className="todo-row__assignee">
-        {bot ? <BotAvatar bot={bot} messages={state.messages[bot.id]} size={20} /> : <span className="todo-row__nobody" aria-hidden><Icon name="person-add" size={12} /></span>}
+        {bot ? <button className="todo-row__avatar" onClick={() => onOpenAgent(bot.id)} aria-label={`Open ${bot.name}'s chat`} title={`Open ${bot.name}'s chat`}><BotAvatar bot={bot} messages={state.messages[bot.id]} size={20} /></button> : <span className="todo-row__nobody" aria-hidden><Icon name="person-add" size={12} /></span>}
         <Select ariaLabel={`Assignee for ${todo.title}`} value={todo.assigneeId ?? UNASSIGNED} options={agentOptions} menuClassName="assignee-menu"
           onChange={id => { update({ assigneeId: id || null }); }} />
       </span>
@@ -173,7 +194,14 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
   const remote = git?.remote;
   const head = (
     <div className="project-page__section-head">
-      <h2 className="settings-section__title">{remote?.github ? 'GitHub' : 'Git'}</h2>
+      <span className="git-section__title">
+        <h2 className="settings-section__title">{remote?.github ? 'GitHub' : 'Git'}</h2>
+        {remote && (
+          <a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>
+            {remote.label}<Icon name="external-link" size={13} />
+          </a>
+        )}
+      </span>
       {git?.repo && (
         <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}>
           <Icon name="refresh-cw" size={14} />
@@ -205,11 +233,6 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
                 : <span className="git-pill">Clean</span>}</span>
             <span className="text-secondary git-branch__last">{last ? `Last commit ${ago(last.at)}: ${last.subject} (${last.author})` : 'No commits yet.'}</span>
           </span>
-          {remote && (
-            <a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>
-              {remote.label}<Icon name="external-link" size={13} />
-            </a>
-          )}
         </div>
         {branches.map(b => {
           const expanded = open === b.name, list = commits[b.name];

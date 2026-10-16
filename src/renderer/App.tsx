@@ -125,7 +125,7 @@ export function App() {
         selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
       <main className="main">
         {project && !creating && !newChat ? (
-          <ProjectPage key={project.id} state={state} project={project} folderMissing={missingFolders.has(project.id)} onOpenTask={openTask} />
+          <ProjectPage key={project.id} state={state} project={project} folderMissing={missingFolders.has(project.id)} onOpenTask={openTask} onOpenAgent={openBot} />
         ) : creating ? (
           <Onboarding mode="new-agent" initialName={creating.name} state={state} onDone={id => id && openBot(id)} onCancel={() => setCreating(null)}
             onSetUp={runtime => setOverlay({ kind: 'connect', view: 'providers', initial: runtime })} />

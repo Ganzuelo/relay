@@ -37,13 +37,15 @@ globalThis.__fakeSpawn=()=>{
   }};
   p.kill=()=>{p.emit('exit',0)};p.stdin.end=()=>{};return p;
 };
-await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
+await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {importAttachments,attachmentPath} from './src/main/attachments';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
+  b.onResolve({filter:/^electron$/},()=>({path:'electron',namespace:'fixture'}));
+  b.onLoad({filter:/^electron$/,namespace:'fixture'},()=>({contents:`export const app={getPath:()=>${JSON.stringify(dir)}};`,loader:'js'}));
   b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
   b.onResolve({filter:/^@anthropic-ai\/claude-agent-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options,prompt}) { globalThis.__permissionOptions.push({options,prompt});return (async function*(){yield {type:"system",subtype:"compact_boundary",compact_metadata:{post_tokens:500}};yield {type:"result",subtype:"success"}})(); }',loader:'js'}));
 }}]});
 const require=createRequire(import.meta.url);
-const {codexAdapter,claudeCodeAdapter}=require(path.join(dir,'adapters.cjs'));
+const {codexAdapter,claudeCodeAdapter,importAttachments,attachmentPath}=require(path.join(dir,'adapters.cjs'));
 
 const events=[];
 const ctx=()=>({bot:{id:'fixture',runtime:'codex',permissions:'standard'},history:[],prompt:'CURRENT',recoveryContext:'CHECKPOINT',signal:new AbortController().signal,emit:e=>events.push(e),requestApproval:async()=>false});
@@ -65,4 +67,22 @@ assert.ok(events.some(e=>e.compacted&&e.inputTokens===500));
 await claudeCodeAdapter.run(resumed);
 assert.equal(globalThis.__permissionOptions.at(-1).options.resume,'existing');
 assert.equal(globalThis.__permissionOptions.at(-1).prompt,'CURRENT');
+const attachments=importAttachments([
+  {name:'notes.md',bytes:Buffer.from('ATTACHED_RUNTIME_TEXT')},
+  {name:'photo.png',bytes:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')},
+  {name:'document.pdf',bytes:Buffer.from('%PDF-1.7\nfixture')},
+]);
+await codexAdapter.run({...ctx(),attachments});
+const input=globalThis.__turnInputs.at(-1).input;
+assert.match(input[0].text,/ATTACHED_RUNTIME_TEXT/);
+assert.ok(input[0].text.includes(JSON.stringify(attachmentPath(attachments[2].id))), 'Codex receives the durable PDF path');
+assert.deepEqual(input[1],{type:'localImage',path:attachmentPath(attachments[1].id)});
+await claudeCodeAdapter.run({...ctx(),attachments});
+const streamed=globalThis.__permissionOptions.at(-1).prompt;
+const user=(await streamed[Symbol.asyncIterator]().next()).value;
+assert.equal(user.type,'user');
+assert.deepEqual(user.message.content.map(c=>c.type),['text','image','document']);
+assert.match(user.message.content[0].text,/ATTACHED_RUNTIME_TEXT/);
+assert.equal(user.message.content[1].source.media_type,'image/png');
+console.log('PASS: actual Codex and Claude adapters deliver text, image, and PDF attachments using durable copies; vendor transports mocked.');
 console.log('PASS: actual adapters bootstrap new sessions, resume without replay, Codex fallback carries checkpoint, context events stay thread-scoped, Claude compaction normalized. Vendor transports mocked.');

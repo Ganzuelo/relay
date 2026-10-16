@@ -4,13 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectTodo, ProjectWorkspace, TodoInput } from '../shared/types';
-import { PROJECT_TINT_COUNT, TODO_STATUSES } from '../shared/types';
+import { isAvatarColor, LEGACY_PROJECT_TINTS, TODO_STATUSES } from '../shared/types';
 import { comparablePath, realFolderPath } from './paths';
 
 /** Fills sidebar fields that projects saved before them don't have. */
 export function withProjectDefaults(project: Project): Project {
   if (typeof project.icon !== 'string') project.icon = 'folder';
-  if (!(Number.isInteger(project.tint) && project.tint >= 0 && project.tint < PROJECT_TINT_COUNT)) project.tint = 0;
+  if (!isAvatarColor(project.color)) {
+    const legacy = project as Project & { tint?: unknown };
+    project.color = LEGACY_PROJECT_TINTS[legacy.tint as number] ?? 'black';
+    delete legacy.tint;
+  }
   if (typeof project.pinned !== 'boolean') project.pinned = false;
   if (typeof project.lastActivityAt !== 'number') project.lastActivityAt = project.createdAt ?? Date.now();
   if (!Array.isArray(project.todos)) project.todos = [];
@@ -204,7 +208,7 @@ export class ProjectService {
     if (typeof input.instructions !== 'string' || input.instructions.length > 8000) throw new Error('Project instructions must be 8,000 characters or fewer.');
     if (!['allow', 'ask', 'never'].includes(input.instructionFilePolicy)) throw new Error('Invalid instruction-file policy.');
     if (input.icon !== undefined && (typeof input.icon !== 'string' || !/^[a-z0-9-]{1,40}$/.test(input.icon))) throw new Error('Invalid project icon.');
-    if (input.tint !== undefined && !(Number.isInteger(input.tint) && input.tint >= 0 && input.tint < PROJECT_TINT_COUNT)) throw new Error('Invalid project tint.');
+    if (input.color !== undefined && !isAvatarColor(input.color)) throw new Error('Invalid project color.');
     const existing = id ? this.host.state.projects.find(p => p.id === id) : undefined;
     if (id && !existing) throw new Error('Project not found.');
     const reservation = id ?? name.toLowerCase();
@@ -220,7 +224,7 @@ export class ProjectService {
       if (existing && identity(existing.path) !== identity(location.folder) && this.host.state.bots.some(b => b.sessions?.some(s => s.projectId === id))) throw new Error('This project has tasks. Add the new folder as a separate project.');
       const now = Date.now();
       const project: Project = { id: id ?? randomUUID(), name, path: location.folder, instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
-        icon: input.icon ?? existing?.icon ?? 'folder', tint: input.tint ?? existing?.tint ?? 0, pinned: existing?.pinned ?? false,
+        icon: input.icon ?? existing?.icon ?? 'folder', color: input.color ?? existing?.color ?? 'black', pinned: existing?.pinned ?? false,
         lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, todos: existing?.todos ?? [] };
       if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
       this.host.changed();
@@ -244,7 +248,7 @@ export class ProjectService {
     const { pinned, ...fields } = patch ?? {};
     if (pinned !== undefined && typeof pinned !== 'boolean') throw new Error('Invalid pinned value.');
     const project = Object.keys(fields).length ? await this.save({ name: existing.name, path: existing.path, instructions: existing.instructions,
-      instructionFilePolicy: existing.instructionFilePolicy, icon: existing.icon, tint: existing.tint, ...fields }, id) : existing;
+      instructionFilePolicy: existing.instructionFilePolicy, icon: existing.icon, color: existing.color, ...fields }, id) : existing;
     if (pinned !== undefined && project.pinned !== pinned) { project.pinned = pinned; this.host.changed(); }
     return project;
   }
