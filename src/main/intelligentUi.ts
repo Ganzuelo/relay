@@ -132,6 +132,7 @@ export const UI_INSTRUCTIONS = [
   '## Interactive answers (Relay)',
   'You can answer with an interactive view by calling the Relay tool `render_ui`. Use it when an interface is genuinely clearer or more useful than prose: comparing options, charts or data trends, calculators and estimators, explorable diagrams (click a part to learn about it), timelines, step-by-step walkthroughs, or choices the user should make by clicking.',
   'Keep plain text for short answers, conversation, code, and anything the user wants to copy. Do not use a view just to decorate an answer. A one-line lead-in before the view is enough; do not describe the view after showing it. Prefer one focused view per answer; you can combine prose and a view.',
+  'To change or regenerate a view you showed earlier (for example when the user asks to change the "Tip calculator" view), call `render_ui` again with the complete new version and `replaces` set to the view id from its earlier result. Without `replaces`, a view is a new, separate card.',
   'The user is reading this chat inside Relay, so `render_ui` is how to show them something visual or interactive. Do not create HTML files, open a browser, or use other visualization skills for that; only write files when the user asks for a file. Embed the data in the view (you may look it up first).',
 ].join('\n');
 

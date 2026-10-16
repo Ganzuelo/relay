@@ -154,11 +154,19 @@ export class Coordinator implements AgentToolHost {
       // The draft this call streamed, if any: same title, else the oldest.
       const di = Math.max(0, run.uiDrafts.findIndex(d => d.ui?.title === view.title?.trim().slice(0, 80)));
       const [draft] = run.uiDrafts.splice(di, 1);
-      let ui;
-      try { ui = validateUi(view); } catch (e) { if (draft) this.dropUiDraft(draft); throw e; }
+      let ui, old: Message | undefined;
+      try {
+        ui = validateUi(view);
+        if (view.replaces) {
+          old = this.state.messages[agentId]?.find(m => m.id === view.replaces!.trim() && m.role === 'ui' && m.ui);
+          if (!old) throw new Error(`There is no earlier view with id "${view.replaces}" in this chat. Use the view id from that render_ui result, or leave replaces out to show a new view.`);
+        }
+      } catch (e) { if (draft) this.dropUiDraft(draft); throw e; }
       run.breakText?.();
-      this.putMessage({ id: draft?.id ?? randomUUID(), botId: agentId, role: 'ui', text: ui.title, ui, createdAt: draft?.createdAt ?? Date.now(), runId: run.id });
-      return `Showing "${ui.title}" to the user now. Don't describe the view again; continue only if you have something to add.`;
+      const id = draft?.id ?? randomUUID();
+      this.putMessage({ id, botId: agentId, role: 'ui', text: ui.title, ui, createdAt: draft?.createdAt ?? Date.now(), runId: run.id });
+      if (old) this.putMessage({ ...old, ui: { ...old.ui!, replacedBy: id } });
+      return `Showing "${ui.title}" to the user now (view id: ${id}${old ? `; it replaces the earlier version` : ''}). Don't describe the view again; continue only if you have something to add.`;
     },
   };
 

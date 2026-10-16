@@ -23,7 +23,7 @@ export interface RelayToolHost {
 /** Intelligent UI: shows an interactive view in the calling agent's chat. */
 export interface UiToolHost {
   enabled(agentId: string): boolean;
-  renderUi(agentId: string, view: { title: string; html: string; css?: string; js?: string; height?: number }): string;
+  renderUi(agentId: string, view: { title: string; html: string; css?: string; js?: string; height?: number; replaces?: string }): string;
 }
 
 /** Agent-to-agent messages: what an @mention of another agent turns into. */
@@ -255,6 +255,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: {
         // In the order agents should write them, so a streaming view can show styled html early.
         title: z.string().describe('Short title for the view, e.g. "Mortgage calculator"'),
+        replaces: z.string().optional().describe('View id of an earlier view of yours that this one updates (from that render_ui result). The earlier card collapses into a link to this one.'),
         height: z.number().optional().describe('Initial height in px (80-900)'),
         css: z.string().optional().describe('Extra CSS'),
         html: z.string().describe('Body HTML (no <html>/<head>). Put library <script src="relay-ui://lib/..."> tags here if needed.'),

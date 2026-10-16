@@ -51,7 +51,7 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Connector (external MCP) calls still always ask, even in Auto.
 
 ### Intelligent UI ([intelligent-ui.md](intelligent-ui.md))
-- [ ] Built-in declarative components for tables and forms; rendering UI returned by MCP services (MCP Apps); "open in larger window"; editing or regenerating a previous view.
+- [ ] Built-in declarative components for tables and forms; rendering UI returned by MCP services (MCP Apps).
 
 ### Memory ([memory.md](memory.md))
 - [ ] Embeddings for meaning-level recall if keyword search proves too literal.

@@ -548,6 +548,18 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
     return () => window.removeEventListener('relay-attachments', update);
   }, [attachmentKey]);
 
+  // Other parts of the chat can start a message for the user to finish (e.g. "Ask for changes" on a view).
+  useEffect(() => {
+    const compose = (e: Event) => {
+      const { botId, text: start } = (e as CustomEvent<{ botId: string; text: string }>).detail;
+      if (botId !== bot.id) return;
+      setText(start);
+      requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(start.length, start.length); } });
+    };
+    window.addEventListener('relay-compose', compose);
+    return () => window.removeEventListener('relay-compose', compose);
+  });
+
   // Listen on the whole conversation, including the transcript; normal text drags keep their browser behavior.
   useEffect(() => {
     const chat = ref.current?.closest<HTMLElement>('.chat');

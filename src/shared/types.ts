@@ -414,7 +414,11 @@ export interface AgentExchange {
 }
 
 /** An interactive view an agent rendered (Intelligent UI). Shown in a sandboxed iframe served from relay-ui://widget/<message id>. */
-export interface UiView { title: string; html: string; css?: string; js?: string; height?: number }
+export interface UiView {
+  title: string; html: string; css?: string; js?: string; height?: number;
+  /** A newer version of this view (its message id): the card collapses into a link to it. */
+  replacedBy?: string;
+}
 
 /** An agent's proposal to save a new skill or change one; resolved from the chat card or the Skills tab. */
 export interface SkillProposalInfo { skillId: string; name: string; kind: 'new' | 'update'; status: 'pending' | 'approved' | 'discarded' }

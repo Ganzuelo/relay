@@ -687,6 +687,16 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .ui-view__status { margin-left: auto; flex: none; color: var(--sand-text-tertiary); animation: pulse 1.6s ease-in-out infinite; }
 .ui-view__placeholder { position: absolute; inset: 14px; border-radius: 12px; background: rgba(245, 245, 245, 0.04); animation: pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .ui-view__status, .ui-view__placeholder { animation: none; } }
+.ui-view__push, .ui-view__actions { margin-left: auto; }
+.ui-view__actions { display: inline-flex; gap: 2px; margin-right: -8px; }
+.ui-view__head .icon-button--ghost { width: 24px; height: 24px; }
+.ui-view__head .text-button { padding: 2px 6px; font-size: 12px; }
+.ui-view--replaced .ui-view__head { border-bottom: 0; }
+.ui-view--replaced .ui-view__status { animation: none; }
+/* Open larger: the view's own frame fills most of the window and scrolls inside. */
+.ui-expanded { display: flex; flex-direction: column; width: min(1200px, 92vw); height: 88vh; background: #161616; }
+.ui-expanded .ui-view__head { flex: none; height: 40px; padding-right: 8px; }
+.ui-expanded__frame { flex: 1; width: 100%; border: 0; background: #161616; }
 .ui-view__error { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: 12px; line-height: 16px; color: var(--sand-text-danger-primary); background: var(--sand-bg-danger-secondary); }
 .ui-view__note { padding: 6px 12px; font-size: 12px; color: var(--sand-text-tertiary); }
 
