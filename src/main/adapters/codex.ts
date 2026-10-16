@@ -211,6 +211,12 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
   const done = new Promise<void>((resolve, reject) => {
     const off = server.on(async (method, params, id) => {
       if (method === 'process/exited') { off(); reject(new Error(params.message)); return; }
+      // Codex asks before an MCP tool runs. A missing thread id still belongs to this run; ignoring it
+      // makes Codex tell the model the user rejected the call.
+      if (method === 'mcpServer/elicitation/request') {
+        if (id !== undefined && (params.threadId == null || params.threadId === threadId)) server.respond(id, await mcpElicitationResult(ctx, bot, params));
+        return;
+      }
       if (params.threadId !== threadId) return;
       switch (method) {
         case 'thread/tokenUsage/updated': {
@@ -294,6 +300,25 @@ export const codexAdapter = makeCodexAdapter('agent');
 export const codexChatAdapter = makeCodexAdapter('chat');
 codexAdapter.listModels = listCodexModels;
 codexChatAdapter.listModels = listCodexModels;
+
+function schemaRequiresInput(schema: Json | undefined): boolean {
+  return Array.isArray(schema?.required) && schema.required.length > 0;
+}
+
+/** Yes/no approval for Relay's own tools. Forms and links Codex wants the user to fill in are declined. */
+async function mcpElicitationResult(ctx: RunContext, bot: RunContext['bot'], params: Json): Promise<Json> {
+  const relayApproval = params.serverName === 'relay' && params.mode !== 'url' && !schemaRequiresInput(params.requestedSchema);
+  if (relayApproval) return { action: 'accept', content: {} };
+  if (params.mode === 'url' || schemaRequiresInput(params.requestedSchema)) {
+    ctx.emit({ type: 'notice', text: 'Codex asked for details Relay can\'t collect, so that request was declined.' });
+    return { action: 'decline' };
+  }
+  const ok = await ctx.requestApproval({
+    title: `${bot.name} wants to use a connected tool`,
+    detail: typeof params.message === 'string' && params.message.trim() ? params.message : 'Codex asked to run a tool.',
+  }).catch(() => false);
+  return ok ? { action: 'accept', content: {} } : { action: 'decline' };
+}
 
 function verifyPrivateThread(thread: Json | undefined, home: string, ephemeral: boolean) {
   // Fail before inference if a launcher/daemon ignored Relay's storage namespace.

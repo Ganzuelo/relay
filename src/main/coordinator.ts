@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
 import type { Project, ProjectTodo, QueueCommand, QueuedMessage, TodoInput, TodoRef, TodoStatus } from '../shared/types';
 import { MAX_MENTIONS } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
-import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, RUNTIME_INFO } from '../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { getKey, loadState, saveState, setKey } from './store';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI, addOpenAIAccount, selectOpenAIAccount, cancelOpenAISignIn } from './adapters/codex';
@@ -15,7 +15,7 @@ import { claudeChatAdapter, claudeCodeAdapter, detectClaudeCode, readClaudeAccou
 import { anthropicAdapter } from './adapters/anthropic';
 import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compatible';
 
-import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, recentExcerpts, usesChatGPT } from './sessions';
+import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, permissionsOnlyChange, recentExcerpts, usesChatGPT } from './sessions';
 import { ConnectionService } from './connections';
 import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
@@ -634,6 +634,22 @@ export class Coordinator implements AgentToolHost {
     return bot;
   }
 
+  /** Keep the current task when the fingerprint differs only by permission mode. Queued messages for that task follow. */
+  private adoptPermissions(bot: Bot): boolean {
+    const session = activeSession(bot);
+    const next = configuration(bot, this.state);
+    if (!permissionsOnlyChange(session.configuration, next)) return false;
+    const previous = session.configuration;
+    session.configuration = next;
+    for (const item of bot.queue ?? []) {
+      if (item.sessionId !== session.id) continue;
+      if (item.configuration !== previous && !permissionsOnlyChange(item.configuration, next)) continue;
+      item.configuration = next;
+      if (item.error?.includes('configuration changed')) delete item.error;
+    }
+    return true;
+  }
+
   updateBot(botId: string, patch: Partial<Omit<Bot, 'id' | 'createdAt'>>) {
     const bot = this.bot(botId);
     if (patch.name !== undefined) this.projects.assertAgentName(patch.name);
@@ -661,7 +677,10 @@ export class Coordinator implements AgentToolHost {
     const relabeled = patch.label !== undefined && patch.label.trim() !== '' && patch.label.trim() !== bot.label.trim();
     Object.assign(bot, patch);
     if (runtimeChanged && !('model' in patch)) bot.model = undefined;
-    if (configChanged && activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Agent configuration changed');
+    if (configChanged && activeSession(bot).configuration !== configuration(bot, this.state)) {
+      if (this.adoptPermissions(bot)) this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
+      else this.startTask(botId, true, 'Agent configuration changed');
+    }
     this.putBot(bot);
     if (renamed) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Renamed to ${bot.name}`, createdAt: Date.now() });
     // A new role means the agent should look for skills that fit it.
@@ -810,8 +829,12 @@ export class Coordinator implements AgentToolHost {
     if (usesChatGPT(bot, this.state) && session.runtimeBinding && session.runtimeBinding.registrationId !== this.state.accounts.openai.registrationId) {
       this.putBot(bot); return; // Read historical tasks without sending their context under another identity.
     }
-    if (session.configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Agent configuration has changed since this task');
-    else this.putBot(bot);
+    if (session.configuration !== configuration(bot, this.state)) {
+      if (this.adoptPermissions(bot)) {
+        this.putBot(bot);
+        this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
+      } else this.startTask(botId, true, 'Agent configuration has changed since this task');
+    } else this.putBot(bot);
   }
 
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string) {
@@ -966,7 +989,7 @@ export class Coordinator implements AgentToolHost {
             this.idle(botId);
             const owner = activeSession(bot).runtimeBinding?.registrationId;
             if (usesChatGPT(bot, this.state) && owner && owner !== this.state.accounts.openai.registrationId) throw new Error('This task belongs to another ChatGPT connection. Switch back or start a new task before rebinding queued messages.');
-            if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Queue binding reviewed');
+            if (activeSession(bot).configuration !== configuration(bot, this.state) && !this.adoptPermissions(bot)) this.startTask(botId, true, 'Queue binding reviewed');
             item.sessionId = activeSession(bot).id; item.configuration = configuration(bot, this.state); delete item.error;
             this.pauseQueue(bot, 'Binding updated; resume when ready', false);
           } else throw new Error('Unknown queue action.');
@@ -1044,6 +1067,8 @@ export class Coordinator implements AgentToolHost {
     const attachments = resolveAttachments(opts.attachments?.map(a => a.id));
     if (!text.trim() && !attachments.length) return { outcome: 'done', reply: '' };
     if (text.length > 16000) throw new Error('Please keep a single message under 16,000 characters.');
+    // Adopt a permission-only drift before queue checks, so a queued message is not rejected for a mode change.
+    if (this.adoptPermissions(bot)) this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
     if (opts.queuedId) this.validateQueued(bot, bot.queue!.find(q => q.id === opts.queuedId)!);
     if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
     this.connections.assertReady(botId);
@@ -1187,7 +1212,7 @@ export class Coordinator implements AgentToolHost {
         attachments,
         registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
         runtimeBinding: session.runtimeBinding,
-        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
+        bot: { ...bot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), permissionInstructions(bot.permissions), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
         writableFolders: () => this.writableFolders(bot),
@@ -1608,6 +1633,31 @@ export class Coordinator implements AgentToolHost {
 /** "Claude Code · opus-5-5", or "Codex (default model)". */
 function engineLabel(bot: Pick<Bot, 'runtime' | 'model'>): string {
   return `${RUNTIME_INFO[bot.runtime].title}${bot.model ? ` · ${bot.model}` : ' (default model)'}`;
+}
+
+function permissionLabel(permissions: PermissionMode | undefined): string {
+  return PERMISSION_OPTIONS.find(option => option.value === (permissions ?? 'standard'))?.label ?? 'Standard approvals';
+}
+
+function permissionEvent(permissions: PermissionMode | undefined): string {
+  return `Permissions changed to ${permissionLabel(permissions)}. This conversation continues.`;
+}
+
+/** Told on every turn, so a continued thread follows the mode in effect now. */
+function permissionInstructions(permissions: PermissionMode | undefined): string {
+  const mode = permissions ?? 'standard';
+  switch (mode) {
+    case 'standard':
+      return 'Your permissions are Standard approvals. Ask before commands and edits.';
+    case 'auto':
+      return 'Your permissions are Auto. Act without asking except for risky actions, which still need approval.';
+    case 'read-only':
+      return 'Your permissions are read only. Do not change files or run commands.';
+    default: {
+      const exhaustive: never = mode;
+      return exhaustive;
+    }
+  }
 }
 
 /** Tells the model who it is and where it runs, and (after a switch) that earlier claims about its identity no longer hold. */

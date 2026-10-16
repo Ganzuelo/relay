@@ -12,6 +12,7 @@ globalThis.__permissionOptions=[];
 globalThis.__permissionThreads=[];
 globalThis.__permissionDecisions=[];
 globalThis.__turnInputs=[];
+globalThis.__elicitationDecisions=[];
 globalThis.__resumeFail=false;
 globalThis.__fakeSpawn=()=>{
   const p=new EventEmitter();p.stdout=new PassThrough();p.stderr=new PassThrough();
@@ -32,6 +33,14 @@ globalThis.__fakeSpawn=()=>{
     }
     if(m.id===900 && m.result) {
       globalThis.__permissionDecisions.push(m.result.decision);
+      receive({method:'mcpServer/elicitation/request',id:901,params:{serverName:'relay',mode:'form',message:'Allow relay to run tool "manage_project_task"?',requestedSchema:{type:'object',properties:{}}}});
+    }
+    if(m.id===901 && m.result) {
+      globalThis.__elicitationDecisions.push(m.result);
+      receive({method:'mcpServer/elicitation/request',id:902,params:{threadId,serverName:'relay',mode:'form',message:'Need a name',requestedSchema:{type:'object',properties:{name:{type:'string'}},required:['name']}}});
+    }
+    if(m.id===902 && m.result) {
+      globalThis.__elicitationDecisions.push(m.result);
       receive({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
     }
   }};
@@ -39,7 +48,7 @@ globalThis.__fakeSpawn=()=>{
 };
 await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {importAttachments,attachmentPath} from './src/main/attachments';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
   b.onResolve({filter:/^electron$/},()=>({path:'electron',namespace:'fixture'}));
-  b.onLoad({filter:/^electron$/,namespace:'fixture'},()=>({contents:`export const app={getPath:()=>${JSON.stringify(dir)}};`,loader:'js'}));
+  b.onLoad({filter:/^electron$/,namespace:'fixture'},()=>({contents:`export const app={getPath:()=>${JSON.stringify(dir)}}; export const protocol={};`,loader:'js'}));
   b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
   b.onResolve({filter:/^@anthropic-ai\/claude-agent-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options,prompt}) { globalThis.__permissionOptions.push({options,prompt});return (async function*(){yield {type:"system",subtype:"compact_boundary",compact_metadata:{post_tokens:500}};yield {type:"result",subtype:"success"}})(); }',loader:'js'}));
@@ -50,6 +59,9 @@ const {codexAdapter,claudeCodeAdapter,importAttachments,attachmentPath}=require(
 const events=[];
 const ctx=()=>({bot:{id:'fixture',runtime:'codex',permissions:'standard'},history:[],prompt:'CURRENT',recoveryContext:'CHECKPOINT',signal:new AbortController().signal,emit:e=>events.push(e),requestApproval:async()=>false});
 await codexAdapter.run(ctx());
+assert.deepEqual(globalThis.__elicitationDecisions[0],{action:'accept',content:{}});
+assert.equal(globalThis.__elicitationDecisions[1].action,'decline');
+assert.ok(events.some(e=>e.type==='notice'&&e.text.includes("can't collect")));
 assert.match(globalThis.__turnInputs.at(-1).input[0].text,/CHECKPOINT/);
 assert.equal(events.filter(e=>e.type==='context'&&e.compacted).length,1);
 assert.equal(events.find(e=>e.type==='context'&&e.inputTokens).inputTokens,1200);

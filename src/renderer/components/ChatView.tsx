@@ -156,11 +156,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
         <div className="transcript__inner" ref={inner}>{items}</div>
       </div>
       <div className="chat__composer" inert={!!pair}>
-        {(bot.runtime === 'codex' || bot.runtime === 'openai') && <div className="chat__billing">
-          {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey'
-            ? 'Using API key · billed separately'
-            : <>{state.accounts.openai.planEnabled ? `Using ChatGPT plan · ${state.accounts.openai.email ?? 'connected account'}` : 'Connect ChatGPT to Relay in Models'} · <a href="https://chatgpt.com/#settings/Usage">Manage usage</a></>}
-        </div>}
+        {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
         <Composer key={place} bot={bot} agents={state.bots.filter(b => b.id !== bot.id)} spellcheck={spellcheck} neutral={neutral} />
       </div>
       {pair && <PairView key={pair.peer.id + (pair.focus ?? '')} bot={bot} peer={pair.peer} focus={pair.focus} state={state} onClose={closePair} onOpenBot={onOpenBot} />}

@@ -147,7 +147,7 @@ export interface TaskSession {
   /** Old shared Codex thread retained for reference; never resumed by the isolated runtime. */
   legacySessionRef?: string;
   runtimeBinding?: { version: 1; registrationId: string; namespace: string };
-  /** Configuration fingerprint prevents resuming a thread with stale role or permissions. */
+  /** Configuration fingerprint. A permission-only difference keeps this thread; other differences start a continuation. */
   configuration: string;
   checkpoint: TaskCheckpoint;
   /** Bounded excerpts, explicitly not a generated summary. */
