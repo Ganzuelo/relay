@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ConnectionService } from './connections';
-import { RENDER_UI_DESCRIPTION } from './intelligentUi';
+import { RENDER_UI_DESCRIPTION, SHOW_FORM_DESCRIPTION, SHOW_TABLE_DESCRIPTION } from './intelligentUi';
 import { ASK_USER_DESCRIPTION } from './setup';
 import { z } from 'zod';
 import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine } from '../shared/types';
@@ -24,6 +24,8 @@ export interface RelayToolHost {
 export interface UiToolHost {
   enabled(agentId: string): boolean;
   renderUi(agentId: string, view: { title: string; html: string; css?: string; js?: string; height?: number; replaces?: string }): string;
+  showTable(agentId: string, table: { title: string; columns: string[]; rows: (string | number | null)[][]; source?: string }): string;
+  showForm(agentId: string, form: { title: string; intro?: string; fields: { id: string; label: string; type?: string; options?: string[]; required?: boolean; placeholder?: string; help?: string; min?: number; max?: number; default?: string | number | boolean }[]; submitLabel?: string }): string;
 }
 
 /** Agent-to-agent messages: what an @mention of another agent turns into. */
@@ -262,6 +264,34 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
         js: z.string().optional().describe('JavaScript that runs after the html is in the page'),
       },
     }, async (view) => { try { return text(ui.renderUi(agentId, view)); } catch (e) { return fail(e); } });
+    server.registerTool('show_table', {
+      description: SHOW_TABLE_DESCRIPTION,
+      inputSchema: {
+        title: z.string().describe('What the table shows'),
+        columns: z.array(z.string()).describe('Column names, with units where useful, e.g. "Price (USD)"'),
+        rows: z.array(z.array(z.union([z.string(), z.number(), z.null()]))).describe('One array per row, one cell per column'),
+        source: z.string().optional().describe('Where the data came from'),
+      },
+    }, async t => { try { return text(ui.showTable(agentId, t)); } catch (e) { return fail(e); } });
+    server.registerTool('show_form', {
+      description: SHOW_FORM_DESCRIPTION,
+      inputSchema: {
+        title: z.string().describe('What the form is for, e.g. "Trip details"'),
+        intro: z.string().optional().describe('One sentence on why you need this'),
+        fields: z.array(z.object({
+          id: z.string().describe('Short unique key, e.g. "budget"'),
+          label: z.string(),
+          type: z.enum(['text', 'textarea', 'number', 'select', 'date', 'checkbox']).optional().describe('Default text'),
+          options: z.array(z.string()).optional().describe('Choices for select'),
+          required: z.boolean().optional(),
+          placeholder: z.string().optional(),
+          help: z.string().optional().describe('A short hint under the field'),
+          min: z.number().optional(), max: z.number().optional(),
+          default: z.union([z.string(), z.number(), z.boolean()]).optional(),
+        })),
+        submitLabel: z.string().optional().describe('Button text, default "Send"'),
+      },
+    }, async f => { try { return text(ui.showForm(agentId, f)); } catch (e) { return fail(e); } });
   }
   return server;
 }

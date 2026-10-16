@@ -6,7 +6,8 @@ export function visibleTool(m: Message): boolean {
   const relay = m.tool.name.match(/^(?:mcp__relay__|relay · )(\w+)$/)?.[1];
   if (relay === 'message_agent' || relay === 'message_agents') return false;
   if (relay === 'render_ui' && m.tool.status === 'done') return false;
-  return !(['remember', 'update_memory', 'forget_memory', 'ask_user', 'propose_setup'].includes(relay ?? '') && m.tool.status !== 'error');
+  // The card itself (question, table, form, setup) shows what the call did; only failures need a tool card.
+  return !(['remember', 'update_memory', 'forget_memory', 'ask_user', 'show_table', 'show_form', 'propose_setup'].includes(relay ?? '') && m.tool.status !== 'error');
 }
 
 export type ToolStackEntry = { kind: 'message'; message: Message } | { kind: 'stack'; messages: Message[] };

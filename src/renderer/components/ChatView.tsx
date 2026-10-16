@@ -7,6 +7,7 @@ import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
+import { FormCardView, TableCardView } from './DataCards';
 import { MemoryCard, MemoryEditor } from './Memory';
 import { Modal } from './Modal';
 import { accentFill, accentText, api, dayLabel, Icon, inkColor, neutralAccent } from '../lib/ui';
@@ -210,6 +211,10 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       return <SkillProposalCard state={state} message={m} onView={onViewSkill} />;
     case 'ui':
       return m.ui ? <UiViewCard message={m} bot={bot} /> : null;
+    case 'table':
+      return m.table ? <TableCardView message={m} /> : null;
+    case 'form':
+      return m.form ? <FormCardView message={m} bot={bot} messages={state.messages[bot.id] ?? []} /> : null;
     case 'memory':
       return m.memory ? <MemoryCard message={m} bot={bot} onReview={onReviewMemory} /> : null;
     case 'question':
@@ -231,6 +236,10 @@ function displayTool(t: NonNullable<Message['tool']>) {
   if (!relay) return t;
   // The arguments are the view's HTML; never dump them into the card.
   if (relay[1] === 'render_ui') return { ...t, name: t.status === 'error' ? "Couldn't build the view" : 'Building an interactive view…', detail: '', output: t.status === 'error' ? t.output : undefined };
+  if (relay[1] === 'show_table' || relay[1] === 'show_form') {
+    const what = relay[1] === 'show_table' ? 'table' : 'form';
+    return { ...t, name: t.status === 'error' ? `Couldn't show the ${what}` : `Preparing a ${what}…`, detail: '', output: t.status === 'error' ? t.output : undefined };
+  }
   let detail = t.detail;
   try { const a = JSON.parse(t.detail); detail = [a.tool ?? a.name, a.file].filter(Boolean).join(' · ') || ''; } catch { /* keep raw */ }
   return { ...t, name: RELAY_TOOL_LABELS[relay[1]] ?? relay[1], detail };

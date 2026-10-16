@@ -348,7 +348,7 @@ export interface SetupProposal {
 /** What the user approved, after editing the proposal card. */
 export interface SetupApproval { role: string; instructions: string; skillKeys: string[] }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'agent' | 'memory' | 'question' | 'setup';
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'memory' | 'question' | 'setup';
 
 // ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
 
@@ -420,6 +420,16 @@ export interface UiView {
   replacedBy?: string;
 }
 
+/** A data table an agent showed (show_table): rendered natively, sortable, copyable. */
+export interface TableCard { title: string; columns: string[]; rows: (string | number)[][]; source?: string }
+
+/** A form an agent asked the user to fill in (show_form). Submitting sends the answers as the user's next message. */
+export interface FormCard { title: string; intro?: string; fields: FormField[]; submitLabel?: string }
+export interface FormField {
+  id: string; label: string; type: 'text' | 'textarea' | 'number' | 'select' | 'date' | 'checkbox';
+  options?: string[]; required?: boolean; placeholder?: string; help?: string; min?: number; max?: number; default?: string | number | boolean;
+}
+
 /** An agent's proposal to save a new skill or change one; resolved from the chat card or the Skills tab. */
 export interface SkillProposalInfo { skillId: string; name: string; kind: 'new' | 'update'; status: 'pending' | 'approved' | 'discarded' }
 
@@ -448,6 +458,8 @@ export interface Message {
   approval?: ApprovalInfo;
   skill?: SkillProposalInfo;
   ui?: UiView;
+  table?: TableCard;
+  form?: FormCard;
   /** User messages: agents the user @mentioned. */
   mentions?: AgentRef[];
   /** A request from another agent (role 'user' in this agent's chat). */

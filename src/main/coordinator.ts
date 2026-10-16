@@ -21,7 +21,7 @@ import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
 import { setupInstructions, setupKickoff } from './setup';
 import { MemoryStore } from './memory';
-import { accentHex, previewHtml, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
+import { accentHex, previewHtml, UI_INSTRUCTIONS, validateForm, validateTable, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
 import { ProjectService } from './projects';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
@@ -167,6 +167,22 @@ export class Coordinator implements AgentToolHost {
       this.putMessage({ id, botId: agentId, role: 'ui', text: ui.title, ui, createdAt: draft?.createdAt ?? Date.now(), runId: run.id });
       if (old) this.putMessage({ ...old, ui: { ...old.ui!, replacedBy: id } });
       return `Showing "${ui.title}" to the user now (view id: ${id}${old ? `; it replaces the earlier version` : ''}). Don't describe the view again; continue only if you have something to add.`;
+    },
+    showTable: (agentId, t) => {
+      const run = this.runs.get(agentId);
+      if (!run) throw new Error('Tables can only be shown while you are answering the user.');
+      const table = validateTable(t);
+      run.breakText?.();
+      this.putMessage({ id: randomUUID(), botId: agentId, role: 'table', text: table.title, table, createdAt: Date.now(), runId: run.id });
+      return `Showing the table "${table.title}" (${table.rows.length} rows). Don't repeat its contents; continue only if you have something to add.`;
+    },
+    showForm: (agentId, f) => {
+      const run = this.runs.get(agentId);
+      if (!run) throw new Error('Forms can only be shown while you are answering the user.');
+      const form = validateForm(f);
+      run.breakText?.();
+      this.putMessage({ id: randomUUID(), botId: agentId, role: 'form', text: form.title, form, createdAt: Date.now(), runId: run.id });
+      return "The form is showing. End your turn now; the answers arrive as the user's next message.";
     },
   };
 

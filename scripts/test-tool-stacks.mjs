@@ -23,5 +23,9 @@ assert.equal(group([first, tool('done', { sessionId: 'next' })]).length, 2);
 assert.equal(group([first, tool('done', { createdAt: 3600100 })]).length, 2);
 assert.equal(group([first, tool('done', { tool: { name: 'ToolSearch', status: 'done' } }), second]).length, 1);
 assert.equal(group([tool('done', { tool: { name: 'relay · render_ui', status: 'done' } })]).length, 0);
+for (const name of ['mcp__relay__show_table', 'relay · show_form']) {
+  assert.equal(group([tool('done', { tool: { name, status: 'done' } })]).length, 0, name + ' done is hidden');
+  assert.equal(group([tool('error', { tool: { name, status: 'error' } })]).length, 1, name + ' error stays visible');
+}
 assert.equal(toolStacks([first, second], new Set([first.id]))[0].kind, 'message', 'peer anchor stays an exchange line');
 console.log('PASS: completed-card order, live/error/approval/message boundaries, run/task/time boundaries, hidden tools and peer anchors.');

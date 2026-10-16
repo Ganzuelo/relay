@@ -16,6 +16,7 @@
 import { app, protocol, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { FormCard, FormField, TableCard } from '../shared/types';
 
 export const UI_SCHEME = 'relay-ui';
 export const MAX_UI_BYTES = 150_000;
@@ -53,6 +54,55 @@ export function validateUi(p: UiPayload): UiPayload {
   const height = Math.round(Math.min(900, Math.max(80, Number(p.height) || 320)));
   return { title, html: p.html, css: p.css ?? '', js: p.js ?? '', height };
 }
+
+export const MAX_TABLE_ROWS = 500, MAX_COLUMNS = 12, MAX_FORM_FIELDS = 12;
+const FIELD_TYPES = ['text', 'textarea', 'number', 'select', 'date', 'checkbox'] as const;
+const clip = (v: unknown, n: number) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+
+/** Checks a show_table call. Errors say what to fix, since the agent reads them and retries. */
+export function validateTable(t: { title: string; columns: string[]; rows: unknown[][]; source?: string }): TableCard {
+  const title = clip(t.title, 120);
+  if (!title) throw new Error('Give the table a short title.');
+  const columns = (t.columns ?? []).map(c => clip(c, 100));
+  if (!columns.length || columns.length > MAX_COLUMNS || columns.some(c => !c)) throw new Error(`Give 1 to ${MAX_COLUMNS} named columns.`);
+  const rows = t.rows ?? [];
+  if (rows.length > MAX_TABLE_ROWS) throw new Error(`Show at most ${MAX_TABLE_ROWS} rows; summarize or split the rest.`);
+  const bad = rows.findIndex(r => !Array.isArray(r) || r.length !== columns.length);
+  if (bad >= 0) throw new Error(`Row ${bad + 1} has ${Array.isArray(rows[bad]) ? rows[bad].length : 0} cells; every row needs ${columns.length}, one per column (use "" for blanks).`);
+  const cell = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : v == null ? '' : String(v).slice(0, 500));
+  const source = clip(t.source, 300);
+  return { title, columns, rows: rows.map(r => r.map(cell)), ...(source ? { source } : {}) };
+}
+
+/** Checks a show_form call. */
+export function validateForm(f: { title: string; intro?: string; fields: (Omit<Partial<FormField>, 'type'> & { type?: string })[]; submitLabel?: string }): FormCard {
+  const title = clip(f.title, 120);
+  if (!title) throw new Error('Give the form a short title.');
+  const raw = f.fields ?? [];
+  if (!raw.length || raw.length > MAX_FORM_FIELDS) throw new Error(`Ask for 1 to ${MAX_FORM_FIELDS} fields; use ask_user for a single multiple-choice question.`);
+  const ids = new Set<string>();
+  const fields = raw.map((x, i): FormField => {
+    const label = clip(x.label, 100);
+    if (!label) throw new Error(`Field ${i + 1} needs a label.`);
+    const type = FIELD_TYPES.includes(x.type as FormField['type']) ? x.type as FormField['type'] : 'text';
+    const id = clip(x.id, 40) || `field${i + 1}`;
+    if (ids.has(id)) throw new Error(`Two fields use the id "${id}"; ids must be unique.`);
+    ids.add(id);
+    const options = type === 'select' ? [...new Set((x.options ?? []).map(o => clip(o, 80)).filter(Boolean))].slice(0, 20) : undefined;
+    if (type === 'select' && (options?.length ?? 0) < 2) throw new Error(`The select field "${label}" needs at least two options.`);
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    const def = type === 'checkbox' ? x.default === true : type === 'number' ? num(x.default) : clip(x.default, 2000) || undefined;
+    return { id, label, type, ...(options ? { options } : {}), ...(x.required ? { required: true } : {}),
+      ...(clip(x.placeholder, 100) ? { placeholder: clip(x.placeholder, 100) } : {}), ...(clip(x.help, 200) ? { help: clip(x.help, 200) } : {}),
+      ...(type === 'number' && num(x.min) !== undefined ? { min: num(x.min) } : {}), ...(type === 'number' && num(x.max) !== undefined ? { max: num(x.max) } : {}),
+      ...(def !== undefined && def !== false ? { default: def } : {}) };
+  });
+  const intro = clip(f.intro, 400), submitLabel = clip(f.submitLabel, 30);
+  return { title, ...(intro ? { intro } : {}), fields, ...(submitLabel ? { submitLabel } : {}) };
+}
+
+export const SHOW_TABLE_DESCRIPTION = 'Show a data table in the chat, rendered by Relay: the user can sort columns and copy it into a spreadsheet. Use it for tabular data (comparisons, lists of items with attributes, results) when you have more than a few rows or want sorting; a short table can stay in markdown. For charts or custom interaction use render_ui instead. Give numbers as numbers (not strings) so they sort and align correctly; put units in the column name. Say in source where the data came from (user-provided, calculated, looked up, or illustrative).';
+export const SHOW_FORM_DESCRIPTION = 'Ask the user to fill in a short form in the chat, when you need several pieces of information at once (e.g. trip dates, budget and party size). Relay shows it as a card; when the user submits, the answers arrive as their next message, so end your turn right after calling this. For one multiple-choice question use ask_user. Never ask for passwords, payment details or other secrets.';
 
 /** What a streaming render_ui call has written so far. `cssDone`: the css argument is complete (or was skipped). */
 export interface UiDraft { title: string; html: string; css: string; height?: number; cssDone: boolean }
@@ -133,6 +183,7 @@ export const UI_INSTRUCTIONS = [
   'You can answer with an interactive view by calling the Relay tool `render_ui`. Use it when an interface is genuinely clearer or more useful than prose: comparing options, charts or data trends, calculators and estimators, explorable diagrams (click a part to learn about it), timelines, step-by-step walkthroughs, or choices the user should make by clicking.',
   'Keep plain text for short answers, conversation, code, and anything the user wants to copy. Do not use a view just to decorate an answer. A one-line lead-in before the view is enough; do not describe the view after showing it. Prefer one focused view per answer; you can combine prose and a view.',
   'To change or regenerate a view you showed earlier (for example when the user asks to change the "Tip calculator" view), call `render_ui` again with the complete new version and `replaces` set to the view id from its earlier result. Without `replaces`, a view is a new, separate card.',
+  'For plain tabular data with more than a few rows, `show_table` gives the user a sortable, copyable table without you writing HTML. When you need several answers from the user at once, `show_form` asks for them in one card (then end your turn); for a single multiple-choice question use `ask_user`.',
   'The user is reading this chat inside Relay, so `render_ui` is how to show them something visual or interactive. Do not create HTML files, open a browser, or use other visualization skills for that; only write files when the user asks for a file. Embed the data in the view (you may look it up first).',
 ].join('\n');
 

@@ -9,7 +9,7 @@ const scratch = path.resolve('scratch');
 fs.mkdirSync(scratch, { recursive: true });
 const fixture = fs.mkdtempSync(path.join(scratch, 'intelligent-ui-'));
 await build({ entryPoints: ['src/main/intelligentUi.ts'], outfile: path.join(fixture, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] });
-const { parsePartialArgs, uiDraft, previewHtml, widgetDocument, draftDocument, validateUi } = createRequire(import.meta.url)(path.join(fixture, 'test.cjs'));
+const { parsePartialArgs, uiDraft, previewHtml, widgetDocument, draftDocument, validateUi, validateTable, validateForm } = createRequire(import.meta.url)(path.join(fixture, 'test.cjs'));
 
 // Every prefix of a real call parses without throwing, and values only ever grow.
 const args = { title: 'Tip "calc"', height: 420, css: '.x{color:var(--good)}\n', html: '<div class="card">Tip \\ 15% &amp; more é</div>', js: 'go()' };
@@ -53,5 +53,29 @@ assert.match(draft, /relay-ui:\/\/lib\/idiomorph\.js/);
 assert.match(draft, /connect-src 'none'/);
 assert.doesNotMatch(draft, /window\.relay=/, 'drafts get no prompt or link bridge');
 
+// show_table: rows must match the columns; cells keep numbers and turn null into blanks.
+const table = validateTable({ title: ' Cities ', columns: ['City', 'Population'], rows: [['Lisbon', 545923], ['Porto', null]], source: 'Census 2021' });
+assert.deepEqual(table, { title: 'Cities', columns: ['City', 'Population'], rows: [['Lisbon', 545923], ['Porto', '']], source: 'Census 2021' });
+assert.throws(() => validateTable({ title: 'T', columns: ['A', 'B'], rows: [['x']] }), /Row 1 has 1 cells; every row needs 2/);
+assert.throws(() => validateTable({ title: 'T', columns: [], rows: [] }), /1 to 12 named columns/);
+assert.throws(() => validateTable({ title: '', columns: ['A'], rows: [] }), /title/);
+assert.throws(() => validateTable({ title: 'T', columns: ['A'], rows: Array.from({ length: 501 }, () => ['x']) }), /at most 500 rows/);
+
+// show_form: unique ids, real options for selects, defaults that fit the type, unknown types fall back to text.
+const form = validateForm({ title: 'Trip', fields: [
+  { id: 'where', label: 'Destination', required: true },
+  { id: 'n', label: 'Travelers', type: 'number', min: 1, max: 9, default: 2 },
+  { id: 'pace', label: 'Pace', type: 'select', options: ['Slow', 'Slow', 'Packed'] },
+  { id: 'car', label: 'Need a car', type: 'checkbox', default: false },
+  { label: 'Notes', type: 'color' },
+] });
+assert.deepEqual(form.fields.map(f => [f.id, f.type]), [['where', 'text'], ['n', 'number'], ['pace', 'select'], ['car', 'checkbox'], ['field5', 'text']]);
+assert.deepEqual(form.fields[1], { id: 'n', label: 'Travelers', type: 'number', min: 1, max: 9, default: 2 });
+assert.deepEqual(form.fields[2].options, ['Slow', 'Packed']);
+assert.equal('default' in form.fields[3], false);
+assert.throws(() => validateForm({ title: 'T', fields: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] }), /ids must be unique/);
+assert.throws(() => validateForm({ title: 'T', fields: [{ id: 'a', label: 'A', type: 'select', options: ['one'] }] }), /at least two options/);
+assert.throws(() => validateForm({ title: 'T', fields: [] }), /1 to 12 fields/);
+
 fs.rmSync(fixture, { recursive: true, force: true });
-console.log('intelligent-ui: partial arguments, draft sanitizer and documents passed.');
+console.log('intelligent-ui: partial arguments, draft sanitizer, documents, tables and forms passed.');
