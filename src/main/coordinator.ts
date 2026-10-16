@@ -21,7 +21,7 @@ import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
 import { setupInstructions, setupKickoff } from './setup';
 import { MemoryStore } from './memory';
-import { accentHex, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
+import { accentHex, previewHtml, UI_INSTRUCTIONS, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
 import { ProjectService } from './projects';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
@@ -41,6 +41,8 @@ interface ActiveRun {
   id: string; abort: AbortController; toolAbort: AbortController; approvals: Map<string, (ok: boolean, remember?: boolean) => void>;
   /** Closes the assistant bubble that is streaming, so a view lands in order between text. */
   breakText?: () => void;
+  /** Views being written (Claude Code streams render_ui), oldest first. Shown live, never saved; render_ui replaces one. */
+  uiDrafts: Message[];
   /** 0 for a run the user started; n for a run answering a chain of n agent-to-agent messages. */
   depth: number;
   /** notify_user calls in this run (capped so an agent can't spam notifications). */
@@ -149,9 +151,13 @@ export class Coordinator implements AgentToolHost {
     renderUi: (agentId, view) => {
       const run = this.runs.get(agentId);
       if (!run) throw new Error('Views can only be shown while you are answering the user.');
-      const ui = validateUi(view);
+      // The draft this call streamed, if any: same title, else the oldest.
+      const di = Math.max(0, run.uiDrafts.findIndex(d => d.ui?.title === view.title?.trim().slice(0, 80)));
+      const [draft] = run.uiDrafts.splice(di, 1);
+      let ui;
+      try { ui = validateUi(view); } catch (e) { if (draft) this.dropUiDraft(draft); throw e; }
       run.breakText?.();
-      this.putMessage({ id: randomUUID(), botId: agentId, role: 'ui', text: ui.title, ui, createdAt: Date.now(), runId: run.id });
+      this.putMessage({ id: draft?.id ?? randomUUID(), botId: agentId, role: 'ui', text: ui.title, ui, createdAt: draft?.createdAt ?? Date.now(), runId: run.id });
       return `Showing "${ui.title}" to the user now. Don't describe the view again; continue only if you have something to add.`;
     },
   };
@@ -432,13 +438,17 @@ export class Coordinator implements AgentToolHost {
   findUiView(messageId: string) {
     for (const [botId, list] of Object.entries(this.state.messages)) {
       const m = list.find(x => x.id === messageId && x.role === 'ui' && x.ui);
-      if (m) {
-        const color = this.state.bots.find(b => b.id === botId)?.avatar.color;
-        return { ui: m.ui!, accent: color ? accentHex(color) : undefined };
-      }
+      if (m) return { ui: m.ui!, accent: this.uiAccent(botId) };
     }
     return undefined;
   }
+
+  uiAccent(botId: string) {
+    const color = this.state.bots.find(b => b.id === botId)?.avatar.color;
+    return color ? accentHex(color) : undefined;
+  }
+
+  private dropUiDraft(m: Message) { this.emit({ type: 'message-removed', botId: m.botId, messageId: m.id }); }
 
   onEvent(l: (e: AppEvent) => void) { this.listeners.add(l); return () => this.listeners.delete(l); }
 
@@ -1052,7 +1062,7 @@ export class Coordinator implements AgentToolHost {
     }
 
     const run: ActiveRun = { id: runId, peerRunOf, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
-      depth: caller?.depth ?? (opts.report ? 1 : 0), notifications: 0, memoryWrites: 0, caller: caller?.agent,
+      depth: caller?.depth ?? (opts.report ? 1 : 0), notifications: 0, uiDrafts: [], memoryWrites: 0, caller: caller?.agent,
       // Answering the agent that just reported back needs no extra approval.
       mentioned: new Set([...mentions.map(m => m.id), ...(opts.report ? [opts.report.id] : [])]) };
     this.runs.set(botId, run);
@@ -1067,6 +1077,7 @@ export class Coordinator implements AgentToolHost {
     let current: Message | undefined; // the assistant bubble currently receiving text
     let reply = '';
     const tools = new Map<string, Message>();
+    const drafts = new Map<string, Message>(); // tool call id -> draft view
     const handle = (e: RunEvent) => {
       switch (e.type) {
         case 'text-delta':
@@ -1089,6 +1100,23 @@ export class Coordinator implements AgentToolHost {
           m.tool = { name: e.name, detail: e.detail, status: e.status, output: e.output ?? existing?.tool?.output };
           tools.set(e.id, m);
           this.putMessage(m);
+          break;
+        }
+        case 'ui-draft': {
+          if (this.state.settings.intelligentUi === false) break;
+          let m = drafts.get(e.id);
+          if (!m) {
+            if (current) handle({ type: 'text-break' });
+            m = { id: randomUUID(), botId, role: 'ui', text: '', createdAt: Date.now(), runId: run.id, sessionId: session.id, streaming: true };
+            drafts.set(e.id, m);
+            run.uiDrafts.push(m);
+          } else if (!run.uiDrafts.includes(m)) break; // render_ui already replaced it
+          const title = e.draft.title || 'Interactive view';
+          m.text = title;
+          // Like OpenIntelligentUI, html waits for the css so the user never sees it unstyled.
+          m.ui = { title, html: e.draft.cssDone ? previewHtml(e.draft.html) : '', css: e.draft.cssDone ? e.draft.css : '', height: e.draft.height };
+          // Drafts go to the window only; the finished view is saved by render_ui.
+          this.emit({ type: 'message', message: { ...m, ui: { ...m.ui } } });
           break;
         }
         case 'session':
@@ -1183,6 +1211,7 @@ export class Coordinator implements AgentToolHost {
       if (current) { current.streaming = false; this.putMessage(current); }
       for (const m of tools.values()) if (m.tool!.status === 'running') { m.tool!.status = run.abort.signal.aborted ? 'error' : 'done'; this.putMessage(m); }
       run.toolAbort.abort();
+      for (const d of run.uiDrafts.splice(0)) this.dropUiDraft(d);
       const finalStatus = bot.status;
       for (const finish of [...run.approvals.values()]) finish(false);
       bot.status = finalStatus;

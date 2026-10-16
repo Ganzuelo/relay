@@ -253,11 +253,12 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     server.registerTool('render_ui', {
       description: RENDER_UI_DESCRIPTION,
       inputSchema: {
+        // In the order agents should write them, so a streaming view can show styled html early.
         title: z.string().describe('Short title for the view, e.g. "Mortgage calculator"'),
-        html: z.string().describe('Body HTML (no <html>/<head>). Put library <script src="relay-ui://lib/..."> tags here if needed.'),
-        css: z.string().optional().describe('Extra CSS'),
-        js: z.string().optional().describe('JavaScript that runs after the html is in the page'),
         height: z.number().optional().describe('Initial height in px (80-900)'),
+        css: z.string().optional().describe('Extra CSS'),
+        html: z.string().describe('Body HTML (no <html>/<head>). Put library <script src="relay-ui://lib/..."> tags here if needed.'),
+        js: z.string().optional().describe('JavaScript that runs after the html is in the page'),
       },
     }, async (view) => { try { return text(ui.renderUi(agentId, view)); } catch (e) { return fail(e); } });
   }

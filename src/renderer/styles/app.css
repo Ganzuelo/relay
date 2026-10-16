@@ -681,6 +681,12 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .ui-view__head .icon { color: var(--sand-icon-tertiary); }
 .ui-view__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-view__frame { display: block; width: 100%; border: 0; background: #161616; transition: height 0.18s var(--ease); }
+/* Streaming: the finished view loads invisibly over the draft, then takes its place. */
+.ui-view__body { position: relative; }
+.ui-view__frame--pending { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.ui-view__status { margin-left: auto; flex: none; color: var(--sand-text-tertiary); animation: pulse 1.6s ease-in-out infinite; }
+.ui-view__placeholder { position: absolute; inset: 14px; border-radius: 12px; background: rgba(245, 245, 245, 0.04); animation: pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .ui-view__status, .ui-view__placeholder { animation: none; } }
 .ui-view__error { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: 12px; line-height: 16px; color: var(--sand-text-danger-primary); background: var(--sand-bg-danger-secondary); }
 .ui-view__note { padding: 6px 12px; font-size: 12px; color: var(--sand-text-tertiary); }
 

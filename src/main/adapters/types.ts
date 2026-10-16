@@ -8,7 +8,9 @@ export type RunEvent =
   | { type: 'tool'; id: string; name: string; detail: string; status: 'running' | 'done' | 'error'; output?: string }
   | { type: 'session'; ref: string; binding?: import('../../shared/types').TaskSession['runtimeBinding'] }
   | { type: 'context'; compacted?: boolean; inputTokens?: number; contextWindow?: number }
-  | { type: 'notice'; text: string };
+  | { type: 'notice'; text: string }
+  /** A render_ui call as written so far (runtimes that stream tool input). `id` is the tool call id. */
+  | { type: 'ui-draft'; id: string; draft: import('../intelligentUi').UiDraft };
 
 /** `folder`: the action is outside the agent's writable folders; the user may allow that folder for the rest of the task. */
 export interface ApprovalRequest { title: string; detail: string; folder?: string }

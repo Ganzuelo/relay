@@ -602,6 +602,8 @@ export type AppEvent =
   | { type: 'bot-removed'; botId: string }
   | { type: 'message'; message: Message }
   | { type: 'message-delta'; botId: string; messageId: string; delta: string }
+  /** A message the window showed but main never saved (an abandoned view draft). */
+  | { type: 'message-removed'; botId: string; messageId: string }
   | { type: 'providers'; providers: AppState['providers'] }
   | { type: 'runtimes'; runtimes: AppState['runtimes'] }
   | { type: 'accounts'; accounts: AppState['accounts'] }

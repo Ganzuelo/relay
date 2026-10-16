@@ -10,6 +10,7 @@ Decisions (user, 2026-10-13): build natively in Relay (not embedding OpenIntelli
 2. **Message:** the coordinator validates the view (title, ≤150 KB, height 80–900), closes the streaming text bubble so order is kept, and stores a `role: 'ui'` message with the view. Views only appear during an active run of that agent.
 3. **Serving:** `relay-ui://widget/<message id>` (custom privileged scheme) returns a full document: CSP, Relay's dark theme and component CSS, the agent's accent color, the bridge script, then the agent's HTML/CSS/JS. `relay-ui://lib/chart.js` (Chart.js 4.5.1) and `relay-ui://lib/d3.js` (D3 7.9.0) are served from node_modules.
 4. **Rendering:** `UiViewCard` shows an iframe with `sandbox="allow-scripts allow-forms"` (no same-origin), auto-resized from the bridge.
+5. **Streaming (Claude Code and Claude account agents):** the adapter watches `input_json_delta` for `mcp__relay__render_ui` and, at most every 120 ms, emits a `ui-draft` with the arguments parsed so far (`parsePartialArgs`). The coordinator shows a draft message that is sent to the window but never saved. The card loads `relay-ui://draft/<agent id>`, which gets the html by postMessage and merges it in with Idiomorph (served from node_modules like Chart.js), so new nodes fade in without flicker. The html waits until the css argument is finished. When `render_ui` arrives it replaces the draft under the same message id; the finished view loads invisibly over the draft and takes its place once loaded, with `?settled` so the entrance animation doesn't replay. A failed `render_ui` call or a run that ends early removes the draft (`message-removed`). The tool asks agents to write arguments in the order title, height, css, html, js. Codex sends tool calls only when they are complete, so its views appear when finished.
 
 ## Isolation (enforced, not prompted)
 
@@ -21,6 +22,19 @@ Decisions (user, 2026-10-13): build natively in Relay (not embedding OpenIntelli
 | Sending messages without the user | Renderer accepts `prompt` only from this iframe, while focus is inside it, ≥1.5 s apart, max 20 per view | auto-send on load blocked; click sent; rapid double-click sent once |
 | Links | `openLink` only https, only while the user is interacting; opens in the system browser | — |
 | Breaking out of the wrapper | `</script>` and `</style>` in author code are escaped | — |
+| Unfinished code running in a draft | Drafts get html with `<script>`/`<style>` blocks, inline `on*` handlers and cut-off tags removed (`previewHtml`); the draft frame has no bridge, and the renderer accepts only `resize` and `draft-ready` from it | unit tests |
+
+## Design system
+
+Widget pages get Relay's dark theme plus ready-made classes (cards, stats, grids, segmented buttons, tables, form controls). On 2026-10-16 we checked OpenIntelligentUI's `packages/design-system` and agent skills, and ported what was mature:
+
+- Tinted semantic pairs (`--info-bg/--info-text`, good, warn, bad) for `.badge` and `.note` callouts.
+- SVG diagram classes: text `.t/.ts/.th`, shapes `.box/.node/.arr/.leader`, and nine color ramps `.c-blue` … `.c-gray`, using their dark-mode values.
+- Form polish: hover, focus, disabled, `[aria-invalid=true]`, styled range thumb, checkbox and radio accent.
+- A short fade-in for top-level elements (off under reduced motion).
+- Their diagram and calculator guidance, condensed into the `render_ui` description: 680-wide viewBox, two text sizes and weights, sizing boxes to their text, `fill="none"` connectors, labelled sample data, `Number.isFinite` validation, `textContent` for user strings.
+
+Not adopted: their light theme (Relay is dark-only), the CDN import map (our views have no network access), and the Websandbox bridge.
 
 ## Also changed
 
@@ -32,6 +46,9 @@ Agents without a chosen folder now work in their own empty folder (`%APPDATA%\Re
 - Live Claude Code: "How much should I tip…" → `render_ui` tip calculator (inputs, slider, presets, stats, table); clicking a preset updated it locally.
 - Live Codex: first attempt wrote a file (its own visualize habit); after the instruction fix, "Compare the sizes of the eight planets…" → `render_ui` explorable planet view, no files written.
 
+- Streaming (2026-10-16), live Claude Code: "interactive explainer of how a heat pump works" → placeholder at about 20 s, styled html from about 23 s, diagram nodes and table rows appearing until about 43 s, finished view swapped in at about 50 s with no inner scrollbar. Stopping mid-stream removed the draft and saved nothing. `npm run test:intelligent-ui` covers the partial parser, the draft sanitizer and the documents.
+- Fixed with streaming: frame heights now use the unrounded box size; `scrollHeight` rounds down, which left fractional content a sliver to scroll.
+
 ## Not built yet
 
-Streaming partial views while the agent writes them; built-in declarative components (A2UI / json-render style) for tables and forms; rendering UI returned by external MCP services (MCP Apps); API-key agents (no tool loop yet); "open in larger window"; editing or regenerating a previous view.
+Built-in declarative components (A2UI / json-render style) for tables and forms; rendering UI returned by external MCP services (MCP Apps); API-key agents (no tool loop yet); "open in larger window"; editing or regenerating a previous view.
