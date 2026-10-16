@@ -17,6 +17,8 @@ import { app, protocol, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FormCard, FormField, TableCard } from '../shared/types';
+import { kitRuntime } from './uiKitRuntime';
+import { UI_ICONS } from './uiKitIcons';
 
 export const UI_SCHEME = 'relay-ui';
 export const MAX_UI_BYTES = 150_000;
@@ -181,6 +183,7 @@ export function previewHtml(html: string): string {
 export const UI_INSTRUCTIONS = [
   '## Interactive answers (Relay)',
   'You can answer with an interactive view by calling the Relay tool `render_ui`. Use it when an interface is genuinely clearer or more useful than prose: comparing options, charts or data trends, calculators and estimators, explorable diagrams (click a part to learn about it), timelines, step-by-step walkthroughs, or choices the user should make by clicking.',
+  'Views are built from Relay components (stats, charts, sliders, tabs, timelines, lists, follow-up actions) that already look polished; compose them rather than designing from scratch.',
   'Keep plain text for short answers, conversation, code, and anything the user wants to copy. Do not use a view just to decorate an answer. A one-line lead-in before the view is enough; do not describe the view after showing it. Prefer one focused view per answer; you can combine prose and a view.',
   'To change or regenerate a view you showed earlier (for example when the user asks to change the "Tip calculator" view), call `render_ui` again with the complete new version and `replaces` set to the view id from its earlier result. Without `replaces`, a view is a new, separate card.',
   'For plain tabular data with more than a few rows, `show_table` gives the user a sortable, copyable table without you writing HTML. When you need several answers from the user at once, `show_form` asks for them in one card (then end your turn); for a single multiple-choice question use `ask_user`.',
@@ -188,35 +191,60 @@ export const UI_INSTRUCTIONS = [
 ].join('\n');
 
 /** Tool description: the design contract the agent writes against. */
-export const RENDER_UI_DESCRIPTION = `Show the user an interactive view in the chat (Relay's Intelligent UI). Provide self-contained HTML, optional CSS and optional JavaScript; Relay wraps them in a themed page inside a sandbox.
+export const RENDER_UI_DESCRIPTION = `Show the user an interactive view in the chat (Relay's Intelligent UI). Relay renders it inline in the answer, in a sandbox, with a built-in component kit that already looks finished. Build views from these components and the layout classes; write custom HTML/CSS only for what they can't express (custom SVG diagrams, games, unusual visuals).
 
-Rules:
-- Write the arguments in this order: title, height, css, html, js. The user watches the view build as you write it: styles apply once css is done, html appears as it streams, and js runs when the call finishes. So keep css lean, write html top to bottom with real content (not empty containers that js fills), and keep script tags out of the html except library tags.
-- No network: no fetch/XHR/WebSocket, no external scripts, images, fonts or iframes. Inline all data. Images only as inline SVG or data: URIs.
-- Libraries (optional): <script src="relay-ui://lib/chart.js"></script> (Chart.js 4) and <script src="relay-ui://lib/d3.js"></script> (D3 7). Put these tags in the html.
-- Your js runs after the html is in the page (no need for DOMContentLoaded). Prefer attaching handlers with addEventListener in js.
-- Theme: the page is dark and already styled; build on it instead of restyling. Use CSS variables for every color (never hardcode text or background hex): --bg, --surface, --surface-2, --text, --text-2, --text-3, --border, --border-strong, --accent, --accent-text, --good, --warn, --bad, tinted pairs --info-bg/--info-text, --good-bg/--good-text, --warn-bg/--warn-text, --bad-bg/--bad-text, and chart palette --c1..--c6 (for canvas charts read them with getComputedStyle). Fonts are the system UI font; --mono for code.
-- Ready-made classes: .card, .row (flex, wraps), .grid (auto-fit columns), .stack (vertical gap), .stat (.stat-label/.stat-value), .muted, .badge (+ .good/.warn/.bad/.info), .note (callout box, + .good/.warn/.bad/.info), .btn, .btn-primary, .seg (segmented buttons: buttons with aria-pressed), table, input, select, textarea, input[type=range], checkbox/radio, label. Form controls are pre-styled, including focus, disabled and [aria-invalid=true]. Top-level elements fade in on load.
-- Diagrams: prefer inline SVG with <svg width="100%" viewBox="0 0 680 H"> (H = lowest element's bottom + 40; keep content within x 40–640). Classes: text .th (14px heading), .t (14px), .ts (12px secondary); shapes .box (neutral), .node (clickable, hover), .arr (connector), .leader (dashed annotation line); color ramps on a <g> or shape: .c-blue .c-teal .c-green .c-amber .c-coral .c-red .c-pink .c-purple .c-gray (they set fill, stroke and text colors). Use 2–3 ramps per diagram and let color mean something (category or intensity), not a rainbow. Two text sizes (14/12) and two weights (400/500); sentence case. Size boxes to their text (about 8px per character at 14px, plus 48px padding); one-line boxes 44px tall, two-line 56px; at most 4–5 nodes per row and at least 60px between boxes; never route a connector through a box. Every connector path needs fill="none". Centered labels use text-anchor="middle" dominant-baseline="central". For arrowheads define <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round"/></marker>. Several small diagrams beat one dense one. Give each SVG a <title> or an adjacent text summary.
-- Make it work well: real controls with visible labels, type="button" on non-submit buttons, keyboard access, responsive (it may be 400–760px wide; use repeat(auto-fit,minmax(min(100%,16rem),1fr)) for grids), clear empty/error states, units shown, respect prefers-reduced-motion. Validate numeric inputs with valueAsNumber, Number.isFinite and domain bounds; never show NaN, Infinity or a stale result, and mark bad inputs aria-invalid. Format numbers with Intl.NumberFormat. Put results in a role="status" element. Insert user-entered strings with textContent, not innerHTML. Give charts a text summary or data table. Update charts in place instead of recreating them on every input.
-- Data: use the user's numbers or data you actually looked up. Label illustrative values as sample data inside the view; never invent live prices, weather or metrics. State formulas and assumptions in the view.
-- Interactions stay local (filters, sliders, toggles update instantly). For a deliberate follow-up the user chooses, call relay.sendPrompt("question text") from a button click; it sends that text to you as the user's next message. Never send automatically (on load, timers or input changes). relay.openLink("https://...") opens a link in the user's browser.
-- Keep it under ${MAX_UI_BYTES / 1000} KB. height is the initial height in px; the view resizes to fit its content.`;
+Arguments, in this order: title, height, css, html, js. The view streams in as you write it (components render as each tag closes; js runs when the call finishes), so write html top to bottom with real content and keep css minimal (usually none).
+
+Components (attributes in brackets; values are strings; JSON where noted):
+- <r-stat label value format delta delta-format invert caption icon size="sm|lg"> big number with optional delta pill (green up/red down; invert for "lower is better"). Numbers count up.
+- <r-chart type="line|area|bar|hbar|stacked|donut|pie|radar|scatter" labels='["Jan","Feb"]' series='[{"name":"Revenue","data":[1,2],"color":"c1"}]' format height x-label y-label center center-label> polished, animated chart. Single series shorthand: data='[1,2,3]' or data='[{"label":"A","value":3}]'. Donut shows the total in the middle (or center/center-label). From js: el.data = {labels, series}.
+- <r-slider name label min max step value format>, <r-stepper name label min max step value format>, <r-field name label type="number|text|date" prefix suffix min max value placeholder help>, <r-segmented name options="A|B|C" value block>, <r-toggle name label caption checked>, <r-chips name options="A|B" value multi>: inputs with labels built in.
+- <r-meter label value max format color show="value|percent|none" caption> progress/share bar.
+- <r-tabs><r-tab label icon>…</r-tab></r-tabs> tabs; <r-steps><r-step title meta status="done|current|upcoming">details</r-step></r-steps> timeline; <r-list><r-item icon title subtitle trailing trailing-caption color prompt>…</r-item></r-list> rows (prompt makes the row a follow-up).
+- <r-action prompt icon variant="primary|ghost|suggestion" block>Label</r-action> sends a follow-up the user chooses; end views with 1–3 variant="suggestion" actions for natural next questions when useful.
+- <r-icon name size>, <r-sparkline values="1,3,2" color>. Icons (Lucide names): trending-up, trending-down, dollar-sign, piggy-bank, wallet, credit-card, landmark, receipt, calculator, percent, chart-line, chart-pie, bar-chart-3, target, flag, trophy, star, heart, zap, flame, leaf, sun, moon, cloud, cloud-rain, snowflake, thermometer, droplet, wind, map-pin, map, globe, plane, car, train-front, bike, home, building-2, briefcase, graduation-cap, book-open, calendar, clock, timer, users, user, utensils, coffee, shopping-cart, gift, package, truck, sparkles, lightbulb, rocket, shield-check, lock, check, x, info, alert-triangle, heart-pulse, dumbbell, music, film, camera, code, cpu, layers, list-checks, and more.
+- format: number, number:1, currency, currency:EUR, currency:USD:0, percent (12.5 → 12.5%), percent:1, compact (1.2K); prefix + to show the sign (+percent:1).
+- Colors (color/series color): accent, good, warn, bad, c1–c6 (blue, orange, green, violet, pink, teal) or hex.
+
+Layout and type: .card (surface), .grid (responsive columns), .row (wrapping flex), .stack (vertical gap), dl.kv (label/value rows; .total on the last dt/dd pair), hr, .eyebrow (small caps label), h1–h3, .lead, .display (hero number), .muted, .badge/.note (+ .good/.warn/.bad/.info), table, .btn/.btn-primary. The page is dark and transparent over the chat; colors as CSS variables: --text, --text-2, --text-3, --surface, --surface-2, --border, --accent, --good, --warn, --bad, --c1..--c6.
+
+Logic (js): relay.react(v => { … }) runs now and after every input; v has each named control's value (sliders/steppers/fields numbers, segmented/chips strings or arrays, toggles booleans). relay.set('#id', value) updates an r-stat/r-meter value or text; set an r-chart's .data to redraw it. relay.fmt(n, 'currency:USD:0') formats. Validate inputs (r-field value is null when empty or invalid); never show NaN or Infinity. Interactions stay local; only r-action/relay.sendPrompt sends a message, and only when the user clicks.
+
+Design: lead with the answer (a hero r-stat or chart), then controls, then detail. One clear focal point, generous spacing, 1–2 accent colors, units in labels. Label illustrative numbers as sample data; never invent live prices, weather or metrics; state formulas and assumptions briefly (a .muted line). Accessible by default: components have labels and keyboard support; give custom SVGs a <title>.
+
+Custom drawing when components don't fit: inline SVG with viewBox="0 0 680 H" and width="100%"; classes .t/.ts/.th (text), .box/.node/.arr/.leader, color ramps .c-blue .c-teal .c-green .c-amber .c-coral .c-red .c-pink .c-purple .c-gray on a <g>; connectors need fill="none". Libraries if truly needed: <script src="relay-ui://lib/chart.js"> or relay-ui://lib/d3.js.
+
+Rules: no network (no fetch, external scripts, images or fonts; inline data; images only as SVG or data: URIs). Under ${MAX_UI_BYTES / 1000} KB. height is a rough initial height in px; the view resizes to fit.
+
+Example:
+<div class="eyebrow">Mortgage</div><h2>Monthly payment</h2>
+<div class="grid"><div class="card"><r-stat id="pay" label="Per month" value="2398" format="currency:USD:0" size="lg" icon="home"></r-stat></div>
+<div class="card stack"><r-field name="price" label="Home price" prefix="$" value="450000"></r-field><r-slider name="rate" label="Interest rate" min="2" max="9" step="0.05" value="6.5" format="percent:2"></r-slider><r-segmented name="term" options="15|30" value="30" block></r-segmented></div></div>
+<r-action variant="suggestion" block prompt="How much house can I afford?">How much house can I afford?</r-action>
+js: relay.react(v => { const r = v.rate/1200, n = v.term*12, P = (v.price ?? 0)*0.8; relay.set('#pay', r ? Math.round(P*r/(1-Math.pow(1+r,-n))) : 0); });`;
 
 // Tinted pairs, SVG diagram classes and color ramps follow CopilotKit/OpenIntelligentUI's design system (MIT),
 // using its dark-mode values since Relay is dark-only.
 const BASE_CSS = `
-:root{color-scheme:dark;--bg:#161616;--surface:#1f1f1f;--surface-2:#262626;--text:#f5f5f5;--text-2:#f5f5f5a8;--text-3:#f5f5f58a;--border:#f5f5f51a;--border-strong:#f5f5f533;
+:root{color-scheme:dark;--bg:#121212;--surface:#f5f5f50b;--surface-2:#f5f5f514;--surface-3:#2c2c2c;--field:#f5f5f50d;--text:#f5f5f5;--text-2:#f5f5f5a8;--text-3:#f5f5f58a;--border:#f5f5f517;--border-strong:#f5f5f52e;
 --accent:#1884fc;--accent-text:#4d9bff;--good:#14c370;--warn:#f69412;--bad:#fc2c3e;
 --info-bg:#0c447c;--info-text:#85b7eb;--good-bg:#173404;--good-text:#97c459;--warn-bg:#412402;--warn-text:#ef9f27;--bad-bg:#501313;--bad-text:#f09595;
 --c1:#1884fc;--c2:#f69412;--c3:#14c370;--c4:#905afb;--c5:#fb3499;--c6:#13b8a3;--radius:12px;
 --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
 font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
-*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text)}body{padding:14px}
-h1,h2,h3{margin:0 0 8px;line-height:1.25;font-weight:600}h1{font-size:18px}h2{font-size:16px}h3{font-size:14px}p{margin:0 0 8px}
+*{box-sizing:border-box}html,body{margin:0;background:transparent;color:var(--text)}body{padding:3px 3px 6px}
+h1,h2,h3{margin:0 0 8px;line-height:1.25;font-weight:600;letter-spacing:-.01em}h1{font-size:22px;letter-spacing:-.02em}h2{font-size:17px}h3{font-size:14.5px}p{margin:0 0 8px}
+.eyebrow{font-size:11.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--text-3);margin-bottom:6px}
+.display{font-size:34px;font-weight:650;letter-spacing:-.025em;line-height:1.1;font-variant-numeric:tabular-nums}.lead{font-size:15px;color:var(--text-2);line-height:1.5}
+r-tab,r-steps,r-list{display:block}
+r-steps{padding-top:2px}r-list>r-item+r-item{border-top:1px solid var(--border)}
+dl.kv{display:grid;grid-template-columns:1fr auto;gap:8px 16px;margin:0;font-size:13.5px}dl.kv dt{color:var(--text-2)}dl.kv dd{margin:0;text-align:right;font-weight:500;font-variant-numeric:tabular-nums}
+dl.kv .total{padding-top:8px;border-top:1px solid var(--border);font-size:15px;color:var(--text);font-weight:600}
+hr{border:0;border-top:1px solid var(--border);margin:14px 0}
+body>*+*{margin-top:12px}body>.eyebrow+*{margin-top:0}body>r-action+r-action{margin-left:6px}
 a{color:var(--accent-text);text-decoration:none}a:hover{text-decoration:underline}.muted{color:var(--text-2)}small,.small{font-size:12px;color:var(--text-3)}
 code,pre{font-family:var(--mono);font-size:12.5px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:16px}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.stack{display:flex;flex-direction:column;gap:10px}
 .grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
 .stat{display:flex;flex-direction:column;gap:2px}.stat-label{font-size:12px;color:var(--text-2)}.stat-value{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -233,7 +261,7 @@ button:disabled,.btn:disabled{opacity:.45;cursor:default;transform:none}button:d
 .btn-primary{background:var(--text);color:#121212;border-color:transparent}.btn-primary:hover{background:#fff}.btn-primary:disabled:hover{background:var(--text)}
 .seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:var(--surface-2)}.seg button{border:0;background:transparent;color:var(--text-2)}
 .seg button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:0 0 0 1px var(--border)}
-input,select,textarea{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 9px;transition:border-color .15s}
+input,select,textarea{font:inherit;color:var(--text);background:var(--field);border:1px solid var(--border);border-radius:8px;padding:6px 9px;transition:border-color .15s}
 input:hover,select:hover,textarea:hover{border-color:var(--border-strong)}input:disabled,select:disabled,textarea:disabled{opacity:.5}
 input::placeholder,textarea::placeholder{color:var(--text-3)}textarea{min-height:80px;resize:vertical}
 [aria-invalid=true]{border-color:var(--bad)!important}
@@ -263,7 +291,7 @@ html.draft{overflow:hidden}html.settled body>*,html.draft body>*{animation:none}
 // Runs before the widget's own code. The only way out of the sandbox is these postMessages.
 // Heights use the unrounded box too: scrollHeight rounds down, which left fractional content a sliver to scroll.
 const BRIDGE_JS = `(()=>{const post=(kind,data)=>parent.postMessage(Object.assign({relayUi:1,kind},data),'*');
-window.relay=Object.freeze({sendPrompt(text){post('prompt',{text:String(text).slice(0,2000)})},openLink(url){post('link',{url:String(url)})}});
+window.relay=Object.freeze(Object.assign({},window.__relayKit,{sendPrompt(text){post('prompt',{text:String(text).slice(0,2000)})},openLink(url){post('link',{url:String(url)})}}));
 let last=0;const size=()=>{const d=document.documentElement,h=Math.ceil(Math.max(d.scrollHeight,d.getBoundingClientRect().height));if(Math.abs(h-last)>1){last=h;post('resize',{height:h})}};
 new ResizeObserver(size).observe(document.documentElement);addEventListener('load',size);
 addEventListener('error',e=>post('error',{message:String(e.message||e.error||'Script error').slice(0,400)}));
@@ -284,13 +312,13 @@ export function widgetDocument(ui: UiPayload, accent?: string, settled = false):
   const accentCss = accent ? `:root{--accent:${accent}}` : '';
   return `<!doctype html><html lang="en"${settled ? ' class="settled"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(ui.title)}</title>
-<style>${BASE_CSS}${accentCss}</style><style>${safeStyle(ui.css ?? '')}</style><script>${BRIDGE_JS}</script></head>
+<style>${BASE_CSS}${accentCss}</style><style>${safeStyle(ui.css ?? '')}</style><script src="${UI_SCHEME}://lib/kit.js"></script><script>${BRIDGE_JS}</script></head>
 <body>${ui.html}<script>${safeScript(ui.js ?? '')}</script></body></html>`;
 }
 
 // Draft pages only report their height. They take { relayUiDraft: 1, html, css } from the parent: html is already
 // passed through previewHtml (no scripts or handlers) and css is sent only once the agent finished it.
-const DRAFT_JS = `(()=>{let last=0;const size=()=>{const d=document.documentElement,h=Math.ceil(Math.max(d.scrollHeight,d.getBoundingClientRect().height));if(Math.abs(h-last)>1){last=h;parent.postMessage({relayUi:1,kind:'resize',height:h},'*')}};
+const DRAFT_JS = `(()=>{window.relay=window.__relayKit;let last=0;const size=()=>{const d=document.documentElement,h=Math.ceil(Math.max(d.scrollHeight,d.getBoundingClientRect().height));if(Math.abs(h-last)>1){last=h;parent.postMessage({relayUi:1,kind:'resize',height:h},'*')}};
 new ResizeObserver(size).observe(document.documentElement);
 addEventListener('message',e=>{const d=e.data;if(e.source!==parent||!d||d.relayUiDraft!==1)return;
 const style=document.getElementById('author-css');if(style.textContent!==(d.css||''))style.textContent=d.css||'';
@@ -303,7 +331,7 @@ export function draftDocument(accent?: string): string {
   const accentCss = accent ? `:root{--accent:${accent}}` : '';
   return `<!doctype html><html lang="en" class="draft"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>${BASE_CSS}${accentCss}</style><style id="author-css"></style>
-<script src="${UI_SCHEME}://lib/idiomorph.js"></script><script>${DRAFT_JS}</script></head><body></body></html>`;
+<script src="${UI_SCHEME}://lib/idiomorph.js"></script><script src="${UI_SCHEME}://lib/kit.js"></script><script>${DRAFT_JS}</script></head><body></body></html>`;
 }
 
 /**
@@ -324,6 +352,7 @@ export function handleUiScheme(lookup: (id: string) => { ui: UiPayload; accent?:
       return new Response(draftDocument(accentFor(url.pathname.slice(1))), { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' } });
     }
     if (url.hostname === 'lib') {
+      if (url.pathname === '/kit.js') return new Response(kitSource(), { headers: { ...headers, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'max-age=86400' } });
       const rel = LIBS[url.pathname.slice(1)];
       if (!rel) return new Response('Not found', { status: 404 });
       // Read straight from node_modules: package export maps can hide these dist files from require.resolve.
@@ -333,6 +362,10 @@ export function handleUiScheme(lookup: (id: string) => { ui: UiPayload; accent?:
     return new Response('Not found', { status: 404 });
   });
 }
+
+let kitJs: string | undefined;
+/** The component kit as a script: the runtime function with the icon set baked in. */
+export const kitSource = () => (kitJs ??= `(${kitRuntime.toString()})(${JSON.stringify(UI_ICONS)});`);
 
 /** Widget frames may only ever show relay-ui: documents; block any attempt to navigate a frame elsewhere. */
 export function guardWidgetFrames(contents: WebContents) {

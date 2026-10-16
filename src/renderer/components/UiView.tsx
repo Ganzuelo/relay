@@ -115,11 +115,11 @@ export function UiViewCard({ message, bot }: { message: Message; bot: Bot }) {
   const compose = (text: string) => window.dispatchEvent(new CustomEvent('relay-compose', { detail: { botId: bot.id, text } }));
   return (
     <div className="msg msg--bot msg--wide" id={`ui-view-${message.id}`}>
-      <div className="ui-view">
+      <div className={'ui-view' + (streaming ? ' is-building' : '')}>
         <div className="ui-view__head">
           <Icon name="cube" size={12} />
           <span className="ui-view__title">{ui.title}</span>
-          {streaming && <span className="ui-view__status">Building…</span>}
+          {streaming && <span className="ui-view__status">Building {ui.title !== 'Interactive view' ? `"${ui.title}"` : 'view'}…</span>}
           {ui.replacedBy && <button type="button" className="text-button ui-view__push" onClick={() => setShowOld(false)}>Hide earlier version</button>}
           {!streaming && !ui.replacedBy && (
             <span className="ui-view__actions">

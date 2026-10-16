@@ -9,7 +9,7 @@ const scratch = path.resolve('scratch');
 fs.mkdirSync(scratch, { recursive: true });
 const fixture = fs.mkdtempSync(path.join(scratch, 'intelligent-ui-'));
 await build({ entryPoints: ['src/main/intelligentUi.ts'], outfile: path.join(fixture, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] });
-const { parsePartialArgs, uiDraft, previewHtml, widgetDocument, draftDocument, validateUi, validateTable, validateForm } = createRequire(import.meta.url)(path.join(fixture, 'test.cjs'));
+const { parsePartialArgs, uiDraft, previewHtml, widgetDocument, draftDocument, validateUi, validateTable, validateForm, kitSource, RENDER_UI_DESCRIPTION } = createRequire(import.meta.url)(path.join(fixture, 'test.cjs'));
 
 // Every prefix of a real call parses without throwing, and values only ever grow.
 const args = { title: 'Tip "calc"', height: 420, css: '.x{color:var(--good)}\n', html: '<div class="card">Tip \\ 15% &amp; more é</div>', js: 'go()' };
@@ -51,7 +51,21 @@ const draft = draftDocument('#905afb');
 assert.match(draft, /class="draft"/);
 assert.match(draft, /relay-ui:\/\/lib\/idiomorph\.js/);
 assert.match(draft, /connect-src 'none'/);
-assert.doesNotMatch(draft, /window\.relay=/, 'drafts get no prompt or link bridge');
+assert.doesNotMatch(draft, /sendPrompt|openLink|kind:'prompt'|kind:'link'/, 'drafts get no prompt or link bridge');
+
+// The component kit loads before the bridge in views and in drafts, and its source is a standalone script.
+const page = widgetDocument(ui);
+assert.ok(page.indexOf('relay-ui://lib/kit.js') > 0 && page.indexOf('relay-ui://lib/kit.js') < page.indexOf('window.relay='), 'kit before bridge');
+assert.match(page, /Object\.assign\(\{\},window\.__relayKit,/);
+assert.match(draft, /relay-ui:\/\/lib\/kit\.js/);
+assert.match(draft, /window\.relay=window\.__relayKit/);
+const kit = kitSource();
+new Function(kit); // parses
+for (const tag of ['r-stat', 'r-chart', 'r-slider', 'r-stepper', 'r-field', 'r-segmented', 'r-toggle', 'r-chips', 'r-meter', 'r-tabs', 'r-steps', 'r-list', 'r-item', 'r-action', 'r-icon', 'r-sparkline']) {
+  assert.ok(kit.includes(`define("${tag}"`) || kit.includes(`define('${tag}'`), `kit defines ${tag}`);
+  assert.ok(tag === 'r-steps' || RENDER_UI_DESCRIPTION.includes(`<${tag}`), `contract documents ${tag}`);
+}
+assert.match(kit, /"piggy-bank":/, 'icons are baked in');
 
 // show_table: rows must match the columns; cells keep numbers and turn null into blanks.
 const table = validateTable({ title: ' Cities ', columns: ['City', 'Population'], rows: [['Lisbon', 545923], ['Porto', null]], source: 'Census 2021' });
