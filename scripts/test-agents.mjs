@@ -600,6 +600,105 @@ try {
     assert.equal(plain.state.messages[a.id].find(m => m.role === 'agent').exchange.status, 'done');
     plain.closeMemory();
   });
+
+  await check('handoff_task: transfers structured checkpoint, inherits folders, queues when busy, and delivers report back', async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    const sharedDir = path.join(dir, 'handoff-workspace');
+    fs.mkdirSync(sharedDir, { recursive: true });
+    c.updateBot(A.id, { cwd: sharedDir, permissions: 'auto' });
+    c.updateBot(B.id, { permissions: 'auto' });
+    // Hold B busy while A calls handoff_task, so we also test busy queueing and drainage.
+    let releaseB; const bBlocked = new Promise(r => { releaseB = r; });
+    models.set(B.id, async ctx => { await bBlocked; ctx.emit({ type: 'text-delta', text: 'prior work done' }); });
+    const bInitialRun = c.sendPrompt(B.id, 'finish prior task');
+    await until(() => c.state.bots.find(b => b.id === B.id).status === 'working');
+
+    let handoffResult;
+    models.set(A.id, async ctx => {
+      handoffResult = await (await bridge(A.id)).callTool({
+        name: 'handoff_task',
+        arguments: {
+          agent: 'Bea',
+          objective: 'Implement OAuth PKCE callback',
+          decisions: 'Use S256 challenge method',
+          files: 'src/auth/pkce.ts',
+          completed: 'Created PKCE verifier helper',
+          remaining: 'Wire callback route and tests',
+          message: 'Please finish the callback handler.',
+        },
+      });
+      ctx.emit({ type: 'text-delta', text: 'Handed off to Bea.' });
+    });
+    await c.sendPrompt(A.id, 'Start PKCE work and hand off to Bea');
+    assert.ok(!handoffResult.isError, textOf(handoffResult));
+    assert.match(textOf(handoffResult), /Handed off task "Implement OAuth PKCE callback" to Bea/);
+    const card = last(A.id, 'agent');
+    assert.ok(card.exchange.handoff, 'exchange card includes structured handoff metadata');
+    assert.equal(card.exchange.handoff.checkpoint.objective, 'Implement OAuth PKCE callback');
+    assert.equal(card.exchange.handoff.checkpoint.decisions, 'Use S256 challenge method');
+    assert.equal(card.exchange.handoff.checkpoint.files, 'src/auth/pkce.ts');
+    assert.equal(card.exchange.handoff.queued, true, 'marked queued while Bea is busy');
+    assert.ok(card.exchange.handoff.folders?.includes(sharedDir), 'working folder carried over into handoff session');
+
+    // Now configure Bea's handler for the queued handoff turn and release her prior run.
+    let bHandoffCtx;
+    let aReportSeen;
+    models.set(A.id, async ctx => { aReportSeen = ctx.prompt; ctx.emit({ type: 'text-delta', text: 'Reviewed Bea report.' }); });
+    models.set(B.id, async ctx => {
+      bHandoffCtx = ctx;
+      ctx.emit({ type: 'text-delta', text: 'Callback route and PKCE tests are complete.' });
+    });
+    releaseB();
+    await bInitialRun;
+    await until(() => last(A.id, 'agent').exchange.status === 'done' && aReportSeen);
+    assert.equal(last(A.id, 'agent').exchange.reply, 'Callback route and PKCE tests are complete.');
+    assert.ok(bHandoffCtx.writableFolders().includes(sharedDir), 'Bea inherited writable folder access without an approval prompt');
+    assert.match(bHandoffCtx.bot.instructions, /Implement OAuth PKCE callback[\s\S]*Use S256 challenge method/, 'checkpoint injected into Bea session context');
+    assert.match(aReportSeen, /Bea finished the work you handed over and sent this report/);
+  });
+
+  await check('RoleTemplate.handoffTargets pre-authorizes message_agent and handoff_task without approval prompts', async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    const qaRole = c.saveRole({ title: 'QA Tester', instructions: 'Verify builds.', defaultSkills: [], permissions: 'standard', handoffTargets: [] });
+    const devRole = c.saveRole({ title: 'Feature Builder', instructions: 'Build features.', defaultSkills: [], permissions: 'standard', handoffTargets: ['QA Tester'] });
+    c.assignRole(C.id, devRole.id);
+    c.assignRole(B.id, qaRole.id);
+    approvals = [];
+    models.set(B.id, async ctx => ctx.emit({ type: 'text-delta', text: 'QA passed all checks' }));
+    let msgReply;
+    models.set(C.id, async ctx => {
+      msgReply = await ask(C.id, 'Bea', 'Can you smoke-test the build?');
+      ctx.emit({ type: 'text-delta', text: textOf(msgReply) });
+    });
+    // C is NOT primary agent and user did NOT @mention B, but C's role has 'QA Tester' in handoffTargets.
+    await c.sendPrompt(C.id, 'Ship the feature');
+    assert.equal(approvals.length, 0, 'no approval needed when target role is in handoffTargets');
+    assert.equal(textOf(msgReply), 'QA passed all checks');
+    assert.equal(last(C.id, 'agent').exchange.initiatedBy, 'role');
+
+    // Also verify userHandoffTask and manage_project_task dispatch: true
+    models.set(C.id, async ctx => ctx.emit({ type: 'text-delta', text: 'Ack report' }));
+    const uiHandoff = await c.userHandoffTask(C.id, B.id, { objective: 'Run regression suite', remaining: 'Check checkout flow' });
+    assert.ok(uiHandoff.sessionId);
+    await until(() => c.state.bots.find(b => b.id === B.id).status === 'idle' && last(C.id, 'agent').exchange.status === 'done');
+    assert.equal(last(C.id, 'agent').exchange.handoff.sessionId, uiHandoff.sessionId);
+
+    const proj = await c.projects.save({ name: 'AutoDispatchProj', path: dir, instructions: '', instructionFilePolicy: 'ask' });
+    let dispatchedPrompt;
+    models.set(B.id, async ctx => { dispatchedPrompt = ctx.prompt; ctx.emit({ type: 'text-delta', text: 'Task done' }); });
+    models.set(A.id, async ctx => {
+      const res = await (await bridge(A.id)).callTool({
+        name: 'manage_project_task',
+        arguments: { project: 'AutoDispatchProj', action: 'add', title: 'Verify release notes', assignee: 'Bea', dispatch: true },
+      });
+      assert.ok(!res.isError, textOf(res));
+      ctx.emit({ type: 'text-delta', text: 'Added and dispatched' });
+    });
+    await c.sendPrompt(A.id, 'plan release');
+    await until(() => !!dispatchedPrompt && c.state.bots.find(b => b.id === B.id).status === 'idle');
+    assert.match(dispatchedPrompt, /Task: Verify release notes/);
+    c.projects.remove(proj.id);
+  });
 } finally {
   for (const client of clients.values()) await client.close().catch(() => {});
   await mcp.close();

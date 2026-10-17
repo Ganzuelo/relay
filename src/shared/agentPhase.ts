@@ -42,15 +42,17 @@ export function agentPhase(bot: Pick<Bot, 'status' | 'waitingOn'>, bots: Pick<Bo
 }
 
 /** The title and cue of a "Checking with…" card, worded like the asking agent's sidebar row and header. */
-export function exchangeView(x: Pick<AgentExchange, 'agent' | 'status'>, peer: Pick<Bot, 'name' | 'status'> | undefined) {
+export function exchangeView(x: Pick<AgentExchange, 'agent' | 'status' | 'handoff'>, peer: Pick<Bot, 'name' | 'status'> | undefined) {
   const name = peer?.name ?? x.agent.name;
+  const queued = x.status === 'running' && !!x.handoff?.queued;
   // A handed-over task can outlive the asking run: while the other agent is idle, its report is still owed.
-  const working = x.status === 'running' && (peer?.status === 'working' || peer?.status === 'waiting');
+  const working = x.status === 'running' && (queued || peer?.status === 'working' || peer?.status === 'waiting');
   const needsYou = x.status === 'running' && peer?.status === 'waiting';
   const title = x.status === 'done' ? `${name} replied`
     : x.status === 'error' ? `Couldn't get an answer from ${name}`
     : !peer ? `${name} is no longer on the team`
     : needsYou ? `${name} needs your approval`
+    : queued ? `Queued for ${name}`
     : working ? `Checking with ${name}` : `Waiting for ${name}'s report`;
   return { name, title, working, needsYou };
 }
@@ -59,12 +61,14 @@ export function exchangeView(x: Pick<AgentExchange, 'agent' | 'status'>, peer: P
  * The status after "Messaged X" on the asking agent's exchange line (Grok Bot's bot-to-bot divider), worded like
  * the asking agent's sidebar row and header. `done`: X replied, shown as a second "Message from X" line.
  */
-export function exchangeLine(x: Pick<AgentExchange, 'agent' | 'status'>, peer: Pick<Bot, 'name' | 'status'> | undefined) {
+export function exchangeLine(x: Pick<AgentExchange, 'agent' | 'status' | 'handoff'>, peer: Pick<Bot, 'name' | 'status'> | undefined) {
   const { name, working, needsYou } = exchangeView(x, peer);
+  const queued = x.status === 'running' && !!x.handoff?.queued;
   const status = x.status === 'done' ? ''
     : x.status === 'error' ? 'no answer'
     : !peer ? 'no longer on the team'
     : needsYou ? 'needs your approval'
+    : queued ? 'queued…'
     : working ? 'working…' : 'waiting for the report';
   return { name, status, working: working && !needsYou, needsYou, done: x.status === 'done', failed: x.status === 'error' };
 }

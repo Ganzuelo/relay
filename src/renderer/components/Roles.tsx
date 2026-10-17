@@ -55,7 +55,10 @@ export function RolesSettings({ state }: { state: AppState }) {
       <button className="pill-button" onClick={() => setEditing('new')}><Icon name="plus" size={14} /> New role</button></div>
     <div className="settings-card">
       {state.roles.map(role => <div className="role-option" key={role.id}>
-        <div className="role-option__main"><span className="role-option__title">{role.title}</span><span className="skill-row__desc">{role.instructions || 'No instructions yet.'}</span></div>
+        <div className="role-option__main">
+          <span className="role-option__title">{role.title}</span>
+          <span className="skill-row__desc">{role.instructions || 'No instructions yet.'}{role.handoffTargets.length ? ` · Hands off to: ${role.handoffTargets.join(', ')}` : ''}</span>
+        </div>
         <button className="icon-button icon-button--ghost" aria-label={`Edit ${role.title}`} disabled={pending} onClick={() => setEditing(role)}><Icon name="pencil" size={14} /></button>
         <button className="icon-button icon-button--ghost" aria-label={`Delete ${role.title}`} title="Delete template; assigned agents keep their role" disabled={pending} onClick={() => void remove(role.id)}><Icon name="trash" size={14} /></button>
       </div>)}
@@ -70,6 +73,7 @@ function RoleEditor({ state, role, initialTitle, onCancel, onSaved }: { state: A
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const skills = state.skills.filter(s => s.status === 'active' && !s.ownerAgentId);
+  const otherRoles = state.roles.filter(r => r.id !== role?.id);
   const set = (patch: Partial<RoleInput>) => setDraft(d => ({ ...d, ...patch }));
   return <form className="role-editor" onSubmit={async e => {
     e.preventDefault(); if (pending) return; setPending(true); setError('');
@@ -85,6 +89,21 @@ function RoleEditor({ state, role, initialTitle, onCancel, onSaved }: { state: A
         <label className="settings-row"><span>Preferred model</span><input className="field field--compact" aria-label="Role model" value={draft.preferredModel ?? ''} placeholder="Runtime default" onChange={e => set({ preferredModel: e.target.value })} /></label>
         <div className="settings-row"><span>Permissions</span><Select ariaLabel="Role permissions" value={draft.permissions} options={PERMISSION_OPTIONS} onChange={permissions => set({ permissions })} /></div>
       </div>
+      <section className="settings-section"><h3 className="settings-section__title">Pre-authorized handoff targets · {draft.handoffTargets.length}</h3>
+        <p className="settings-section__note">Agents in this role can message or hand off tasks to these roles without asking for approval each time.</p>
+        <div className="settings-card">{otherRoles.length ? otherRoles.map(targetRole => {
+          const checked = draft.handoffTargets.some(t => t.toLowerCase() === targetRole.title.toLowerCase());
+          return <label className="role-skill" key={targetRole.id}>
+            <input type="checkbox" checked={checked}
+              onChange={e => set({
+                handoffTargets: e.target.checked
+                  ? [...draft.handoffTargets.filter(t => t.toLowerCase() !== targetRole.title.toLowerCase()), targetRole.title]
+                  : draft.handoffTargets.filter(t => t.toLowerCase() !== targetRole.title.toLowerCase()),
+              })} />
+            <span>{targetRole.title}<span className="skill-row__desc">{targetRole.instructions || 'Can receive messages and task handoffs from this role.'}</span></span>
+          </label>;
+        }) : <p className="role-dialog__note">Create another role to configure pre-authorized handoff routes.</p>}</div>
+      </section>
       <section className="settings-section"><h3 className="settings-section__title">Default skills · {draft.defaultSkills.length}/{MAX_AGENT_SKILLS}</h3>
         <p className="settings-section__note">Choose installed, shared skills. Suggestions follow your skill autonomy setting.</p>
         <div className="settings-card">{skills.length ? skills.map(skill => <label className="role-skill" key={skill.id}>

@@ -97,6 +97,8 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   // Right-click on a chat bubble (Grok Bot's message actions, trimmed to what Relay supports).
   const [menu, setMenu] = useState<{ message: Message; anchor: HTMLElement; point: { x: number; y: number }; selection: string } | null>(null);
   const [remember, setRemember] = useState<string | null>(null);
+  const [handoffDraft, setHandoffDraft] = useState<{ message?: string } | null>(null);
+  const otherAgents = state.bots.filter(b => b.id !== bot.id);
   const openMessageMenu = (message: Message, e: MouseEvent<HTMLElement>) => {
     const sel = window.getSelection();
     const selection = sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode) ? sel.toString() : '';
@@ -110,6 +112,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     return [
       { icon: 'copy' as const, label: selection ? 'Copy' : 'Copy message', onSelect: () => { navigator.clipboard.writeText(selection || m.text); } },
       ...(state.settings.memory !== false ? [{ icon: 'brain' as const, label: 'Remember this…', onSelect: () => setRemember(selection || m.text) }] : []),
+      ...(otherAgents.length ? [{ icon: 'arrow-left-right' as const, label: 'Hand off task to…', onSelect: () => setHandoffDraft({ message: (selection || m.text).trim() }) }] : []),
       ...(retry ? [{ separator: true } as const, { icon: 'rotate-ccw' as const, label: 'Retry', disabled: busy, hint: busy ? `${bot.name} is still working.` : 'Send your last message again',
         onSelect: () => { api().sendPrompt(bot.id, retryable!.prompt.text, retryable!.prompt.mentions?.map(a => a.id), retryable!.prompt.attachments?.map(a => a.id)); } }] : []),
     ];
@@ -160,7 +163,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
             ? 'Using API key · billed separately'
             : <>{state.accounts.openai.planEnabled ? `Using ChatGPT plan · ${state.accounts.openai.email ?? 'connected account'}` : 'Connect ChatGPT to Relay in Models'} · <a href="https://chatgpt.com/#settings/Usage">Manage usage</a></>}
         </div>}
-        <Composer key={place} bot={bot} agents={state.bots.filter(b => b.id !== bot.id)} spellcheck={spellcheck} neutral={neutral} />
+        <Composer key={place} bot={bot} agents={otherAgents} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? () => setHandoffDraft({}) : undefined} />
       </div>
       {pair && <PairView key={pair.peer.id + (pair.focus ?? '')} bot={bot} peer={pair.peer} focus={pair.focus} state={state} onClose={closePair} onOpenBot={onOpenBot} />}
       {menu && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={200}
@@ -171,6 +174,16 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
           <p className="confirm-dialog__text">Saved as your own memory: every agent gets it when it's relevant, and only you can change it. Trim it to the fact worth keeping.</p>
           <MemoryEditor initialContent={remember.trim()} onDone={() => setRemember(null)} />
         </Modal>
+      )}
+      {handoffDraft !== null && (
+        <HandoffDialog
+          bot={bot}
+          agents={otherAgents}
+          messages={messages}
+          seedMessage={handoffDraft.message}
+          onClose={() => setHandoffDraft(null)}
+          onHandedOff={targetId => { setHandoffDraft(null); onOpenBot(targetId); }}
+        />
       )}
     </section>
   );
@@ -224,7 +237,7 @@ const RELAY_TOOL_LABELS: Record<string, string> = {
   list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked extensions', list_app_tools: 'Discovered extension tools', call_app_tool: 'Used an extension',
   recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
   list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
-  list_skill_catalog: 'Browsed skills',
+  list_skill_catalog: 'Browsed skills', handoff_task: 'Handed off task',
 };
 function displayTool(t: NonNullable<Message['tool']>) {
   const relay = t.name.match(/^(?:mcp__relay__|relay · )(\w+)$/);
@@ -351,7 +364,8 @@ function PeerLine({ message: m, bot, state, onOpenPair, run, active = false }: {
 
 /**
  * One agent asking another, in the asking agent's chat: "Messaged ● X" with X's progress, then "Message from ● X"
- * once the reply is in. Both open the pair view; the request and reply aren't repeated in this chat.
+ * once the reply is in. When `x.handoff` is present, also renders a structured Handoff Card with checkpoint details,
+ * shared folders, and a quick button to jump to the target agent.
  */
 function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: Message; state: AppState; onOpenBot(id: string): void; onOpenPair(peer: AgentRef, focus?: string): void }) {
   const x = m.exchange!;
@@ -359,20 +373,38 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
   const { name, status, working, needsYou, done, failed } = exchangeLine(x, peer);
   const asker = state.bots.find(b => b.id === m.botId)?.name ?? '';
   const label = (lead: string) => `${lead}. Open the conversation between ${asker} and ${name}`;
+  const handoff = x.handoff;
   return (
-    <div className={'exchange-line' + (failed ? ' is-error' : '')}>
+    <div className={'exchange-line' + (failed ? ' is-error' : '') + (handoff ? ' is-handoff' : '')}>
       <div className="exchange-line__group">
-        <button className="exchange-line__row" onClick={() => onOpenPair(x.agent, m.id + ':request')} aria-label={label(failed ? `Couldn't get an answer from ${name}` : `Messaged ${name}${status ? `, ${status}` : ''}`)}>
-          <span>{failed ? 'Couldn’t get an answer from' : 'Messaged'}</span><LineAgent state={state} agent={x.agent} />
+        <button className="exchange-line__row" onClick={() => onOpenPair(x.agent, m.id + ':request')} aria-label={label(failed ? `Couldn't get an answer from ${name}` : `${handoff ? 'Handed off task to' : 'Messaged'} ${name}${status ? `, ${status}` : ''}`)}>
+          <span>{failed ? 'Couldn’t get an answer from' : handoff ? 'Handed off task to' : 'Messaged'}</span><LineAgent state={state} agent={x.agent} />
           {/* Keyed by its text, so a status change fades in place. */}
           {status && !failed && <span key={status} className={'exchange-line__status' + (working ? ' is-working' : needsYou ? ' is-attention' : '')}>{status}</span>}
           <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
         </button>
         {needsYou && peer && <button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)} aria-label={`Review ${name}'s request`}>Review</button>}
       </div>
+      {handoff && (
+        <div className="handoff-card">
+          <div className="handoff-card__head">
+            <span className="handoff-card__badge"><Icon name="arrow-left-right" size={12} /> Task handoff</span>
+            <div className="handoff-card__actions">
+              {peer && <button type="button" className="handoff-card__btn" onClick={() => onOpenBot(peer.id)}>Open @{name}</button>}
+              <button type="button" className="handoff-card__btn" onClick={() => onOpenPair(x.agent, m.id + (done ? ':reply' : ':request'))}>Conversation</button>
+            </div>
+          </div>
+          {handoff.checkpoint.objective && <div className="handoff-card__objective">{handoff.checkpoint.objective}</div>}
+          <div className="handoff-card__meta">
+            {handoff.checkpoint.remaining && <span className="handoff-card__pill" title={handoff.checkpoint.remaining}><b>Next:</b> {handoff.checkpoint.remaining}</span>}
+            {handoff.checkpoint.files && <span className="handoff-card__pill" title={handoff.checkpoint.files}><b>Files:</b> {handoff.checkpoint.files}</span>}
+            {!!handoff.folders?.length && <span className="handoff-card__pill" title={handoff.folders.join(', ')}><Icon name="folder" size={11} /> Shared folder access</span>}
+          </div>
+        </div>
+      )}
       {done && (
         <button className="exchange-line__row is-reply" onClick={() => onOpenPair(x.agent, m.id + ':reply')} aria-label={label(`Message from ${name}`)}>
-          <span>Message from</span><LineAgent state={state} agent={x.agent} />
+          <span>{handoff ? 'Report from' : 'Message from'}</span><LineAgent state={state} agent={x.agent} />
           <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
         </button>
       )}
@@ -495,7 +527,7 @@ export function ApprovalCard({ message: m, bot, quick = false }: { message: Mess
   );
 }
 
-function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[]; spellcheck: boolean; neutral: boolean }) {
+function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; spellcheck: boolean; neutral: boolean; onStartHandoff?(): void }) {
   const draftKey = `relay-draft:${bot.id}:${bot.activeSessionId ?? ''}`;
   const attachmentKey = draftKey + ':attachments';
   const readFiles = (): Attachment[] => {
@@ -739,8 +771,99 @@ function Composer({ bot, agents, spellcheck, neutral }: { bot: Bot; agents: Bot[
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
           { icon: 'paperclip', label: 'Attach files', disabled: importing, onSelect: () => picker.current?.click() },
           { icon: 'pencil-square', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
+          ...(onStartHandoff ? [{ icon: 'arrow-left-right' as const, label: 'Hand off task to…', onSelect: onStartHandoff }] : []),
         ]} />
       )}
     </div>
+  );
+}
+
+function HandoffDialog({ bot, agents, messages, seedMessage, onClose, onHandedOff }: { bot: Bot; agents: Bot[]; messages: Message[]; seedMessage?: string; onClose(): void; onHandedOff(targetId: string): void }) {
+  const session = bot.sessions?.find(s => s.id === bot.activeSessionId) ?? bot.sessions?.[bot.sessions.length - 1];
+  const cp = session?.checkpoint;
+  const lastUser = [...messages].reverse().find(m => m.role === 'user' && !m.fromAgent)?.text ?? '';
+  const [targetId, setTargetId] = useState(agents[0]?.id ?? '');
+  const [objective, setObjective] = useState(() => cp?.objective || lastUser.slice(0, 500) || session?.title || '');
+  const [remaining, setRemaining] = useState(() => cp?.remaining || '');
+  const [completed, setCompleted] = useState(() => cp?.completed || '');
+  const [decisions, setDecisions] = useState(() => cp?.decisions || '');
+  const [files, setFiles] = useState(() => cp?.files || '');
+  const [message, setMessage] = useState(() => seedMessage ?? '');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const folders = [...(bot.cwd ? [bot.cwd] : []), ...(session?.folders ?? [])].filter((f, i, a) => f && a.indexOf(f) === i);
+
+  const submit = async () => {
+    if (!targetId || !objective.trim() || pending) return;
+    setPending(true); setError('');
+    try {
+      await api().handoffTask(bot.id, targetId, {
+        objective: objective.trim(),
+        remaining: remaining.trim() || undefined,
+        completed: completed.trim() || undefined,
+        decisions: decisions.trim() || undefined,
+        files: files.trim() || undefined,
+        message: message.trim() || undefined,
+      });
+      onHandedOff(targetId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <Modal className="role-dialog handoff-dialog" ariaLabel="Hand off task to another agent" onClose={onClose}>
+      <div className="role-dialog__content">
+        <div className="role-dialog__head">
+          <h2>Hand off task from {bot.name}</h2>
+          <button className="icon-button icon-button--ghost" aria-label="Close handoff dialog" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        <form className="role-editor" onSubmit={e => { e.preventDefault(); void submit(); }}>
+          <div className="role-editor__scroll">
+            <p className="role-dialog__note">Transfers a structured task checkpoint, recent conversation excerpts, and working folder access to another agent in a dedicated task session.</p>
+            <div className="role-field">
+              <span>Hand off to</span>
+              <div className="handoff-agent-grid" role="radiogroup" aria-label="Target agent">
+                {agents.map(a => (
+                  <button type="button" key={a.id} role="radio" aria-checked={targetId === a.id}
+                    className={'handoff-agent-pill' + (targetId === a.id ? ' is-selected' : '')}
+                    onClick={() => setTargetId(a.id)}>
+                    <BotAvatar bot={a} size={20} />
+                    <span className="handoff-agent-pill__info">
+                      <b>{a.name}</b>
+                      {a.label && <span>{a.label}</span>}
+                    </span>
+                    {(a.status === 'working' || a.status === 'waiting') && <span className="mention-menu__busy">Busy · will queue</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="role-field">Objective<input className="field" required maxLength={2000} value={objective} onChange={e => setObjective(e.target.value)} placeholder="What is the goal of this task?" /></label>
+            <label className="role-field">Remaining work / instructions<textarea className="field field--area" rows={2} maxLength={2000} value={remaining} onChange={e => setRemaining(e.target.value)} placeholder="What should the receiving agent do next?" /></label>
+            <label className="role-field">Completed so far<input className="field" maxLength={2000} value={completed} onChange={e => setCompleted(e.target.value)} placeholder="What has already been done?" /></label>
+            <label className="role-field">Decisions & constraints<input className="field" maxLength={2000} value={decisions} onChange={e => setDecisions(e.target.value)} placeholder="Architectural decisions or constraints to respect" /></label>
+            <label className="role-field">Relevant files<input className="field" maxLength={2000} value={files} onChange={e => setFiles(e.target.value)} placeholder="Paths or modules touched so far" /></label>
+            {seedMessage !== undefined && (
+              <label className="role-field">Additional context / excerpt<textarea className="field field--area" rows={2} maxLength={8000} value={message} onChange={e => setMessage(e.target.value)} placeholder="Optional message or excerpt to include" /></label>
+            )}
+            {!!folders.length && (
+              <div className="handoff-folders-note">
+                <Icon name="folder" size={13} />
+                <span>Working folder access carried over automatically: <code>{folders.join(', ')}</code></span>
+              </div>
+            )}
+          </div>
+          {error && <p className="skills-tab__error" role="alert">{error}</p>}
+          <div className="role-dialog__actions">
+            <button type="button" className="pill-button" disabled={pending} onClick={onClose}>Cancel</button>
+            <button type="submit" className="pill-button pill-button--primary" disabled={pending || !targetId || !objective.trim()}>
+              {pending ? 'Handing off…' : 'Hand off task'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Modal>
   );
 }
