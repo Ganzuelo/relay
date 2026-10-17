@@ -42,14 +42,17 @@ export function ConnectDialog({ state, view, onClose, initial, embedded }: { sta
         return <McpDetail key={mcpDetail} state={state} connection={connection} preset={preset} onSaved={setMcpDetail} onBack={() => setMcpDetail(null)} onClose={onClose} />;
       })() : detail ? <Detail state={state} kind={detail} onBack={() => setDetail(null)} onClose={onClose} /> : (
         <>
-          <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
-          <div className="connect__header">
-            <h2 className="connect__title">{view === 'connectors' && <Icon name="plug" size={22} />}{title}</h2>
-            <span className="connect__count">
-              {view === 'providers' && <span className="connect__count-logos">{connected.slice(0, 4).map(k => <ProviderMark key={k} kind={k} size={16} />)}</span>}
-              {connectedCount} connected
-            </span>
-          </div>
+          {/* Inside Settings, the page header and close button come from Settings. */}
+          {!embedded && <>
+            <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
+            <div className="connect__header">
+              <h2 className="connect__title">{view === 'connectors' && <Icon name="plug" size={22} />}{title}</h2>
+              <span className="connect__count">
+                {view === 'providers' && <span className="connect__count-logos">{connected.slice(0, 4).map(k => <ProviderMark key={k} kind={k} size={16} />)}</span>}
+                {connectedCount} connected
+              </span>
+            </div>
+          </>}
           <div className="connect__search-row">
             <label className="search-field">
               <Icon name="search" size={14} />
@@ -95,8 +98,8 @@ function Detail({ state, kind, onBack, onClose }: { state: AppState; kind: Runti
   return (
     <div className="connect-detail">
       <div className="connect-detail__nav">
-        <button className="icon-button icon-button--ghost" aria-label="Back" onClick={onBack}><Icon name="chevron-left" /></button>
-        <button className="icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
+        <button className="icon-button icon-button--ghost" aria-label="Back to models" onClick={onBack}><Icon name="chevron-left" /></button>
+        <button className="icon-button icon-button--ghost connect-detail__close" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
       </div>
       <div className="connect-detail__scroll">
         <div className="connect-detail__head">

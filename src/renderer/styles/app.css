@@ -457,21 +457,27 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .scrim--clear { background: rgba(0, 0, 0, 0.35); align-items: flex-start; }
 .modal { position: relative; background: var(--sand-bg-chrome); border: 0.909px solid var(--hairline-strong); border-radius: 14px; overflow: hidden; box-shadow: 0 22px 70px rgba(0, 0, 0, 0.5); animation: pop 0.16s var(--ease); }
 
-.settings { width: min(900px, calc(100vw - 48px)); height: min(668px, calc(100vh - 48px)); display: flex; }
+/* Settings: every section shares one page header (title + close) and the same left/right content edges. */
+.settings { --settings-pad-l: 44px; --settings-pad-r: 36px; width: min(900px, calc(100vw - 48px)); height: min(668px, calc(100vh - 48px)); display: flex; }
 .settings__nav { width: 198px; flex: none; padding: 16px 12px; display: flex; flex-direction: column; gap: 2px; border-right: 0.909px solid var(--hairline); }
 .settings__nav-item { display: flex; align-items: center; gap: 9px; height: 32px; padding: 7px 9px; border-radius: 8px; font-size: 13px; line-height: 18px; color: var(--sand-text-primary); }
 .settings__nav-item .icon { color: var(--sand-icon-secondary); }
 .settings__nav-item:hover { background: var(--sand-bg-hover); }
 .settings__nav-item.is-selected { background: var(--sand-bg-active); }
-.settings__content { flex: 1; min-width: 0; overflow-y: auto; padding: 32px 36px 36px 44px; position: relative; }
-.settings__close { position: absolute; top: 14px; right: 14px; }
-.settings__title { margin: 0 0 28px; font-size: 17px; font-weight: 600; line-height: 24px; }
+.settings__content { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; container-type: inline-size; }
+/* Outside any scroller, so it never shifts with a scrollbar. */
+.settings__close { position: absolute; top: 14px; right: 14px; z-index: 1; }
+.settings__header { flex: none; padding: 32px var(--settings-pad-r) 20px var(--settings-pad-l); }
+.settings__title { margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; }
+/* The header stays put; the section below it scrolls (a body here, or the pane's own list). */
+.settings__body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--settings-pad-r) 36px var(--settings-pad-l); }
+.settings__pane { flex: 1; min-height: 0; display: flex; }
 .settings__sections { display: flex; flex-direction: column; gap: 28px; }
 
 .connect { width: min(800px, calc(100vw - 48px)); height: min(666px, calc(100vh - 48px)); display: flex; flex-direction: column; background: var(--sand-bg-elevated); }
 .connect__close { position: absolute; top: 16px; right: 16px; }
-/* Models, Extensions and Skills as Settings sections: the pane fills the content area and scrolls itself. */
-.settings__content--pane { padding: 0; overflow: hidden; display: flex; }
+/* Models, Extensions and Skills as Settings sections: the pane fills the content area and scrolls itself
+   (the rest of the embedded rules are at the end of this file, after the Extensions dialog styles). */
 .connect.is-embedded { position: relative; flex: 1; min-width: 0; width: auto; height: auto; background: transparent; }
 .connect__header { display: flex; align-items: center; justify-content: space-between; padding: 52px 36px 0; }
 .connect__title { margin: 0; font-size: 18px; font-weight: 600; line-height: 26px; }
@@ -1376,3 +1382,48 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .form-card__check input { width: 16px; height: 16px; margin: 0; accent-color: var(--sand-text-accent-primary, #1884fc); }
 .form-card__req { color: var(--sand-text-tertiary); }
 .form-card__fields:disabled { opacity: 0.6; }
+
+/* ---------- Settings: Models, Extensions and Skills panes ----------
+   Same content edges, section headings, card surface and search field as the other Settings sections. The page
+   header and close button come from Settings; the standalone dialogs keep their own (rules above). */
+.connect.is-embedded { display: flex; flex-direction: column; min-height: 0; }
+.connect.is-embedded .connect__search-row { display: flex; align-items: center; gap: 10px; padding: 0 var(--settings-pad-r) 12px var(--settings-pad-l); }
+.connect.is-embedded .connect__scroll { flex: 1; min-height: 0; padding: 0 var(--settings-pad-r) 36px var(--settings-pad-l); }
+.connect.is-embedded .search-field { flex: 1; }
+/* Reserve the scrollbar's space, so content keeps the same width whether or not a section scrolls. */
+.settings__body, .connect.is-embedded .connect__scroll, .connect.is-embedded .connect-detail__scroll { scrollbar-gutter: stable; }
+.connect.is-embedded .connect__section { margin-top: 16px; }
+.connect.is-embedded .connect__section:first-child { margin-top: 4px; }
+.connect.is-embedded .connect__section-title,
+.connect.is-embedded .mcp-section-head .connect__section-title { margin: 0 0 8px; padding: 0 4px 0 8px; font-size: 12px; font-weight: 400; line-height: 16px; color: var(--sand-text-secondary); }
+.connect.is-embedded .mcp-section-head { margin-bottom: 8px; }
+.connect.is-embedded .mcp-section-head .connect__section-title { margin: 0; }
+.connect.is-embedded .connect__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.connect.is-embedded .app-card { gap: 8px; padding: 12px; border: 0.909px solid var(--hairline); border-radius: 12px; background: var(--sand-bg-elevated); }
+.connect.is-embedded .app-card:hover, .connect.is-embedded .app-card:focus-within { border-color: var(--hairline-strong); }
+.connect.is-embedded .app-card__main:hover .app-card__name { text-decoration: none; }
+.connect.is-embedded .mcp-empty { border-radius: 12px; }
+/* Details open inside the pane: a Back button on the content edge (no second close button), then the detail. */
+.connect.is-embedded .connect-detail { min-height: 0; }
+.connect.is-embedded .connect-detail__close { display: none; }
+.connect.is-embedded .connect-detail__nav { padding: 0 var(--settings-pad-r) 4px calc(var(--settings-pad-l) - 10px); }
+.connect.is-embedded .connect-detail__scroll { min-height: 0; padding: 4px var(--settings-pad-r) 36px var(--settings-pad-l); }
+.connect.is-embedded .connect-detail__name { font-size: 16px; line-height: 24px; }
+.connect.is-embedded .connect-detail .settings-card { background: var(--sand-bg-elevated); }
+.connect.is-embedded .skill-browser__error { padding: 0 var(--settings-pad-r) 8px var(--settings-pad-l); }
+
+/* One search field style across Settings (Models, Extensions, Skills, Memory). */
+.settings .search-field { height: 36px; border-radius: 10px; background: var(--sand-bg-secondary); border-color: var(--hairline); }
+.settings .search-field:focus-within { border-color: var(--sand-border-focus-primary); }
+.settings .search-field input { min-width: 0; font-size: 13px; }
+.settings .mcp-custom-add { width: 36px; height: 36px; border-radius: 10px; }
+.memory-toolbar__search { flex: 1; min-width: 0; }
+
+/* Narrow windows: tighter edges and a single column of cards. */
+@media (max-width: 860px) {
+  .settings { --settings-pad-l: 28px; --settings-pad-r: 24px; }
+  .settings__nav { width: 168px; }
+}
+@container (max-width: 520px) {
+  .connect.is-embedded .connect__grid { grid-template-columns: minmax(0, 1fr); }
+}

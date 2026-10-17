@@ -144,7 +144,10 @@ export function MemorySettings({ state }: { state: AppState }) {
       <section className="settings-section">
         <h3 className="settings-section__title">Saved memories{state.memoryCount ? ` (${state.memoryCount})` : ''}</h3>
         <div className="memory-toolbar">
-          <input className="field memory-toolbar__search" type="search" placeholder="Search memories" aria-label="Search memories" value={query} onChange={e => setQuery(e.target.value)} />
+          <label className="search-field memory-toolbar__search">
+            <Icon name="search" size={14} />
+            <input type="search" placeholder="Search memories" aria-label="Search memories" value={query} onChange={e => setQuery(e.target.value)} />
+          </label>
           <Select<Filter> ariaLabel="Show" value={filter} onChange={setFilter}
             options={[{ value: 'all', label: 'All' }, { value: 'pinned', label: 'Pinned' }, { value: 'mine', label: 'Written by you' }, ...CATEGORY_OPTIONS]} />
           <button className="pill-button pill-button--small" onClick={() => setAdding(true)} disabled={adding}><Icon name="plus" size={12} /> Add</button>

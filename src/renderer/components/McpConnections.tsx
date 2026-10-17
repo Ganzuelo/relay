@@ -57,7 +57,7 @@ export function McpDetail({ state, connection, preset, onSaved, onBack, onClose 
   const [error, setError] = useState('');
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   return <div className="connect-detail">
-    <div className="connect-detail__nav"><button className="icon-button icon-button--ghost" aria-label="Back to extensions" onClick={onBack}><Icon name="chevron-left" /></button><button className="icon-button icon-button--ghost" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button></div>
+    <div className="connect-detail__nav"><button className="icon-button icon-button--ghost" aria-label="Back to extensions" onClick={onBack}><Icon name="chevron-left" /></button><button className="icon-button icon-button--ghost connect-detail__close" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button></div>
     <div className="connect-detail__scroll">
       {preset
         ? <PresetSetup preset={preset} connection={connection} busy={busy} perform={perform} onSaved={onSaved} onBack={onBack} />

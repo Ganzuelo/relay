@@ -24,7 +24,10 @@ const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'updates', label: 'Updates', icon: 'cloud-download' },
 ];
 
-/** Sections that bring their own header, search and close button (they also open as dialogs elsewhere). */
+/**
+ * Sections that are also standalone dialogs. Here they render without their dialog header and close button and
+ * manage their own scrolling (a fixed search row above a scrolling list), under the same page header as the rest.
+ */
 const PANES = new Set<Section>(['models', 'extensions', 'skills']);
 
 export function SettingsDialog({ state, onClose, onChoosePrimary, onViewSkill, initialSection }: { state: AppState; onClose(): void; onChoosePrimary?(mode: 'intro' | 'choose'): void; onViewSkill?(id: string): void; initialSection?: Section }) {
@@ -39,17 +42,25 @@ export function SettingsDialog({ state, onClose, onChoosePrimary, onViewSkill, i
           </button>
         ))}
       </nav>
-      <div className={'settings__content' + (pane ? ' settings__content--pane' : '')}>
-        {!pane && <button className="settings__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>}
-        {!pane && <h2 className="settings__title">{SECTIONS.find(s => s.id === section)!.label}</h2>}
-        {section === 'models' && <ConnectDialog embedded state={state} view="providers" onClose={onClose} />}
-        {section === 'extensions' && <ConnectDialog embedded state={state} view="connectors" onClose={onClose} />}
-        {section === 'skills' && <SkillBrowser embedded state={state} onClose={onClose} onView={id => onViewSkill?.(id)} />}
-        {section === 'general' && <General state={state} onChoosePrimary={onChoosePrimary} />}
-        {section === 'roles' && <RolesSettings state={state} />}
-        {section === 'memory' && <MemorySettings state={state} />}
-        {section === 'computer' && <Computer state={state} />}
-        {section === 'updates' && <Updates />}
+      {/* Every section: the same page header and close button, then its content (a scrolling body, or a pane). */}
+      <div className="settings__content">
+        <button className="settings__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
+        <header className="settings__header"><h2 className="settings__title">{SECTIONS.find(s => s.id === section)!.label}</h2></header>
+        {pane ? (
+          <div className="settings__pane" key={section}>
+            {section === 'models' && <ConnectDialog embedded state={state} view="providers" onClose={onClose} />}
+            {section === 'extensions' && <ConnectDialog embedded state={state} view="connectors" onClose={onClose} />}
+            {section === 'skills' && <SkillBrowser embedded state={state} onClose={onClose} onView={id => onViewSkill?.(id)} />}
+          </div>
+        ) : (
+          <div className="settings__body" key={section}>
+            {section === 'general' && <General state={state} onChoosePrimary={onChoosePrimary} />}
+            {section === 'roles' && <RolesSettings state={state} />}
+            {section === 'memory' && <MemorySettings state={state} />}
+            {section === 'computer' && <Computer state={state} />}
+            {section === 'updates' && <Updates />}
+          </div>
+        )}
       </div>
     </Modal>
   );

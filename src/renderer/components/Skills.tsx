@@ -215,11 +215,14 @@ export function SkillBrowser({ state, botId, onClose, onView, embedded }: { stat
 
   return (
     <Shell embedded={embedded} className="connect skill-browser" onClose={onClose} ariaLabel="Skills">
-      <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
-      <div className="connect__header">
-        <h2 className="connect__title">{bot ? `Add skills to ${bot.name}` : 'Skills'}</h2>
-        <span className="connect__count">{state.skills.filter(s => s.status === 'active').length} installed{bot && ` · ${enabled.size} of ${MAX_AGENT_SKILLS} on ${bot.name}`}</span>
-      </div>
+      {/* Inside Settings, the page header and close button come from Settings. */}
+      {!embedded && <>
+        <button className="connect__close icon-button icon-button--ghost" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
+        <div className="connect__header">
+          <h2 className="connect__title">{bot ? `Add skills to ${bot.name}` : 'Skills'}</h2>
+          <span className="connect__count">{state.skills.filter(s => s.status === 'active').length} installed{bot && ` · ${enabled.size} of ${MAX_AGENT_SKILLS} on ${bot.name}`}</span>
+        </div>
+      </>}
       <div className="connect__search-row skill-browser__toolbar">
         <label className="search-field">
           <Icon name="search" size={14} />
