@@ -35,11 +35,12 @@ export interface AgentToolHost {
   listAgents(agentId: string): { id: string; name: string; role?: string; busy: boolean }[];
   messageAgent(agentId: string, target: string, message: string, signal?: AbortSignal): Promise<string>;
   messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
+  handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, signal?: AbortSignal): Promise<string>;
   notifyUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
   sendReport(agentId: string, report: string): string;
   listProjectTodos?(agentId: string, project?: string): string;
-  manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null }): string;
+  manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null; dispatch?: boolean }): string;
 }
 
 /** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
@@ -61,7 +62,7 @@ export interface SetupToolHost {
 }
 
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
-const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'manage_routine', 'use_folder']);
+const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'handoff_task', 'manage_routine', 'use_folder']);
 
 export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
@@ -158,6 +159,20 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
         })).min(1).max(5).describe('One request per agent (up to 5, each agent once)'),
       },
     }, async ({ requests }, extra) => { try { return text(await agents.messageAgents(agentId, requests, extra.signal)); } catch (e) { return fail(e); } });
+    if (agents.handoffTask) {
+      server.registerTool('handoff_task', {
+        description: "Hand off a task asynchronously to another agent on your Relay team. Unlike message_agent (which blocks waiting for a reply), handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. If the receiving agent is busy, the handoff is queued and starts when they are free; when they finish, their report arrives in your chat.",
+        inputSchema: {
+          agent: z.string().describe('Agent name (without @) or id from list_agents'),
+          objective: z.string().describe('What the receiving agent needs to accomplish'),
+          decisions: z.string().optional().describe('Constraints, architecture choices, or user preferences already settled'),
+          files: z.string().optional().describe('Key files or paths touched or relevant to this work'),
+          completed: z.string().optional().describe('What you already finished'),
+          remaining: z.string().optional().describe('Specific next steps for the receiving agent'),
+          message: z.string().optional().describe('Additional instructions or context for the receiving agent'),
+        },
+      }, async (p, extra) => { try { return text(await agents.handoffTask!(agentId, p, extra.signal)); } catch (e) { return fail(e); } });
+    }
     server.registerTool('notify_user', {
       description: "Ping the user in the Relay notification inbox, with a desktop alert when Relay is unfocused. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
@@ -173,7 +188,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
         annotations: { readOnlyHint: true },
       }, async ({ project }) => { try { return text(agents.listProjectTodos!(agentId, project)); } catch (e) { return fail(e); } });
       server.registerTool('manage_project_task', {
-        description: "Change a project's task list. The primary agent adds, edits, assigns and removes tasks; other agents update the status and notes of tasks assigned to them. Assigning only tracks who should do it; it doesn't message the agent.",
+        description: "Change a project's task list. The primary agent adds, edits, assigns and removes tasks; other agents update the status and notes of tasks assigned to them. Pass dispatch: true when assigning an open task to immediately queue the task brief for that agent.",
         inputSchema: {
           project: z.string().describe('Project name or id'),
           action: z.enum(['add', 'update', 'remove']),
@@ -182,6 +197,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
           notes: z.string().optional().describe('Where things stand: progress, blockers, links'),
           status: z.enum(['todo', 'doing', 'blocked', 'done']).optional(),
           assignee: z.string().nullable().optional().describe('Agent name or id; null unassigns'),
+          dispatch: z.boolean().optional().describe('When true and the task is assigned and not done, immediately queue the task brief for the assignee'),
         },
       }, async p => { try { return text(agents.manageProjectTodo!(agentId, p)); } catch (e) { return fail(e); } });
     }

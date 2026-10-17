@@ -409,8 +409,17 @@ export interface AgentExchange {
   reply?: string;
   status: 'running' | 'done' | 'error';
   error?: string;
-  /** 'user': the user @mentioned the agent. 'agent': the asking agent chose to (approved by the user). 'primary': the primary agent delegated. */
-  initiatedBy: 'user' | 'agent' | 'primary';
+  /** 'user': the user @mentioned the agent. 'agent': the asking agent chose to (approved by the user). 'primary': the primary agent delegated. 'role': allowed by the asking agent's role handoffTargets. */
+  initiatedBy: 'user' | 'agent' | 'primary' | 'role';
+  /** Present when this exchange is a structured task handoff (`handoff_task` or user-initiated handoff). */
+  handoff?: HandoffInfo;
+}
+
+export interface HandoffInfo {
+  sessionId: string;
+  checkpoint: TaskCheckpoint;
+  folders?: string[];
+  queued?: boolean;
 }
 
 /** An interactive view an agent rendered (Intelligent UI). Shown in a sandboxed iframe served from relay-ui://widget/<message id>. */
@@ -680,6 +689,7 @@ export interface RelayApi {
   startTask(botId: string, carryContext: boolean): Promise<void>;
   switchTask(botId: string, sessionId: string): Promise<void>;
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string): Promise<void>;
+  handoffTask(fromBotId: string, toBotId: string, input?: Partial<TaskCheckpoint> & { message?: string }): Promise<{ sessionId: string }>;
   markNotificationRead(id?: string): Promise<void>;
   dismissNotification(id: string): Promise<void>;
   respondApproval(botId: string, requestId: string, approve: boolean, remember?: boolean): Promise<void>;

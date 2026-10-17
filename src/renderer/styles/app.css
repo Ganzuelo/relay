@@ -782,6 +782,47 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .exchange-line__review { height: 24px; font-size: 12px; }
 .peer-avatar-missing { display: inline-block; flex: none; border-radius: 9999px; background: var(--sand-bg-secondary); }
 
+/* Structured Handoff Card rendered inside an ExchangeLine when handoff metadata is present. */
+.exchange-line.is-handoff { gap: 6px; }
+.handoff-card {
+  width: min(560px, 92%); padding: 10px 12px; border-radius: 12px;
+  background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-subtle);
+  display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sand-text-secondary);
+}
+.handoff-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.handoff-card__badge { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--sand-text-primary); }
+.handoff-card__actions { display: inline-flex; align-items: center; gap: 6px; }
+.handoff-card__btn {
+  padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight: 500;
+  background: var(--sand-bg-secondary); color: var(--sand-text-secondary);
+  border: 1px solid var(--sand-border-subtle); transition: background-color 0.12s ease-out, color 0.12s ease-out;
+}
+.handoff-card__btn:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
+.handoff-card__objective { font-size: 13px; line-height: 18px; color: var(--sand-text-primary); font-weight: 500; }
+.handoff-card__meta { display: flex; flex-wrap: wrap; gap: 5px; }
+.handoff-card__pill {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 8px; border-radius: 9999px;
+  background: var(--sand-bg-secondary); font-size: 11px; color: var(--sand-text-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.handoff-card__pill b { font-weight: 600; color: var(--sand-text-secondary); }
+.handoff-agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; margin-top: 4px; }
+.handoff-agent-pill {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; text-align: left;
+  background: var(--sand-bg-secondary); border: 1px solid var(--sand-border-subtle); color: var(--sand-text-secondary);
+  transition: border-color 0.12s ease-out, background-color 0.12s ease-out;
+}
+.handoff-agent-pill:hover { background: var(--sand-bg-hover); }
+.handoff-agent-pill.is-selected { border-color: var(--sand-text-accent-primary); background: var(--sand-bg-elevated); color: var(--sand-text-primary); }
+.handoff-agent-pill__info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.handoff-agent-pill__info b { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.handoff-agent-pill__info span { font-size: 11px; color: var(--sand-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.handoff-folders-note {
+  display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 8px;
+  background: var(--sand-bg-secondary); font-size: 12px; color: var(--sand-text-secondary);
+}
+.handoff-folders-note code { font-size: 11px; color: var(--sand-text-primary); }
+
 /* The conversation between two agents (Grok Bot's "Bandit ⇄ Chilli" view): read-only, over the chat. */
 .pair-view { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--sand-bg-chrome); outline: none; animation: fade 0.14s ease-out; }
 .header-pill--pair { padding-right: 13.5px; }
