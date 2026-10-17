@@ -60,6 +60,9 @@ export function permissionsOnlyChange(previous: string, next: string): boolean {
     const nextConfig = JSON.parse(next);
     if (!Array.isArray(previousConfig) || !Array.isArray(nextConfig) || previousConfig.length !== nextConfig.length) return false;
     previousConfig[PERMISSION_FINGERPRINT_INDEX] = nextConfig[PERMISSION_FINGERPRINT_INDEX];
+    if (previousConfig[4] && typeof previousConfig[4] === 'object' && nextConfig[4] && typeof nextConfig[4] === 'object') {
+      previousConfig[4] = { ...previousConfig[4], permissions: nextConfig[4].permissions };
+    }
     return JSON.stringify(previousConfig) === JSON.stringify(nextConfig);
   } catch {
     return false;

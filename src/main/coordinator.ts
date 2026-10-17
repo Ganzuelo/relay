@@ -265,10 +265,16 @@ export class Coordinator implements AgentToolHost {
     const keys = [...new Set(approval.skillKeys)].filter(k => message.setup.skills.some(s => s.key === k));
     if ((bot.skills?.length ?? 0) + keys.length > MAX_AGENT_SKILLS) throw new Error(`An agent can have up to ${MAX_AGENT_SKILLS} skills. Untick some first.`);
     if (title) {
+      const priorPermissions = bot.permissions;
       let role = this.state.roles.find(r => roleTitleKey(r.title) === roleTitleKey(title));
-      role ??= this.saveRole({ title, instructions: '', defaultSkills: [], permissions: 'standard', handoffTargets: [] }, undefined, true);
+      role ??= this.saveRole({ title, instructions: '', defaultSkills: [], permissions: priorPermissions ?? 'standard', handoffTargets: [] }, undefined, true);
       // The role is a label here: its runtime/model never apply to an existing agent, and the proposal's instructions are the agent's own.
+      // Preserve an existing custom permission setting (such as Auto) unless the matched role specifically requires read-only.
       this.applyRole(bot, role, false);
+      if (priorPermissions === 'auto' && role.permissions === 'standard') {
+        bot.permissions = 'auto';
+        if (bot.role) bot.role.permissions = 'auto';
+      }
     }
     bot.instructions = approval.instructions.trim().slice(0, 4000);
     const failed: string[] = [];
@@ -673,9 +679,15 @@ export class Coordinator implements AgentToolHost {
     if (patch.label !== undefined && patch.label.trim() !== bot.label.trim()) {
       const title = patch.label.trim();
       if (title.length > 80) throw new Error('Role titles must be 80 characters or fewer.');
+      const priorPermissions = patch.permissions ?? bot.permissions;
       let role = this.state.roles.find(r => roleTitleKey(r.title) === roleTitleKey(title));
-      if (title && !role) role = this.saveRole({ title, instructions: '', defaultSkills: [], permissions: 'standard', handoffTargets: [] }, undefined, true);
+      const createdAdHoc = !!(title && !role);
+      if (title && !role) role = this.saveRole({ title, instructions: '', defaultSkills: [], permissions: priorPermissions ?? 'standard', handoffTargets: [] }, undefined, true);
       this.assignRole(botId, role?.id ?? null);
+      if ((createdAdHoc || role?.adHoc || !role) && priorPermissions) {
+        bot.permissions = priorPermissions;
+        if (bot.role) bot.role.permissions = priorPermissions;
+      }
       patch = { ...patch, label: bot.label };
     }
     // Colors end up in CSS; accept only the presets or a strict #rrggbb.
@@ -687,6 +699,7 @@ export class Coordinator implements AgentToolHost {
     const renamed = patch.name !== undefined && patch.name !== bot.name;
     const relabeled = patch.label !== undefined && patch.label.trim() !== '' && patch.label.trim() !== bot.label.trim();
     Object.assign(bot, patch);
+    if (patch.permissions !== undefined && bot.role) bot.role = { ...bot.role, permissions: patch.permissions };
     if (runtimeChanged && !('model' in patch)) bot.model = undefined;
     if (configChanged && activeSession(bot).configuration !== configuration(bot, this.state)) {
       if (this.adoptPermissions(bot)) this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
@@ -749,11 +762,14 @@ export class Coordinator implements AgentToolHost {
    * defaults apply only to a new agent (`engine`); switching an existing agent's model is the user's explicit choice. */
   private applyRole(bot: Bot, role: RoleTemplate | undefined, engine: boolean) {
     const skills = this.skills.skillsForRole(bot, role?.defaultSkills ?? []);
-    bot.role = role ? structuredClone(role) : undefined;
+    const keepPermissions = !role ? (bot.permissions ?? 'standard')
+      : (!engine && bot.permissions === 'auto' && role.permissions === 'standard') ? 'auto'
+      : role.permissions;
+    bot.role = role ? { ...structuredClone(role), permissions: keepPermissions } : undefined;
     bot.label = role?.title ?? '';
     bot.skills = skills.skills;
     bot.roleSkillIds = skills.inherited;
-    bot.permissions = role?.permissions ?? 'standard';
+    bot.permissions = keepPermissions;
     if (engine && role?.preferredRuntime) bot.runtime = role.preferredRuntime;
     if (engine && role) bot.model = role.preferredModel;
   }

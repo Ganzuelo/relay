@@ -120,6 +120,20 @@ const restored=loadState();
 assert.equal(restored.bots.find(b=>b.id===a.id).role.id,'starter-researcher');
 assert.equal(restored.roles.find(x=>x.id===r.id).instructions,'Updated template');
 
+// Explicit agent permissions ('auto') are preserved when assigning a 'standard' role, clearing a role, or setting an ad-hoc label.
+const pBot = c.createBot({ name: 'CoordinatorBot', runtime: 'codex' });
+c.updateBot(pBot.id, { permissions: 'auto' });
+assert.equal(pBot.permissions, 'auto');
+c.assignRole(pBot.id, 'starter-software-engineer'); c.skills.cancelScout(pBot.id);
+assert.equal(pBot.permissions, 'auto', 'assigning a standard role does not downgrade an auto agent');
+assert.equal(pBot.role.permissions, 'auto');
+c.assignRole(pBot.id, null);
+assert.equal(pBot.permissions, 'auto', 'clearing a role keeps the agent permission mode');
+c.updateBot(pBot.id, { label: 'Team Lead' }); c.skills.cancelScout(pBot.id);
+assert.equal(pBot.permissions, 'auto', 'setting an ad-hoc label keeps auto permissions');
+c.assignRole(pBot.id, 'starter-reviewer'); c.skills.cancelScout(pBot.id);
+assert.equal(pBot.permissions, 'read-only', 'assigning an explicitly read-only role still enforces read-only');
+
 // Migration preserves old instructions/runtime/skills and performs no scout.
 const legacy=structuredClone(c.state);
 delete legacy.roles;
