@@ -46,7 +46,7 @@ function reduce(state: AppState | null, action: Action): AppState | null {
     case 'skill-sources': return { ...state, skillSources: e.sources };
     case 'settings': return { ...state, settings: e.settings };
     case 'memories': return { ...state, memoryCount: e.count };
-    case 'notify': case 'open-bot': return state;
+    case 'notify': case 'open-bot': case 'sandbox-install': return state;
   }
 }
 

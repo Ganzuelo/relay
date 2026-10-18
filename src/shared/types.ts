@@ -1,4 +1,5 @@
 // Types shared by the main process (coordinator, adapters, store) and the renderer.
+import type { SandboxActionId, SandboxChecklist, SandboxInstallEvent, SandboxInstallStart } from './sandbox';
 
 export const AVATAR_SHAPES = ['circle', 'square', 'triangle', 'diamond', 'rectangle', 'oval'] as const;
 export type AvatarShape = (typeof AVATAR_SHAPES)[number];
@@ -643,7 +644,9 @@ export type AppEvent =
   /** Main asks the window to open an agent's chat (e.g. a notification was clicked). */
   | { type: 'open-bot'; botId: string }
   /** Saved memories changed (the review list refetches). */
-  | { type: 'memories'; count: number };
+  | { type: 'memories'; count: number }
+  /** Progress of a sandbox runtime install action (setup wizard). */
+  | { type: 'sandbox-install'; event: SandboxInstallEvent };
 
 export interface ProviderTestResult { ok: boolean; detail: string; models?: string[] }
 
@@ -763,6 +766,12 @@ export interface RelayApi {
   undoMemory(botId: string, messageId: string): Promise<void>;
   /** Windows title bar overlay: the color behind the native window buttons (dimmed while a dialog is open). */
   setTitleBarColor(color: string): Promise<void>;
+  // Agent sandbox runtime (setup wizard)
+  /** Read-only dependency check. `startVms` lets Windows start the default WSL distro to check Docker inside it. */
+  getSandboxChecklist(options?: { startVms?: boolean }): Promise<SandboxChecklist>;
+  /** Starts an install action; its progress arrives as 'sandbox-install' events. A dry run unless Relay runs with RELAY_SANDBOX_INSTALL=live. */
+  runSandboxInstall(actionId: SandboxActionId): Promise<SandboxInstallStart>;
+  cancelSandboxInstall(runId: string): Promise<void>;
   onEvent(listener: (event: AppEvent) => void): () => void;
 }
 

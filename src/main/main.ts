@@ -10,6 +10,8 @@ import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intellige
 import { attachContextMenu } from './contextMenu';
 import { closeCodexServers } from './adapters/codex';
 import { importAttachments, attachmentPreview } from './attachments';
+import { SandboxService } from './sandbox/service';
+import { registerSandboxIpc } from './sandbox/ipc';
 
 // One process owns rotating OAuth credentials for each Electron profile.
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -215,6 +217,9 @@ function registerIpc() {
   handle('deleteMemory', id => coordinator.deleteMemory(id));
   handle('clearMemories', () => coordinator.clearMemories());
   handle('undoMemory', (botId, messageId) => coordinator.undoMemory(botId, messageId));
+  // Agent sandbox runtime checklist. Installs stay dry runs unless Relay was started with RELAY_SANDBOX_INSTALL=live.
+  const sandbox = new SandboxService({ mode: process.env.RELAY_SANDBOX_INSTALL === 'live' ? 'live' : 'dry-run' });
+  registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
   coordinator.onEvent(event => {
     win?.webContents.send('event', event);
     if (event.type === 'notify' && !win?.isFocused()) {

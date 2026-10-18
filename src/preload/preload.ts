@@ -93,6 +93,9 @@ const api: RelayApi = {
   clearMemories: call('clearMemories') as RelayApi['clearMemories'],
   undoMemory: call('undoMemory') as RelayApi['undoMemory'],
   setTitleBarColor: call('setTitleBarColor') as RelayApi['setTitleBarColor'],
+  getSandboxChecklist: call('getSandboxChecklist') as RelayApi['getSandboxChecklist'],
+  runSandboxInstall: call('runSandboxInstall') as RelayApi['runSandboxInstall'],
+  cancelSandboxInstall: call('cancelSandboxInstall') as RelayApi['cancelSandboxInstall'],
   onEvent(listener) {
     const fn = (_e: unknown, event: AppEvent) => listener(event);
     ipcRenderer.on('event', fn);
