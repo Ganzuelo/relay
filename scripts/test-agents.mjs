@@ -263,6 +263,25 @@ try {
     off();
   });
 
+  await check('tell_user posts a note to the user outside the folded peer run, only when answering an agent', async () => {
+    const results = [];
+    models.set(B.id, async ctx => {
+      for (let i = 0; i < 3; i++) results.push(await (await bridge(B.id)).callTool({ name: 'tell_user', arguments: { message: `Ari passed along your brief, on it #${i}` } }));
+      ctx.emit({ type: 'text-delta', text: 'Findings for Ari' });
+    });
+    models.set(A.id, async ctx => { const r = await ask(A.id, 'Bea', 'Compare sandboxes. Send me a short report.'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
+    await c.sendPrompt(A.id, '@Bea research sandboxes', [B.id]);
+    assert.match(prompts.get(B.id).prompt, /call the Relay tool tell_user/);
+    assert.equal(results[2].isError, true); assert.match(textOf(results[2]), /twice/);
+    const notes = msgs(B.id).filter(m => m.toUser);
+    assert.deepEqual(notes.map(m => [m.role, m.text, m.runId, m.peerRunOf]), [['assistant', 'Ari passed along your brief, on it #0', undefined, undefined], ['assistant', 'Ari passed along your brief, on it #1', undefined, undefined]]);
+    assert.ok(!peerRuns(msgs(B.id)).some(g => g.messages.some(m => m.toUser)), 'notes are not folded into the peer run');
+    assert.match(last(A.id, 'assistant').text, /Findings for Ari/);
+    models.set(B.id, async ctx => { results.push(await (await bridge(B.id)).callTool({ name: 'tell_user', arguments: { message: 'hi' } })); ctx.emit({ type: 'text-delta', text: 'ok' }); });
+    await c.sendPrompt(B.id, 'hello');
+    assert.equal(results[3].isError, true); assert.match(textOf(results[3]), /just reply/);
+  });
+
   await check('primary agent delegates without approval (setting on) and with approval (off)', async () => {
     c.setPrimaryAgent(A.id);
     assert.equal(c.state.settings.primaryAgentId, A.id); assert.equal(c.state.settings.primaryIntroSeen, true);

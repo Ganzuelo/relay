@@ -477,6 +477,8 @@ export interface Message {
   peerRunOf?: AgentRef & { exchangeId?: string };
   /** Incoming report: its recipient may answer the user, so this does not start a hidden peer run. */
   peerReport?: boolean;
+  /** role 'assistant': a note to the user from a turn answering another agent (tell_user), shown outside that peer run. */
+  toUser?: boolean;
   /** role 'agent': this agent asking another one. */
   exchange?: AgentExchange;
   /** role 'memory': the agent saved, changed or forgot a memory. */

@@ -47,6 +47,8 @@ interface ActiveRun {
   depth: number;
   /** notify_user calls in this run (capped so an agent can't spam notifications). */
   notifications: number;
+  /** tell_user notes in this run (capped like notifications). */
+  userNotes?: number;
   /** Agents the user @mentioned for this run; asking them needs no extra approval. */
   mentioned: Set<string>;
   /** remember/update_memory/forget_memory calls in this run (capped so one turn can't flood memory). */
@@ -532,7 +534,7 @@ export class Coordinator implements AgentToolHost {
     const i = list.findIndex(x => x.id === m.id);
     const run = this.runs.get(m.botId);
     // New run output, including notices from tool hosts that don't supply a run id. Never retag old cards.
-    if (run && m.role !== 'user' && (m.runId === run.id || (i < 0 && !m.runId))) {
+    if (run && m.role !== 'user' && !m.toUser && (m.runId === run.id || (i < 0 && !m.runId))) {
       m.runId ??= run.id;
       if (run.peerRunOf) m.peerRunOf = run.peerRunOf;
     }
@@ -1223,10 +1225,13 @@ export class Coordinator implements AgentToolHost {
       mcpUrl: this.mcp.urlFor(bot.id),
       instructions: [bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot, run), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
     } : undefined;
+    const peer = caller?.agent ?? handoff?.from;
+    // Like Grok Bot: the asked agent tells the user in its own chat what it picked up, since the peer run is folded away.
+    const pickUp = peer && relay ? ` First, call the Relay tool tell_user with one or two sentences to ${this.state.settings.userName || 'the user'} saying what ${peer.name} passed along and what you're doing (e.g. "${peer.name} passed along your brief on X, and I'm researching it now."); skip it for a quick question you can answer right away.` : '';
     let prompt = caller
-      ? `${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${this.state.settings.userName || 'the user'}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat. ${this.state.settings.userName || 'The user'} can read this chat in Relay; to get their attention, use the Relay tool notify_user.\n\n${text}`
+      ? `${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${this.state.settings.userName || 'the user'}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat, so answer them directly. ${this.state.settings.userName || 'The user'} can read this chat in Relay; to get their attention, use the Relay tool notify_user.${pickUp}\n\n${text}`
       : handoff
-        ? `${handoff.from.name}, another agent on your Relay team, handed this task off to you while working for ${this.state.settings.userName || 'the user'}. A structured task checkpoint and recent conversation excerpts have been loaded into your task context. When you finish the work, call send_report or write your final summary—Relay will deliver your report back to ${handoff.from.name}'s chat. If you need clarification from ${handoff.from.name}, you can ask them with message_agent.\n\n${text}`
+        ? `${handoff.from.name}, another agent on your Relay team, handed this task off to you while working for ${this.state.settings.userName || 'the user'}. A structured task checkpoint and recent conversation excerpts have been loaded into your task context. When you finish the work, call send_report or write your final summary—Relay will deliver your report back to ${handoff.from.name}'s chat. If you need clarification from ${handoff.from.name}, you can ask them with message_agent.${pickUp}\n\n${text}`
         : opts.report
           ? `${opts.report.name} finished the work you handed over and sent this report; ${this.state.settings.userName || 'the user'} sees it in your chat too. Act on it: answer what is yours to decide, reply to ${opts.report.name} with message_agent if they need something from you, and tell ${this.state.settings.userName || 'the user'} briefly what needs their decision.\n\n${text}`
           : text;
@@ -1389,6 +1394,24 @@ export class Coordinator implements AgentToolHost {
     return `Notified ${this.state.settings.userName || 'the user'} in the Relay notification inbox (with a desktop alert when Relay is unfocused). Don't send another for the same thing.`;
   }
 
+  /**
+   * The tell_user tool: while answering another agent, a short note to the user in this agent's own chat
+   * ("Bandit passed along your brief…"). It stays outside the folded peer run, so the user sees it.
+   */
+  tellUser(agentId: string, message: string): string {
+    const run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted) throw new Error('You can only write to the user while working on a request.');
+    if (!run.peerRunOf) throw new Error('The user is reading this chat already, so just reply.');
+    const text = message.trim().slice(0, 1000);
+    if (!text) throw new Error('Write the note.');
+    if ((run.userNotes ?? 0) >= 2) throw new Error('You already wrote to the user twice in this turn. Put anything else in your reply.');
+    run.userNotes = (run.userNotes ?? 0) + 1;
+    run.breakText?.();
+    this.putMessage({ id: randomUUID(), botId: agentId, role: 'assistant', text, createdAt: Date.now(), toUser: true });
+    const user = this.state.settings.userName || 'the user';
+    return `Posted in your chat with ${user}. Your reply still goes to ${run.peerRunOf.name}.`;
+  }
+
   // ---- Project task lists: Relay MCP tools list_project_tasks and manage_project_task ----
 
   /** The primary agent keeps project task lists; without one, any agent may. */
@@ -1512,7 +1535,7 @@ export class Coordinator implements AgentToolHost {
         `You are ${user}'s primary agent: their main point of contact on this Relay team, coordinating work with the other agents.`,
         'The other agents on your team (not you):', ...roster,
         'For requests that fit other agents\' roles, break the work into parts, delegate each part to the best-fitting agent (message_agents asks several in parallel; message_agent asks one and waits for its reply; handoff_task transfers ownership of a task asynchronously with a structured checkpoint and working folder access), then check and combine their replies into one answer.',
-        `Do work yourself when no agent fits better or delegating would only add delay. Agents can't see your chat or each other, so give each one self-contained context. Say who you delegated to.`,
+        `Do work yourself when no agent fits better or delegating would only add delay. Agents can't see your chat or each other, so give each one self-contained context. ${this.briefStyle()} Say who you delegated to.`,
         this.state.settings.primaryDelegation !== false
           ? `${user} has allowed you to delegate without asking each time.`
           : `${user} approves each delegation, so delegate only when it clearly helps.`,
@@ -1523,10 +1546,16 @@ export class Coordinator implements AgentToolHost {
     return [
       'The other agents on your Relay team (not you). You can ask them with the message_agent tool (message_agents asks several in parallel) or transfer a task asynchronously with handoff_task:',
       ...roster,
-      "When the user @mentions an agent, ask that agent and use its reply. Agents can't see your chat, so give them the context they need. Asking an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
+      `When the user @mentions an agent, ask that agent and use its reply. Agents can't see your chat, so give them the context they need. ${this.briefStyle()} Asking an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.`,
       allowedTargets.length ? `Your role is pre-authorized to message or hand off tasks to: ${allowedTargets.join(', ')}.` : '',
       this.todoInstructions(this.managesTodos(bot.id)),
     ].filter(Boolean).join('\n');
+  }
+
+  /** How an agent words a request to another agent: its own direct brief, not the user's request passed along. */
+  private briefStyle(): string {
+    const user = this.state.settings.userName || 'the user';
+    return `Write each message as your own brief to that agent: say directly what you need ("Compare X and Y…", "Send me a short summary…"), with ${user}'s goal and constraints as background, rather than passing the request along secondhand ("${user} wants…").`;
   }
 
   /** How an agent uses the project task lists; the managing agent also gets a one-line overview of each project. */

@@ -37,6 +37,7 @@ export interface AgentToolHost {
   messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
   handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, signal?: AbortSignal): Promise<string>;
   notifyUser(agentId: string, message: string): string;
+  tellUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
   sendReport(agentId: string, report: string): string;
   listProjectTodos?(agentId: string, project?: string): string;
@@ -64,7 +65,10 @@ export interface SetupToolHost {
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
 const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'handoff_task', 'manage_routine', 'use_folder']);
 
-export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
+/** How an agent words a message to another agent: its own brief, not the user's request passed along secondhand. */
+const AGENT_BRIEF_STYLE = 'Write it as your own brief to them: say directly what you need ("Compare X and Y…", "Send me a short summary…"), with the user\'s goal and constraints as background. Don\'t relay it secondhand ("Josh wants…", "The user asked me to ask you…").';
+
+export const SKILL_TOOL_NAMES =['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: (e as Error).message || String(e) }], isError: true });
@@ -144,14 +148,14 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       annotations: { readOnlyHint: true },
     }, async () => text(JSON.stringify(agents.listAgents(agentId))));
     server.registerTool('message_agent', {
-      description: "Ask another agent on your Relay team and wait for its reply. Use it when the user @mentions an agent. The other agent can't see your chat, so include the context it needs. Messaging an agent the user didn't mention asks the user for approval first.",
+      description: `Ask another agent on your Relay team and wait for its reply. Use it when the user @mentions an agent. The other agent can't see your chat, so include the context it needs. ${AGENT_BRIEF_STYLE} Messaging an agent the user didn't mention asks the user for approval first.`,
       inputSchema: {
         agent: z.string().describe('Agent name (as mentioned, without @) or id from list_agents'),
         message: z.string().describe('What you need from them, with the relevant context'),
       },
     }, async ({ agent, message }, extra) => { try { return text(await agents.messageAgent(agentId, agent, message, extra.signal)); } catch (e) { return fail(e); } });
     server.registerTool('message_agents', {
-      description: 'Ask several agents on your Relay team at once (in parallel) and wait for all their replies. Use it to split work across agents whose roles fit each part. Each message must stand on its own: the agents cannot see your chat or each other.',
+      description: `Ask several agents on your Relay team at once (in parallel) and wait for all their replies. Use it to split work across agents whose roles fit each part. Each message must stand on its own: the agents cannot see your chat or each other. ${AGENT_BRIEF_STYLE}`,
       inputSchema: {
         requests: z.array(z.object({
           agent: z.string().describe('Agent name (without @) or id from list_agents'),
@@ -161,7 +165,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     }, async ({ requests }, extra) => { try { return text(await agents.messageAgents(agentId, requests, extra.signal)); } catch (e) { return fail(e); } });
     if (agents.handoffTask) {
       server.registerTool('handoff_task', {
-        description: "Hand off a task asynchronously to another agent on your Relay team. Unlike message_agent (which blocks waiting for a reply), handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. If the receiving agent is busy, the handoff is queued and starts when they are free; when they finish, their report arrives in your chat.",
+        description: `Hand off a task asynchronously to another agent on your Relay team. Unlike message_agent (which blocks waiting for a reply), handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. If the receiving agent is busy, the handoff is queued and starts when they are free; when they finish, their report arrives in your chat. ${AGENT_BRIEF_STYLE}`,
         inputSchema: {
           agent: z.string().describe('Agent name (without @) or id from list_agents'),
           objective: z.string().describe('What the receiving agent needs to accomplish'),
@@ -177,6 +181,10 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Ping the user in the Relay notification inbox, with a desktop alert when Relay is unfocused. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
+    server.registerTool('tell_user', {
+      description: "While answering a message or task from another agent, post a short note to the user in your own chat; the rest of that turn is folded away as your conversation with the other agent. Use it when you pick up the request, saying who passed what along and what you're doing. Your reply still goes to the other agent.",
+      inputSchema: { message: z.string().describe('One or two sentences addressed to the user, e.g. "Bandit passed along your brief on X, and I\'m researching it now."') },
+    }, async ({ message }) => { try { return text(agents.tellUser(agentId, message)); } catch (e) { return fail(e); } });
     server.registerTool('send_report', {
       description: "Send your finished report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
       inputSchema: { report: z.string().describe('What you did, what is left, and any questions for that agent') },
