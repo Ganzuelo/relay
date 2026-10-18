@@ -96,6 +96,14 @@ const api: RelayApi = {
   getSandboxChecklist: call('getSandboxChecklist') as RelayApi['getSandboxChecklist'],
   runSandboxInstall: call('runSandboxInstall') as RelayApi['runSandboxInstall'],
   cancelSandboxInstall: call('cancelSandboxInstall') as RelayApi['cancelSandboxInstall'],
+  sandboxGetState: call('sandboxGetState') as RelayApi['sandboxGetState'],
+  sandboxResume: call('sandboxResume') as RelayApi['sandboxResume'],
+  sandboxDiscardRun: call('sandboxDiscardRun') as RelayApi['sandboxDiscardRun'],
+  sandboxChooseEngine: call('sandboxChooseEngine') as RelayApi['sandboxChooseEngine'],
+  sandboxSetPreferences: call('sandboxSetPreferences') as RelayApi['sandboxSetPreferences'],
+  sandboxStartVm: call('sandboxStartVm') as RelayApi['sandboxStartVm'],
+  sandboxGetCommands: call('sandboxGetCommands') as RelayApi['sandboxGetCommands'],
+  sandboxRunTest: call('sandboxRunTest') as RelayApi['sandboxRunTest'],
   onEvent(listener) {
     const fn = (_e: unknown, event: AppEvent) => listener(event);
     ipcRenderer.on('event', fn);

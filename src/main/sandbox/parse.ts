@@ -138,6 +138,37 @@ export function windowsBuild(release: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+/** Largest subordinate ID range for `user` in /etc/subuid or /etc/subgid ("josh:100000:65536"). */
+export function subIdRange(text: string, user: string): number {
+  let best = 0;
+  for (const line of text.split('\n')) {
+    const [name, , count] = line.trim().split(':');
+    if (name === user && Number(count) > best) best = Number(count);
+  }
+  return best;
+}
+
+/** Members of `group` in /etc/group ("docker:x:998:josh,ana"). */
+export function groupMembers(text: string, group: string): string[] {
+  const line = text.split('\n').find(l => l.startsWith(`${group}:`));
+  return line?.split(':')[3]?.split(',').map(s => s.trim()).filter(Boolean) ?? [];
+}
+
+/** `limactl list --json`: one JSON object per line (older Lima: one array). */
+export function parseLimaList(out: string): { name: string; status: string }[] {
+  const items: unknown[] = [];
+  const text = out.trim();
+  if (text.startsWith('[')) { try { items.push(...JSON.parse(text)); } catch { /* fall through */ } }
+  else for (const line of text.split('\n')) { try { items.push(JSON.parse(line)); } catch { /* skip noise */ } }
+  return items.flatMap(i => i && typeof i === 'object' && typeof (i as { name?: unknown }).name === 'string'
+    ? [{ name: (i as { name: string }).name, status: String((i as { status?: unknown }).status ?? '') }] : []);
+}
+
+/** "6.8.0-45-generic" → "6.8.0". */
+export function kernelVersion(release: string): string {
+  return /^(\d+\.\d+(?:\.\d+)?)/.exec(release)?.[1] ?? '0';
+}
+
 /** macOS chip from `sysctl -n machdep.cpu.brand_string` ("Apple M3 Pro"); undefined on Intel. */
 export function appleChipGeneration(brand: string): number | undefined {
   const m = /Apple M(\d+)/i.exec(brand);

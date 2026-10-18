@@ -1,5 +1,8 @@
 // Types shared by the main process (coordinator, adapters, store) and the renderer.
-import type { SandboxActionId, SandboxChecklist, SandboxInstallEvent, SandboxInstallStart } from './sandbox';
+import type {
+  SandboxActionId, SandboxChecklist, SandboxCommandPreview, SandboxEngine, SandboxInstallEvent, SandboxInstallOptions, SandboxInstallStart,
+  SandboxPreferences, SandboxResumeResult, SandboxSetupSaved, SandboxStartVmResult, SandboxTestResult,
+} from './sandbox';
 
 export const AVATAR_SHAPES = ['circle', 'square', 'triangle', 'diamond', 'rectangle', 'oval'] as const;
 export type AvatarShape = (typeof AVATAR_SHAPES)[number];
@@ -767,11 +770,30 @@ export interface RelayApi {
   /** Windows title bar overlay: the color behind the native window buttons (dimmed while a dialog is open). */
   setTitleBarColor(color: string): Promise<void>;
   // Agent sandbox runtime (setup wizard)
-  /** Read-only dependency check. `startVms` lets Windows start the default WSL distro to check Docker inside it. */
+  /** Read-only dependency check. `startVms` (Windows) first starts Relay's relay-sandbox distro, like sandboxStartVm. */
   getSandboxChecklist(options?: { startVms?: boolean }): Promise<SandboxChecklist>;
-  /** Starts an install action; its progress arrives as 'sandbox-install' events. A dry run unless Relay runs with RELAY_SANDBOX_INSTALL=live. */
-  runSandboxInstall(actionId: SandboxActionId): Promise<SandboxInstallStart>;
+  /**
+   * Starts an install action; its progress arrives as 'sandbox-install' events. A dry run unless Relay runs with
+   * RELAY_SANDBOX_INSTALL=live. Steps with `consent` (the docker group) are refused unless it's passed.
+   */
+  runSandboxInstall(actionId: SandboxActionId, options?: SandboxInstallOptions): Promise<SandboxInstallStart>;
   cancelSandboxInstall(runId: string): Promise<void>;
+  /** The saved run, reconciled (restart or sign-in → resumed; a step left running → INTERRUPTED). Null when there's none. */
+  sandboxGetState(): Promise<SandboxSetupSaved | null>;
+  /** Re-checks, marks steps detection now sees as ok, removes relaunch hooks and says which step is next. */
+  sandboxResume(): Promise<SandboxResumeResult>;
+  /** "Start over": forgets the saved run (finished installs stay). */
+  sandboxDiscardRun(): Promise<void>;
+  /** Relay's own runtime (default) or the user's Docker Desktop (only if installed; confirm its licence first). */
+  sandboxChooseEngine(engine: SandboxEngine): Promise<SandboxChecklist>;
+  /** Q4/Q5 switches, open pending a product decision: Linux rootless vs rootful-sysbox, macOS Lima vs microsandbox. */
+  sandboxSetPreferences(patch: Partial<Pick<SandboxPreferences, 'linuxMode' | 'macEngine'>>): Promise<SandboxPreferences>;
+  /** Windows "Starting Linux…": boots relay-sandbox (90 s), keeps it running while Relay is open, then checks inside. */
+  sandboxStartVm(): Promise<SandboxStartVmResult>;
+  /** The exact commands behind an action, for the consent card. */
+  sandboxGetCommands(actionId: SandboxActionId): Promise<SandboxCommandPreview>;
+  /** The final probe-box test. Only describes the commands unless installs are live. */
+  sandboxRunTest(): Promise<SandboxTestResult>;
   onEvent(listener: (event: AppEvent) => void): () => void;
 }
 

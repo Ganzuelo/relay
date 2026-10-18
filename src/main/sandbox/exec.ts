@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 export type CommandOutcome =
   | { kind: 'ok'; stdout: string; stderr: string }
@@ -9,20 +11,30 @@ export type CommandOutcome =
   | { kind: 'timeout' }
   | { kind: 'spawn-error'; message: string };
 
+export interface RunOptions { timeoutMs?: number; env?: Record<string, string> }
+
 /** Read-only probes only. Detection never writes, starts services or asks for elevation. */
 export interface ProbeHost {
   platform: NodeJS.Platform;
   arch: string;
   /** `os.release()`: kernel version on Linux/macOS, "10.0.<build>" on Windows. */
   release: string;
-  run(command: string, args: string[], timeoutMs?: number): Promise<CommandOutcome>;
+  user: string;
+  /** POSIX user id (unset on Windows). */
+  uid?: number;
+  home: string;
+  env: Record<string, string | undefined>;
+  cpus: number;
+  memBytes: number;
+  run(command: string, args: string[], options?: RunOptions): Promise<CommandOutcome>;
   exists(path: string): boolean;
   /** Readable and writable by this user (e.g. /dev/kvm group membership). */
   accessible(path: string): boolean;
   readFile(path: string): string | undefined;
+  freeBytes(path: string): number | undefined;
 }
 
-export const PROBE_TIMEOUT_MS = 6000;
+export const PROBE_TIMEOUT_MS = 10_000;
 
 /** wsl.exe answers in UTF-16LE unless WSL_UTF8=1 (newer builds only), so sniff for NUL bytes. */
 export function decodeOutput(buf: Buffer): string {
@@ -39,12 +51,12 @@ export function decodeOutput(buf: Buffer): string {
   return (utf16 ? buf.subarray(start).toString('utf16le') : buf.toString('utf8')).replace(/\0/g, '').replace(/\r\n?/g, '\n');
 }
 
-export function runCommand(command: string, args: string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<CommandOutcome> {
+export function runCommand(command: string, args: string[], options: RunOptions = {}): Promise<CommandOutcome> {
   return new Promise(resolve => {
     try {
       execFile(command, args, {
-        timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 2 << 20, encoding: 'buffer', shell: false,
-        env: { ...process.env, LC_ALL: 'C', LANG: 'C', WSL_UTF8: '1', DOCKER_CLI_HINTS: 'false' },
+        timeout: options.timeoutMs ?? PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 2 << 20, encoding: 'buffer', shell: false,
+        env: { ...process.env, LC_ALL: 'C', LANG: 'C', WSL_UTF8: '1', DOCKER_CLI_HINTS: 'false', ...options.env },
       }, (error, stdoutBuf, stderrBuf) => {
         const stdout = decodeOutput(stdoutBuf), stderr = decodeOutput(stderrBuf);
         if (!error) return resolve({ kind: 'ok', stdout, stderr });
@@ -61,12 +73,33 @@ export function runCommand(command: string, args: string[], timeoutMs = PROBE_TI
   });
 }
 
-export function systemProbeHost(platform: NodeJS.Platform, arch: string, release: string): ProbeHost {
+/** First match for `name` on PATH, by looking at files (never spawning anything). */
+export function which(host: ProbeHost, name: string): string | undefined {
+  const sep = host.platform === 'win32' ? ';' : ':';
+  const join = host.platform === 'win32' ? path.win32.join : path.posix.join;
+  for (const dir of (host.env.PATH ?? '').split(sep).filter(Boolean)) {
+    const candidate = join(dir, name);
+    if (host.exists(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+export function systemProbeHost(): ProbeHost {
   return {
-    platform, arch, release,
+    platform: process.platform, arch: process.arch, release: os.release(),
+    user: os.userInfo().username, uid: process.getuid?.(), home: os.homedir(), env: process.env,
+    cpus: os.cpus().length, memBytes: os.totalmem(),
     run: runCommand,
     exists: p => fs.existsSync(p),
     accessible: p => { try { fs.accessSync(p, fs.constants.R_OK | fs.constants.W_OK); return true; } catch { return false; } },
     readFile: p => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } },
+    freeBytes: p => {
+      try {
+        let dir = p;
+        while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+        const s = fs.statfsSync(dir);
+        return s.bavail * s.bsize;
+      } catch { return undefined; }
+    },
   };
 }

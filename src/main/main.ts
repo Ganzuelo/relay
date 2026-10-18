@@ -18,6 +18,7 @@ if (!app.requestSingleInstanceLock()) app.exit(0);
 
 let win: BrowserWindow | undefined;
 let coordinator: Coordinator;
+let sandbox: SandboxService | undefined;
 
 // One-time migration from the app's previous name. Moves the whole profile (including the
 // encryption key safeStorage needs) so Bots, chats and saved keys carry over.
@@ -218,7 +219,16 @@ function registerIpc() {
   handle('clearMemories', () => coordinator.clearMemories());
   handle('undoMemory', (botId, messageId) => coordinator.undoMemory(botId, messageId));
   // Agent sandbox runtime checklist. Installs stay dry runs unless Relay was started with RELAY_SANDBOX_INSTALL=live.
-  const sandbox = new SandboxService({ mode: process.env.RELAY_SANDBOX_INSTALL === 'live' ? 'live' : 'dry-run' });
+  sandbox = new SandboxService({
+    mode: process.env.RELAY_SANDBOX_INSTALL === 'live' ? 'live' : 'dry-run',
+    appVersion: app.getVersion(),
+    sessionId: process.env.XDG_SESSION_ID,
+    paths: {
+      userData: app.getPath('userData'),
+      resources: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
+      relaunch: app.isPackaged ? [process.execPath] : [process.execPath, app.getAppPath()],
+    },
+  });
   registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
   coordinator.onEvent(event => {
     win?.webContents.send('event', event);
@@ -269,6 +279,6 @@ let closing = false;
 app.on('before-quit', e => {
   if (closing || !coordinator) return;
   e.preventDefault(); closing = true; void coordinator.routines.close(); saveState(coordinator.state, true);
-  coordinator.cancelOpenAISignIn(); closeCodexServers();
+  coordinator.cancelOpenAISignIn(); closeCodexServers(); sandbox?.dispose();
   coordinator.connections.close().finally(() => { coordinator.closeMemory(); app.quit(); });
 });
