@@ -62,7 +62,7 @@ export interface SandboxPreferences { engine: SandboxEngine; linuxMode: SandboxL
 
 /** Raw facts about the Docker daemon Relay would use for boxes (never the user's own daemon or context). */
 export interface SandboxDockerFacts {
-  /** The daemon that was asked, e.g. "unix:///run/user/1000/docker.sock" or "relay-sandbox (WSL)". */
+  /** The daemon that was asked: the per-user rootless socket, the system socket, "relay-sandbox (WSL)" or Docker Desktop's context. */
   endpoint?: string;
   cliVersion?: string;
   serverVersion?: string;

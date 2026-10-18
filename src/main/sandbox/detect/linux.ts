@@ -74,7 +74,7 @@ async function rootless(host: ProbeHost, p: RelayPaths, prereqs: LinuxPrereqs): 
 
   return {
     inDockerGroup: false,
-    docker: { endpoint: socket ? `unix://${socket}` : undefined, ...facts(probe) },
+    docker: { ...(socket ? { endpoint: `unix://${socket}` } : {}), ...facts(probe) },
     steps: [docker, daemon, notApplicable('sysbox', 'Sysbox needs a root-run Docker, so it isn\'t used with rootless Docker (rootful-sysbox mode uses it).'), gvisorStep(runscOut, probe.info, 'your account', true)],
   };
 }
