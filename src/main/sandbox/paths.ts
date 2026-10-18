@@ -25,10 +25,11 @@ export function relayPaths(host: Pick<ProbeHost, 'platform' | 'home' | 'env' | '
   const runtimeDir = host.env.XDG_RUNTIME_DIR || (host.platform === 'linux' && host.uid !== undefined ? `/run/user/${host.uid}` : undefined);
   const share = j(host.home, '.local', 'share', 'relay');
   return {
-    stateDir: j(p.userData, 'sandbox'),
-    stateFile: j(p.userData, 'sandbox', 'setup-state.json'),
-    preferencesFile: j(p.userData, 'sandbox', 'preferences.json'),
-    cacheDir: j(p.userData, 'sandbox', 'cache'),
+    // Files Relay itself reads and writes on this machine: native path rules.
+    stateDir: path.join(p.userData, 'sandbox'),
+    stateFile: path.join(p.userData, 'sandbox', 'setup-state.json'),
+    preferencesFile: path.join(p.userData, 'sandbox', 'preferences.json'),
+    cacheDir: path.join(p.userData, 'sandbox', 'cache'),
     // macOS: bundled engines, with their state under Relay's own userData.
     limaHome: j(p.userData, 'lima'),
     limactl: j(p.resources, 'lima', 'bin', `limactl${exe}`),
