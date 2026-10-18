@@ -83,7 +83,7 @@ export function parseLimaVersion(out: string): string | undefined {
  */
 export function parseWslVersion(out: string): { wsl: string; kernel?: string } | undefined {
   const lines = out.split('\n').map(l => l.trim()).filter(Boolean);
-  const num = (l?: string) => l ? /(\d+\.\d+\.\d+(?:\.\d+)?)/.exec(l)?.[1] : undefined;
+  const num = (l?: string) => l ? /(\d+\.\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?)/.exec(l)?.[1] : undefined;
   const wsl = num(lines[0]);
   if (!wsl || /usage|--install/i.test(lines[0])) return undefined;
   return { wsl, kernel: num(lines[1]) };

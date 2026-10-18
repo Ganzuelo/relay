@@ -28,7 +28,6 @@ export class SandboxService {
   readonly mode: InstallMode;
   private host: ProbeHost;
   private listeners = new Set<(e: SandboxInstallEvent) => void>();
-  private last?: SandboxChecklist;
   private active?: { runId: string; controller: AbortController };
 
   constructor(private opts: SandboxServiceOptions = {}) {
@@ -42,8 +41,7 @@ export class SandboxService {
   }
 
   async checklist(options: Pick<DetectOptions, 'startVms'> = {}): Promise<SandboxChecklist> {
-    this.last = await detectSandbox(this.host, options);
-    return this.last;
+    return detectSandbox(this.host, options);
   }
 
   /** Starts an install action and returns at once; progress arrives as events. One at a time, since each may prompt. */
@@ -75,7 +73,7 @@ export class SandboxService {
   private async planContext(): Promise<PlanContext> {
     const platform = toPlatform(this.host.platform);
     const ctx: PlanContext = {
-      platform, arch: this.host.arch, checklist: this.last,
+      platform, arch: this.host.arch,
       user: this.opts.user ?? os.userInfo().username,
       home: this.opts.home ?? os.homedir(),
     };

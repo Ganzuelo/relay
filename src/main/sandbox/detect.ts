@@ -181,7 +181,11 @@ function dockerSteps(cliOut: CommandOutcome, infoOut: CommandOutcome | undefined
     else cli = step('docker', 'ok', true, `Docker CLI ${version} on ${where}.`, version);
   }
 
-  if (!infoOut) return { cli, daemon: step('docker-daemon', 'missing', true, 'Install Docker first.'), info: undefined, version };
+  if (!infoOut) {
+    const daemon = cliOut.kind === 'not-found' ? step('docker-daemon', 'missing', true, 'Install Docker first.')
+      : step('docker-daemon', 'error', true, 'Not checked because the Docker CLI didn\'t answer.');
+    return { cli, daemon, info: undefined, version };
+  }
   if (infoOut.kind === 'timeout' || infoOut.kind === 'not-found' || infoOut.kind === 'spawn-error') {
     return { cli, daemon: step('docker-daemon', 'error', true, `Docker engine didn't answer. ${failure(infoOut)}`), info: undefined, version };
   }

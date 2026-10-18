@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
-import type { SandboxActionId, SandboxChecklist, SandboxElevation, SandboxInstallEvent, SandboxPlatform } from '../../shared/sandbox';
+import type { SandboxActionId, SandboxElevation, SandboxInstallEvent, SandboxPlatform } from '../../shared/sandbox';
 
 export type InstallCommand =
   | { kind: 'run'; label: string; argv: string[]; elevate: boolean }
@@ -21,7 +21,6 @@ export interface PlanContext {
   user: string;
   home: string;
   linuxPackageManager?: LinuxPackageManager;
-  checklist?: SandboxChecklist;
   /** Windows: the default WSL distribution the Linux-side steps install into. */
   wslDistro?: string;
 }
@@ -161,8 +160,8 @@ export function elevate(platform: SandboxPlatform, argv: string[], scratch: { di
     case 'linux':
       return { argv: ['pkexec', ...argv], files: [] };
     case 'win32': {
-      const script = path.win32.join(scratch.dir, `relay-elevated-${scratch.id}.ps1`);
-      const logFile = path.win32.join(scratch.dir, `relay-elevated-${scratch.id}.log`);
+      const script = path.join(scratch.dir, `relay-elevated-${scratch.id}.ps1`);
+      const logFile = path.join(scratch.dir, `relay-elevated-${scratch.id}.log`);
       const [exe, ...args] = argv;
       const contents = [
         '$ErrorActionPreference = \'Continue\'',
@@ -223,6 +222,11 @@ export interface ExecuteOptions {
 }
 
 const display = (argv: string[]) => argv.map(shQuote).join(' ');
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener('abort', done, { once: true });
+  function done() { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); }
+});
 
 export async function executePlan(plan: InstallPlan, o: ExecuteOptions): Promise<void> {
   const now = o.now ?? Date.now;
@@ -241,10 +245,11 @@ export async function executePlan(plan: InstallPlan, o: ExecuteOptions): Promise
         send({ kind: 'log', stream: 'info', line: `[dry run] ${cmd.label}${cmd.elevate ? ` (asks for permission via ${elevation})` : ''}` });
         send({ kind: 'log', stream: 'info', line: `[dry run] would run: ${display(cmd.argv)}` });
         if (cmd.elevate) send({ kind: 'log', stream: 'info', line: `[dry run] as: ${display(wrapped.argv)}` });
-        if (o.dryRunDelayMs) await new Promise(r => setTimeout(r, o.dryRunDelayMs));
-        continue;
+        if (o.dryRunDelayMs) await sleep(o.dryRunDelayMs, o.signal);
+      } else {
+        await runStreaming(wrapped, cmd.elevate, o, line => send({ kind: 'log', stream: 'stdout', line }), line => send({ kind: 'log', stream: 'stderr', line }));
       }
-      await runStreaming(wrapped, cmd.elevate, o, line => send({ kind: 'log', stream: 'stdout', line }), line => send({ kind: 'log', stream: 'stderr', line }));
+      if (o.signal?.aborted) throw new Error('Cancelled.');
     }
     send({ kind: 'progress', fraction: 1, label: 'Finished' });
     send({ kind: 'done', recheck: true });
