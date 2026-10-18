@@ -10,6 +10,7 @@ import { UserAvatarPicker } from './UserAvatar';
 import { MemorySettings } from './Memory';
 import { ConnectDialog } from './ConnectApps';
 import { SkillBrowser } from './Skills';
+import { SandboxDebug } from './SandboxDebug';
 
 export type SettingsSection = 'general' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'updates';
 type Section = SettingsSection;
@@ -197,6 +198,7 @@ function Computer({ state }: { state: AppState }) {
         <p className="settings-section__note">Agents run on this computer with your own sign-in. Agents ask you before running commands or editing files.</p>
       </section>
       <div><button className="pill-button" disabled={checking} onClick={recheck}><Icon name="refresh-cw" size={14} /> {checking ? 'Checking…' : 'Check again'}</button></div>
+      {import.meta.env.DEV && <SandboxDebug />}
     </div>
   );
 }
