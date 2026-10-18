@@ -71,6 +71,7 @@ Tests run offline against fake model transports and local fixtures. They make no
 | Message queue | `npm run test:queue`, `npm run test:queue-ui` |
 | Projects and worktrees | `npm run test:projects` |
 | Guided agent setup | `npm run test:setup` |
+| Agent sandbox runtime checker | `npm run test:sandbox` |
 | File paths and mapped network drives | `npm run test:paths` |
 | Avatar motion | `npm run test:motion` |
 
@@ -90,6 +91,7 @@ src/main/        Electron main process
   sessions.ts      task sessions
   setup.ts         guided new-agent setup
   routines.ts      schedules and webhooks
+  sandbox/         agent sandbox runtime: dependency checklist, install actions, box security policy
   store.ts         JSON state and encrypted secrets
 src/preload/     the typed window.relay bridge
 src/renderer/    React UI (components, styles, lib)
@@ -112,6 +114,7 @@ assets/          app icon
 - [Message queue](docs/message-queue.md)
 - [Projects](docs/projects.md) and [Projects in the sidebar](docs/projects-sidebar.md)
 - [ChatGPT subscription isolation plan](docs/chatgpt-subscription-isolation-plan.md)
+- [Agent sandbox runtime checker](docs/sandbox-runtime.md) (setup wizard backend; prototype)
 - [Todo](docs/todo.md): outstanding work
 
 ## Status
