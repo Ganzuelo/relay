@@ -91,7 +91,7 @@ src/main/        Electron main process
   sessions.ts      task sessions
   setup.ts         guided new-agent setup
   routines.ts      schedules and webhooks
-  sandbox/         agent sandbox runtime: dependency checklist, install actions, box security policy
+  sandbox/         agent sandbox runtime: checklist, install actions, saved runs, box security policy
   store.ts         JSON state and encrypted secrets
 src/preload/     the typed window.relay bridge
 src/renderer/    React UI (components, styles, lib)
