@@ -1,9 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { AppState, Bot, Message, RelayNotification } from '../../shared/types';
+import type { AppState, Bot, RelayNotification } from '../../shared/types';
 import { api, Avatar } from '../lib/ui';
 import { Icon } from '../lib/icons';
 import { createPortal } from 'react-dom';
-import { ApprovalCard } from './ChatView';
 
 export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpenBot(id: string): void }) {
   const [open, setOpen] = useState(false);
@@ -14,10 +13,10 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
   const panelId = useId();
   const [position, setPosition] = useState({ left: 8, top: 52, maxHeight: 480 });
   const notifications = state.notifications ?? [];
-  const visible = notifications.filter(n => !n.dismissedAt).sort((a, b) =>
+  const visible = notifications.filter(n => !n.dismissedAt && (!n.approval || n.approval.status === 'pending')).sort((a, b) =>
     Number(b.approval?.status === 'pending') - Number(a.approval?.status === 'pending') || b.createdAt - a.createdAt);
   const unread = visible.filter(n => !n.readAt).length;
-  const selected = notifications.find(n => n.id === selectedId);
+  const selected = visible.find(n => n.id === selectedId);
   const bot = selected && state.bots.find(b => b.id === selected.botId);
   const select = (id: string) => {
     setSelectedId(id); setOpen(true); setError('');
@@ -25,19 +24,19 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
   };
   useEffect(() => api().onEvent(e => { if (e.type === 'open-notification') select(e.notificationId); }), []);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || selected) return;
     const positionPanel = () => {
       const anchor = bell.current?.getBoundingClientRect();
       if (!anchor) return;
-      const width = Math.min(380, window.innerWidth - 16);
+      const width = panel.current?.offsetWidth ?? Math.min(380, window.innerWidth - 16);
       const top = anchor.bottom + 8;
-      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top,
-        maxHeight: Math.max(80, Math.min(480, window.innerHeight - top - 8)) });
+      setPosition({ left: Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8)), top,
+        maxHeight: Math.max(0, Math.min(400, window.innerHeight - top - 8)) });
     };
     positionPanel();
     window.addEventListener('resize', positionPanel);
     return () => window.removeEventListener('resize', positionPanel);
-  }, [open]);
+  }, [open, selected?.id]);
   useEffect(() => {
     if (!open) return;
     const outside = (target: EventTarget | null) => target instanceof Node && !panel.current?.contains(target) && !bell.current?.contains(target);
@@ -45,13 +44,20 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
     const focus = (e: FocusEvent) => { if (outside(e.target)) setOpen(false); };
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); setOpen(false); bell.current?.focus(); }
+      if (e.key === 'Tab' && selected) {
+        const buttons = panel.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+        const first = buttons?.[0], last = buttons?.[buttons.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
+          e.preventDefault(); last?.focus();
+        } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+      }
     };
     document.addEventListener('pointerdown', down);
     document.addEventListener('focusin', focus);
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('pointerdown', down); document.removeEventListener('focusin', focus); document.removeEventListener('keydown', key); };
-  }, [open]);
-  useEffect(() => { if (open) panel.current?.focus(); }, [selectedId, open]);
+  }, [open, selected?.id]);
+  useEffect(() => { if (open) panel.current?.focus(); }, [selected?.id, open]);
   const close = () => { setOpen(false); setSelectedId(null); setError(''); bell.current?.focus(); };
   const dismiss = async (id: string) => {
     try { await api().dismissNotification(id); if (selectedId === id) setSelectedId(null); }
@@ -68,10 +74,6 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
       onOpenBot(n.botId); close();
     } catch (err) { setError((err as Error).message); }
   };
-  const message: Message | undefined = selected?.approval ? {
-    id: selected.messageId ?? selected.id, botId: selected.botId, role: 'approval', text: '',
-    createdAt: selected.createdAt, approval: selected.approval,
-  } : undefined;
   const botFor = (n: RelayNotification) => state.bots.find(b => b.id === n.botId);
   return <>
     <button ref={bell} className="icon-button icon-button--ghost notification-bell" aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
@@ -79,14 +81,12 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
       <Icon name="bell" size={18} />
       {unread > 0 && <span className="notification-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
     </button>
-    {open && createPortal(
-      <div ref={panel} id={panelId} role="dialog" aria-label={selected ? 'Review notification' : 'Notifications'} tabIndex={-1}
-        className="notifications-dropdown" style={position}>
+    {open && createPortal(<>
+      {selected && <div className="notifications-scrim" aria-hidden="true" />}
+      <div ref={panel} id={panelId} role="dialog" aria-modal={selected ? true : undefined} aria-label={selected ? 'Review notification' : 'Notifications'} tabIndex={-1}
+        className={'notifications-dropdown' + (selected ? ' notifications-modal' : '')} style={selected ? undefined : position}>
         <header className="notifications-header">
-          {selected
-            ? <button className="icon-button icon-button--ghost notifications-header__icon" aria-label="Back" title="Back" onClick={() => { setSelectedId(null); setError(''); }}><Icon name="chevron-left" size={18} /></button>
-            : <h2>Notifications</h2>}
-          {selected && <h2>{selected.approval ? 'Approval request' : 'Notification'}</h2>}
+          <h2>{selected ? selected.approval ? 'Approval request' : 'Notification' : 'Notifications'}</h2>
           <span className="notifications-header__spacer" />
           {!selected && unread > 0 && <button className="text-button notifications-mark-read" onClick={() => { void api().markNotificationRead().catch(err => setError(String(err))); }}>
             <Icon name="check" size={14} />Mark all read</button>}
@@ -98,15 +98,18 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
             <div className="notification-review__from">
               <AgentMark bot={bot} name={selected.agentName} size={20} />
               <div className="notification-review__who">
-                <span className="notification-review__name"><strong>{selected.agentName}</strong>{message && ' ' + summary(selected)}</span>
+                <span className="notification-review__name"><strong>{selected.agentName}</strong></span>
                 <time className="notification-review__time" dateTime={new Date(selected.createdAt).toISOString()} title={new Date(selected.createdAt).toLocaleString()}>{timeAgo(selected.createdAt)}</time>
               </div>
             </div>
-            {message ? <ApprovalCard key={selected.id} message={message} bot={bot ?? { id: selected.botId, name: selected.agentName }} quick /> : <p className="notification-review__title">{selected.title}</p>}
+            <p className="notification-review__title">{selected.title}</p>
+            {selected.approval && <pre className="notification-review__detail">{selected.approval.detail}</pre>}
             {!bot && <p className="notification-review__note">This agent is no longer on your team.</p>}
-            <div className="notification-review__actions">
-              {bot && <button className="text-button" onClick={() => void openChat(selected)}><Icon name="message-square" size={14} />Open chat</button>}
-              {selected.approval?.status !== 'pending' && <button className="text-button" onClick={() => void dismiss(selected.id)}><Icon name="close" size={14} />Dismiss</button>}
+            <div className="notification-review__footer">
+              {bot && <button className="icon-button icon-button--ghost" aria-label={`Open chat with ${selected.agentName}`} title="Open chat" onClick={() => void openChat(selected)}><Icon name="message-square" size={16} /></button>}
+              <span className="notifications-header__spacer" />
+              {selected.approval ? <NotificationApprovalActions key={selected.id} notification={selected} onError={setError} detailed />
+                : <button className="pill-button" onClick={() => void dismiss(selected.id)}>Dismiss</button>}
             </div>
           </div> : !visible.length ? <div className="notifications-empty">
             <span className="notifications-empty__icon"><Icon name="bell" size={20} /></span>
@@ -115,26 +118,20 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
           </div> : <ul className="notification-list">{visible.map(n => {
             const status = n.approval?.status;
             return <li key={n.id} className={'notification-row' + (!n.readAt ? ' is-unread' : '') + (status === 'pending' ? ' is-pending' : '')}>
-              <button className="notification-item" onClick={() => select(n.id)}>
+              <button className="notification-item" title={`${n.agentName} ${summary(n)}`} onClick={() => select(n.id)}>
                 <AgentMark bot={botFor(n)} name={n.agentName} size={20} />
-                <span className="notification-item__body">
-                  <span className="notification-item__line">
-                    <span className="notification-item__title"><strong>{n.agentName}</strong> {summary(n)}</span>
-                    <time className="notification-item__time" dateTime={new Date(n.createdAt).toISOString()} title={new Date(n.createdAt).toLocaleString()}>{timeAgo(n.createdAt)}</time>
-                  </span>
-                  {status && <span className={`notification-status notification-status--${status}`}>
-                    {(status === 'approved' || status === 'denied') && <Icon name={status === 'approved' ? 'check' : 'close'} size={12} />}
-                    {STATUS_LABEL[status]}
-                  </span>}
-                </span>
+                <span className="notification-item__title"><strong>{n.agentName}</strong> {summary(n)}</span>
                 {!n.readAt && <span className="notification-unread-dot" aria-label="Unread" />}
               </button>
-              {status !== 'pending' && <button className="icon-button icon-button--ghost notification-dismiss" aria-label={`Dismiss notification from ${n.agentName}`} title="Dismiss" onClick={() => void dismiss(n.id)}>
-                <Icon name="close" size={14} /></button>}
+              {status === 'pending' ? <NotificationApprovalActions notification={n} onError={setError} /> : <div className="notification-row__actions">
+                <button className="icon-button icon-button--ghost" aria-label={`Open chat with ${n.agentName}`} title="Open chat" onClick={() => void openChat(n)}><Icon name="message-square" size={16} /></button>
+                <button className="icon-button icon-button--ghost notification-dismiss" aria-label={`Dismiss notification from ${n.agentName}`} title="Dismiss" onClick={() => void dismiss(n.id)}>
+                  <Icon name="close" size={14} /></button>
+              </div>}
             </li>;
           })}</ul>}
         </div>
-      </div>
+      </div></>
     , document.body)}
   </>;
 }
@@ -147,7 +144,24 @@ function summary(n: RelayNotification) {
   return text === n.title ? `needs approval: ${text}` : text;
 }
 
-const STATUS_LABEL ={ pending: 'Needs your approval', approved: 'Approved', denied: 'Rejected', expired: 'Expired' } as const;
+function NotificationApprovalActions({ notification: n, onError, detailed = false }: { notification: RelayNotification; onError(error: string): void; detailed?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const responding = useRef(false);
+  const respond = async (approve: boolean, remember = false) => {
+    if (responding.current) return;
+    responding.current = true;
+    setBusy(true); onError('');
+    try { await api().respondApproval(n.botId, n.approval!.requestId, approve, remember); }
+    catch (err) { onError((err as Error).message); }
+    finally { responding.current = false; setBusy(false); }
+  };
+  return <div className={detailed ? 'notification-review__actions' : 'notification-row__actions'} aria-label={`Actions for ${n.agentName}`} aria-busy={busy}>
+    {detailed && <button className="pill-button" disabled={busy} onClick={() => void respond(false)}>Reject</button>}
+    {detailed && n.approval?.canRemember && <button className="pill-button" title={n.approval.rememberHint} disabled={busy} onClick={() => void respond(true, true)}>{n.approval.rememberLabel ?? 'Always allow'}</button>}
+    <button className={detailed ? 'pill-button pill-button--primary' : 'text-button'} disabled={busy} onClick={() => void respond(true)}>Approve</button>
+    {!detailed && <button className="text-button" disabled={busy} onClick={() => void respond(false)}>Reject</button>}
+  </div>;
+}
 
 /** The agent's own avatar, or its initial if the agent has left the team. */
 function AgentMark({ bot, name, size }: { bot?: Bot; name: string; size: number }) {

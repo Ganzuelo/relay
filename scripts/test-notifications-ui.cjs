@@ -27,7 +27,7 @@ async function main() {
     b.onResolve({filter:/^\.\/adapters\/codex$/},()=>({path:'codex',namespace:'peer-runtime'}));
     b.onLoad({filter:/.*/,namespace:'peer-runtime'},()=>({contents:`
       const adapter={run:async ctx=>{
-        const ok=await ctx.requestApproval({title:ctx.bot.name+' wants to run a command',detail:'Allow this offline peer action?'});
+        const ok=await ctx.requestApproval({title:ctx.bot.name+' wants to run a command to check the notification layout with a long request and verify that all of its text remains readable',detail:'Allow this offline peer action?'});
         ctx.emit({type:'text-delta',text:ok?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY'}); if(ok)globalThis.__fixtureCoordinator.notifyUser(ctx.bot.id,'Fixture ping');
       }};
       export const codexAdapter=adapter,codexChatAdapter=adapter;
@@ -63,7 +63,7 @@ async function main() {
     return r.result.value;
   };
   const click=selector=>evaluate('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');if(!el)throw Error("Missing "+'+JSON.stringify(selector)+');el.click();return true})()');
-  async function capture(label) {
+  async function capture(label, allowAppOverflow=false) {
     await delay(250);
     // Hidden/background Electron windows can throttle animation clocks; capture settled dialogs.
     await evaluate('document.querySelectorAll(".scrim,.modal,.notifications-dropdown").forEach(el=>el.getAnimations().forEach(a=>a.finish()))');
@@ -71,7 +71,9 @@ async function main() {
     fs.writeFileSync(path.join(captures,label+'.png'),Buffer.from(image.data,'base64'));
     fs.writeFileSync(path.join(captures,label+'.html'),await evaluate('document.documentElement.outerHTML'));
     const metrics=await evaluate('({font:getComputedStyle(document.body).fontFamily,viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth>innerWidth})');
-    fs.writeFileSync(path.join(captures,label+'.json'),JSON.stringify(metrics,null,2)); assert.equal(metrics.overflow,false);
+    fs.writeFileSync(path.join(captures,label+'.json'),JSON.stringify(metrics,null,2));
+    if(!allowAppOverflow) assert.equal(metrics.overflow,false);
+    assert.equal(await evaluate('(()=>{const p=document.querySelector(".notifications-dropdown");const r=p.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&p.scrollWidth<=p.clientWidth})()'),true,'notification surface fits viewport');
   }
   async function close() {const exited=new Promise(r=>electron.once('exit',r)); await Promise.race([send('Browser.close').catch(()=>{}),delay(1500)]); await Promise.race([exited,delay(5000)]);ws.close();}
   await launch();
@@ -87,15 +89,23 @@ async function main() {
   await click('.notification-bell');
   assert.equal(await evaluate('document.querySelectorAll(".notification-row").length'),1);
   assert.equal(await evaluate('document.querySelectorAll(".notification-row > .pill-button").length'),0,'pending cannot dismiss');
+  assert.equal(await evaluate('document.querySelectorAll(".notification-row .notification-dismiss").length'),0,'pending cannot dismiss');
+  assert.equal(await evaluate('[...document.querySelectorAll(".notification-row__actions button")].map(b=>b.textContent).join(",")'),'Approve,Reject');
   await capture('notifications-00-pending');
+  assert.equal(await evaluate('(()=>{const p=document.querySelector(".notifications-dropdown"),r=p.getBoundingClientRect(),a=document.querySelector(".notification-bell").getBoundingClientRect();return r.width<=380&&Math.abs(r.top-a.bottom-8)<1&&Math.abs(r.left-Math.max(8,Math.min(a.right-r.width,innerWidth-r.width-8)))<1})()'),true,'compact dropdown stays anchored to the bell');
+  assert.equal(await evaluate('(()=>{const t=document.querySelector(".notification-item__title");return t.offsetHeight>parseFloat(getComputedStyle(t).lineHeight)&&t.scrollWidth<=t.clientWidth})()'),true,'long notice wraps without clipping');
   await click('.notification-item');await wait(()=>evaluate('!!document.querySelector(".notification-review")'),'review');
   await wait(async()=>(await state()).notifications[0].readAt,'read persisted');
   assert.equal(await evaluate('document.querySelector(".notification-badge")'),null);
   await capture('notifications-01-approval');
-  await clickText('Approve');await wait(async()=>!(await pending()),'approved');
+  assert.equal(await evaluate('(()=>{const p=document.querySelector(".notifications-modal"),r=p.getBoundingClientRect();return p.getAttribute("aria-modal")==="true"&&Math.abs(r.left+r.width/2-innerWidth/2)<1&&Math.abs(r.top+r.height/2-innerHeight/2)<1})()'),true,'request modal is centered');
+  assert.equal(await evaluate('document.querySelectorAll(".notification-review .question-card, .notification-review .msg").length'),0,'no nested cards');
+  await evaluate('document.querySelector(".notification-review__actions button:last-child").focus();document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}))');
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'),'Close','modal traps keyboard focus');
+  await clickText('Close');await click('.notification-bell');
+  await clickText('Approve');await wait(async()=>!(await pending()),'approved inline');
   assert.equal((await state()).notifications[0].approval.status,'approved');
-  assert.equal(await evaluate('document.querySelectorAll(".notification-review .question-card__actions button").length'),0,'resolved actions disappear');
-  await clickText('Back');await wait(()=>evaluate('document.querySelectorAll(".notification-row").length===2'),'ping inbox');
+  await wait(()=>evaluate('document.querySelectorAll(".notification-row").length===1'),'only ping remains');
   await capture('notifications-02-inbox');
   await clickText('Close');
 
@@ -107,7 +117,16 @@ async function main() {
   await wait(()=>evaluate('!!document.querySelector(".notification-review")'),'toast opens review');
   await clickText('Reject');await wait(async()=>!(await pending()),'rejected');
   const denied=(await state()).notifications.find(n=>n.approval?.status==='denied'); assert.ok(denied);
-  await clickText('Dismiss');await wait(()=>evaluate('!document.querySelector(".notification-review")'),'dismiss returns to inbox');
+  await wait(()=>evaluate('!document.querySelector(".notification-review")'),'resolved review returns to inbox');
+  assert.equal(await evaluate('document.querySelectorAll(".notification-row.is-pending").length'),0);
+  await clickText('Close');
+
+  await start();await wait(pending,'inline rejection pending');
+  await click('.notification-bell');await clickText('Reject');
+  await wait(()=>evaluate('document.querySelectorAll(".notification-row.is-pending").length===0'),'inline rejection disappears');
+  await start();await wait(pending,'chat resolution pending');
+  await evaluate('(async()=>{const s=await window.relay.getState();const n=s.notifications.find(n=>n.approval?.status==="pending");await window.relay.respondApproval(n.botId,n.approval.requestId,true)})()');
+  await wait(()=>evaluate('document.querySelectorAll(".notification-row.is-pending").length===0'),'approval resolved elsewhere disappears');
   await clickText('Close');
 
   await start();await wait(pending,'restart pending');
@@ -115,17 +134,24 @@ async function main() {
   const restored=await state();
   assert.equal(restored.notifications.filter(n=>n.approval?.status==='pending').length,0);
   assert.ok(restored.notifications.some(n=>n.approval?.status==='expired'));
-  assert.ok(restored.notifications.find(n=>n.id===denied.id).dismissedAt);
+  assert.equal(restored.notifications.find(n=>n.id===denied.id).approval.status,'denied','resolved history persists');
   assert.ok(restored.notifications.some(n=>n.readAt));
   await click('.notification-bell');await clickText('Mark all read');
+  assert.equal(await evaluate('document.querySelectorAll(".notification-row").length'),restored.notifications.filter(n=>!n.dismissedAt&&!n.approval).length,'resolved approvals stay hidden after restart');
   await wait(()=>evaluate('!document.querySelector(".notification-badge")'),'all read');
   await send('Emulation.setDeviceMetricsOverride',{width:720,height:520,deviceScaleFactor:1,mobile:false});
   await capture('notifications-03-small');
   assert.equal(await evaluate('document.querySelector(".notifications-dropdown").getBoundingClientRect().bottom <= innerHeight'),true);
+  await start();await wait(pending,'small window approval');
+  await send('Emulation.setDeviceMetricsOverride',{width:360,height:520,deviceScaleFactor:1,mobile:false});
+  await capture('notifications-04-narrow',true); // The full app has a minimum width; verify the notification surface independently.
+  assert.equal(await evaluate('(()=>{const row=document.querySelector(".notification-row.is-pending");const title=row.querySelector(".notification-item__title").getBoundingClientRect();return [...row.querySelectorAll(".notification-row__actions button")].every(b=>{const r=b.getBoundingClientRect();return r.left>=title.right&&r.right<=innerWidth&&Math.abs((r.top+r.bottom)/2-(title.top+9))<2})})()'),true,'actions stay beside the first line of a wrapped notice');
+  await click('.notification-row.is-pending .notification-item');
+  await capture('notifications-05-narrow-modal',true);
   await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
   await wait(()=>evaluate('!document.querySelector(".notifications-dropdown")'),'Escape closes inbox');
   assert.equal(await evaluate('document.activeElement.classList.contains("notification-bell")'),true);
   await close();
-  console.log('Verified bell badge, quick approve/reject, ping inbox, read and dismiss state, desktop focus gating and click routing, restart expiry/history, small window and keyboard close. No vendor calls.');
+  console.log('Verified inline approve/reject, resolution from chat, resolved-item removal, centered modal without nested cards, modal focus trapping, ping inbox, desktop focus gating and click routing, restart history, narrow layout and keyboard close. No vendor calls.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(ws)ws.close();if(electron&&electron.exitCode===null)electron.kill();});
