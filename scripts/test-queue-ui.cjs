@@ -14,17 +14,21 @@ async function main() {
   // Real coordinator/MCP/approvals, with only the Codex runtime replaced by an offline peer fixture.
   const fixtureMain=path.join(cwd,'dist','main','queue-ui-fixture.cjs');
   await require('esbuild').build({entryPoints:[path.join(cwd,'src/main/main.ts')],outfile:fixtureMain,bundle:true,platform:'node',format:'cjs',packages:'external',plugins:[{name:'peer-runtime',setup(b){
+    b.onLoad({filter:/[\\/]src[\\/]main[\\/]main\.ts$/},args=>({contents:fs.readFileSync(args.path,'utf8')
+      .replace('  coordinator = new Coordinator();','  coordinator = new Coordinator(); globalThis.__fixtureCoordinator = coordinator;'),resolveDir:path.dirname(args.path),loader:'ts'}));
     b.onResolve({filter:/^\.\/adapters\/codex$/},()=>({path:'codex',namespace:'peer-runtime'}));
     b.onLoad({filter:/.*/,namespace:'peer-runtime'},()=>({contents:`
+      // Answers another agent in the open: a note to the user, a tool, an approval, then reply_to_agent.
       const adapter={run:async ctx=>{
-        ctx.emit({type:'text-delta',text:'PRIVATE_PEER_DRAFT'});ctx.emit({type:'text-break'});
-        ctx.emit({type:'tool',id:'peer-read',name:'Read',detail:'PRIVATE_PEER_TOOL',status:'done',output:'PRIVATE_PEER_OUTPUT'});
+        ctx.emit({type:'text-delta',text:'PEER_NOTE_FOR_USER'});ctx.emit({type:'text-break'});
+        ctx.emit({type:'tool',id:'peer-read',name:'Read',detail:'PEER_TOOL',status:'done',output:'PEER_OUTPUT'});
         const ok=await ctx.requestApproval({title:'Peer fixture approval',detail:'Allow this offline peer action?'});
-        ctx.emit({type:'text-delta',text:ok?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY'});
+        const answer=ok?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY';
+        if(/sent you this/.test(ctx.prompt))globalThis.__fixtureCoordinator.replyToAgent(ctx.bot.id,answer);else ctx.emit({type:'text-delta',text:answer});
       }};
       export const codexAdapter=adapter,codexChatAdapter=adapter;
       export const detectCodex=async()=>({available:true});
-      export const readOpenAIAccount=async()=>({signedIn:false}),signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount;
+      export const readOpenAIAccount=async()=>({signedIn:false}),signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{},closeCodexServers=()=>{};
     `,loader:'js'}));
   }}]});
   await new Promise((resolve,reject)=>{const probe=net.createServer();probe.once('error',reject);probe.listen(9237,'127.0.0.1',()=>probe.close(resolve));});
@@ -164,22 +168,22 @@ async function main() {
   await wait(async()=>(await agent()).queue.length===0&&(await agent()).status==='idle','queue drained');assert.equal(requests.length,3);
   assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT');
   await capture('queue-03-drained');
-  // A live peer run has no text/tool bubbles; Review opens real approval controls in the asked chat.
+  // A live peer run is in the open (Grok Bot): its note to the user, tools and approval show in the asked chat.
   for(const decision of ['Allow','Decline']) {
     await evaluate('void window.relay.sendPrompt("roles-test-agent","@Other Agent review this",["other-agent"])');
     await wait(async()=>(await state()).bots.find(b=>b.id==='other-agent').status==='waiting','peer approval');
     await choose('other-agent');
-    assert.equal(await evaluate('document.querySelectorAll(".bubble,.tool-card,.question-card").length'),0,'peer output and approval hidden by default');
-    assert.ok(await evaluate('document.querySelector(".transcript").textContent.includes("needs your approval")'));
-    await capture('queue-04-peer-line-'+decision.toLowerCase());
-    await click('.exchange-line__review');await wait(()=>evaluate('!!document.querySelector(".question-card__actions")'),'Review opens approval');
-    assert.deepEqual(await evaluate('[...document.querySelectorAll(".question-card__actions button")].map(b=>b.textContent)'),['Decline','Allow']);
-    await capture('queue-05-peer-review-'+decision.toLowerCase());
-    await evaluate(`[...document.querySelectorAll('.question-card__actions button')].find(b=>b.textContent===${JSON.stringify(decision)}).click()`);
+    await wait(()=>evaluate('!!document.querySelector(".question-card__actions")'),'approval shown inline');
+    assert.ok(await evaluate('[...document.querySelectorAll(".bubble")].some(b=>b.textContent.includes("PEER_NOTE_FOR_USER"))'),'the note to the user is a normal bubble');
+    assert.ok(await evaluate('[...document.querySelectorAll(".tool-card")].some(t=>t.textContent.includes("PEER_TOOL"))'),'its tools show too');
+    assert.equal(await evaluate('document.querySelectorAll(".exchange-line__review").length'),0,'no Review detour for an open run');
+    assert.deepEqual(await evaluate('[...[...document.querySelectorAll(".question-card__actions")].at(-1).querySelectorAll("button")].map(b=>b.textContent)'),['Decline','Allow']);
+    await capture('queue-04-peer-open-'+decision.toLowerCase());
+    await evaluate(`[...[...document.querySelectorAll('.question-card__actions')].at(-1).querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(decision)}).click()`);
     await wait(async()=>(await state()).bots.find(b=>b.id==='other-agent').status==='idle'&&(await agent()).status==='idle','peer decision completed');
     assert.equal((await state()).messages['other-agent'].filter(m=>m.approval).at(-1).approval.status,decision==='Allow'?'approved':'denied');
-    await evaluate('[...document.querySelectorAll(".scrim button")].find(b=>b.textContent==="Close").click()');
-    assert.equal(await evaluate('document.querySelectorAll(".bubble,.tool-card").length'),0);
+    await wait(()=>evaluate('[...document.querySelectorAll(".exchange-line__row")].at(-1).textContent.includes("Replied to")'),'reply line');
+    await capture('queue-05-peer-replied-'+decision.toLowerCase());
     await evaluate('[...document.querySelectorAll(".exchange-line__row")].at(-1).click()');
     await wait(()=>evaluate('!!document.querySelector(".pair-view")'),'live pair');
     assert.ok(await evaluate(`document.querySelector('.pair-view').textContent.includes(${JSON.stringify(decision==='Allow'?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY')})`));
@@ -190,7 +194,7 @@ async function main() {
   }
   await close();await launch();assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT','draft survives restart');
   await close();
-  const report={verified:['busy Stop + Queue','Enter queues, IME Enter and Shift Enter do not submit','inline Save/Cancel preserves unsent draft','main edit hold','Run next','navigation restores queue/draft/editor buffer','reader scroll restore','exchange lines open the pair view at the clicked message; Escape returns to the same place','legacy asked-run assistant and tool messages collapse into one line','live peer output stays hidden; Review can Allow and Decline real approvals','pair view retains request and reply; user answer stays visible','mention chip color and Backspace back to @','720x520 and reduced motion controls','FIFO auto-drain after explicit Resume','draft restart'],loopbackCalls:requests.length,vendorCalls:0,profile};
+  const report={verified:['busy Stop + Queue','Enter queues, IME Enter and Shift Enter do not submit','inline Save/Cancel preserves unsent draft','main edit hold','Run next','navigation restores queue/draft/editor buffer','reader scroll restore','exchange lines open the pair view at the clicked message; Escape returns to the same place','legacy asked-run assistant and tool messages collapse into one line','live peer run is in the open: note to the user, tools and inline Allow/Decline, then a Replied to line','pair view retains request and reply; user answer stays visible','mention chip color and Backspace back to @','720x520 and reduced motion controls','FIFO auto-drain after explicit Resume','draft restart'],loopbackCalls:requests.length,vendorCalls:0,profile};
   fs.writeFileSync(path.join(captures,'queue-verification.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(ws)ws.close();if(electron&&electron.exitCode===null)electron.kill();if(server)server.close()});

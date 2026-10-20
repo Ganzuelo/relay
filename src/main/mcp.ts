@@ -37,9 +37,8 @@ export interface AgentToolHost {
   messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
   handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, signal?: AbortSignal): Promise<string>;
   notifyUser(agentId: string, message: string): string;
-  tellUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
-  sendReport(agentId: string, report: string): string;
+  replyToAgent(agentId: string, message: string): string;
   listProjectTodos?(agentId: string, project?: string): string;
   manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null; dispatch?: boolean }): string;
 }
@@ -181,14 +180,10 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Ping the user in the Relay notification inbox, with a desktop alert when Relay is unfocused. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
-    server.registerTool('tell_user', {
-      description: "While answering a message or task from another agent, post a short note to the user in your own chat; the rest of that turn is folded away as your conversation with the other agent. Use it when you pick up the request, saying who passed what along and what you're doing. Your reply still goes to the other agent.",
-      inputSchema: { message: z.string().describe('One or two sentences addressed to the user, e.g. "Bandit passed along your brief on X, and I\'m researching it now."') },
-    }, async ({ message }) => { try { return text(agents.tellUser(agentId, message)); } catch (e) { return fail(e); } });
-    server.registerTool('send_report', {
-      description: "Send your finished report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
-      inputSchema: { report: z.string().describe('What you did, what is left, and any questions for that agent') },
-    }, async ({ report }) => { try { return text(agents.sendReport(agentId, report)); } catch (e) { return fail(e); } });
+    server.registerTool('reply_to_agent', {
+      description: "Send your answer or finished report to the agent that messaged you or handed you this task. It is the only way your words reach that agent: what you write in your chat goes to the user. Use it once you have the answer, or when the handed-over work is done; not for progress updates.",
+      inputSchema: { message: z.string().describe('Your answer, or what you did, what is left, and any questions for that agent') },
+    }, async ({ message }) => { try { return text(agents.replyToAgent(agentId, message)); } catch (e) { return fail(e); } });
     if (agents.listProjectTodos && agents.manageProjectTodo) {
       server.registerTool('list_project_tasks', {
         description: "List Relay projects' task lists: each task's id, title, status, assigned agent and notes. youManage says whether you keep the lists.",

@@ -34,7 +34,8 @@ const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
 const results = [];
-const check = async (name, fn) => { await fn(); results.push(name); console.log('ok -', name); };
+let afterEach = async () => {};
+const check = async (name, fn) => { await fn(); await afterEach(); results.push(name); console.log('ok -', name); };
 
 // ---- Shared mention parsing ----
 await check('mention query detection', () => {
@@ -121,9 +122,14 @@ const bridge = async id => {
   return clients.get(id);
 };
 const ask = async (fromId, agent, message) => (await bridge(fromId)).callTool({ name: 'message_agent', arguments: { agent, message } }, undefined, { timeout: 60000 });
+/** An asked agent answers in the open: its chat text is for the user, reply_to_agent reaches the asker. */
+const reply = async (id, message) => (await bridge(id)).callTool({ name: 'reply_to_agent', arguments: { message } });
 const textOf = r => r.content.map(x => x.text).join('');
 const msgs = id => c.state.messages[id];
 const last = (id, role) => msgs(id).filter(m => m.role === role).at(-1);
+/** An asked agent may keep working after it replied; wait for its turn to end. */
+const idle = async id => { for (let i = 0; i < 300 && c.state.bots.find(b => b.id === id)?.status === 'working'; i++) await new Promise(r => setTimeout(r, 20)); };
+afterEach = async () => { for (const b of c.state.bots) await idle(b.id); };
 /** Per-agent scripted models, keyed by agent id. */
 const models = new Map();
 const prompts = new Map();
@@ -147,22 +153,28 @@ try {
   await check('user @mention: agent asks the mentioned agent without approval', async () => {
     let got;
     models.set(A.id, async ctx => { got = await ask(A.id, 'Bea', 'What is 2+2? Context: tiny test.'); ctx.emit({ type: 'text-delta', text: `Bea says ${textOf(got)}` }); });
-    models.set(B.id, async ctx => { await new Promise(r => setTimeout(r, 50)); ctx.emit({ type: 'text-delta', text: 'Four.' }); ctx.emit({ type: 'text-break' }); ctx.emit({ type: 'text-delta', text: 'Done.' }); });
+    models.set(B.id, async ctx => { await new Promise(r => setTimeout(r, 50)); ctx.emit({ type: 'text-delta', text: 'Ada asked me a sum, Josh.' }); await reply(B.id, 'Four.'); ctx.emit({ type: 'text-delta', text: 'Done.' }); });
     approvals = [];
     await c.sendPrompt(A.id, '@Bea what is 2+2?', [B.id]);
+    await idle(B.id);
     assert.equal(got.isError, undefined);
-    assert.equal(textOf(got), 'Four.\n\nDone.');
+    assert.equal(textOf(got), 'Four.', 'only reply_to_agent reaches the asker');
     assert.equal(approvals.length, 0, 'mentioned agents need no approval');
     const userMsg = last(A.id, 'user');
     assert.deepEqual(userMsg.mentions, [{ id: B.id, name: 'Bea' }]);
     assert.match(prompts.get(A.id).prompt, /@mentioned Bea.*message_agent/s);
     assert.match(prompts.get(A.id).relay.instructions, /other agents on your Relay team \(not you\).*message_agent tool.*:\n- Dee\n- Cy\n- Bea\n/);
     const ex = last(A.id, 'agent').exchange;
-    assert.equal(ex.status, 'done'); assert.equal(ex.initiatedBy, 'user'); assert.equal(ex.reply, 'Four.\n\nDone.'); assert.equal(ex.agent.id, B.id);
+    assert.equal(ex.status, 'done'); assert.equal(ex.initiatedBy, 'user'); assert.equal(ex.reply, 'Four.'); assert.equal(ex.agent.id, B.id);
     const inbound = last(B.id, 'user');
     assert.deepEqual(inbound.fromAgent, { id: A.id, name: 'Ada' });
     assert.equal(inbound.text, 'What is 2+2? Context: tiny test.');
-    assert.match(prompts.get(B.id).prompt, /^Ada, another agent on your Relay team, is asking you this while working for Josh/);
+    assert.match(prompts.get(B.id).prompt, /^Ada, another agent on your Relay team, sent you this while working for Josh\. Josh reads this chat[\s\S]*reply_to_agent/);
+    // Bea's turn is addressed to Josh, with "Replied to Ada" where she answered, and nothing folded away.
+    assert.deepEqual(msgs(B.id).filter(m => m.runId === inbound.runId && m.role !== 'tool').map(m => [m.role, m.text]),
+      [['user', 'What is 2+2? Context: tiny test.'], ['assistant', 'Ada asked me a sum, Josh.'], ['event', 'Replied to Ada.'], ['assistant', 'Done.']]);
+    assert.deepEqual(last(B.id, 'event').agentReply, { id: A.id, name: 'Ada', exchangeId: last(A.id, 'agent').id });
+    assert.equal(c.state.bots.find(b => b.id === B.id).sessions.find(s => s.id === c.state.bots.find(b => b.id === B.id).activeSessionId).requestedBy, undefined, 'nothing owed once she replied');
     assert.equal(c.state.bots.find(b => b.id === B.id).status, 'idle');
     assert.equal(c.state.bots.find(b => b.id === B.id).unread, true, "the asked agent's chat shows unread");
     // The exchange card sits between A's own messages, in order.
@@ -170,22 +182,27 @@ try {
     assert.deepEqual(order, ['user', 'agent', 'assistant']);
   });
 
-  await check('every asked-run message is tagged and linked, including host cards and approval updates', async () => {
-    models.set(A.id, async ctx => { await ask(A.id, 'Bea', 'Tagged request'); ctx.emit({ type: 'text-delta', text: 'User answer stays visible' }); });
+  await check('an asked run stays in the open, including host cards and approval updates', async () => {
+    let got;
+    models.set(A.id, async ctx => { got = await ask(A.id, 'Bea', 'Open request'); ctx.emit({ type: 'text-delta', text: 'User answer stays visible' }); });
     models.set(B.id, async ctx => {
-      ctx.emit({ type: 'text-delta', text: 'Peer reply' }); ctx.emit({ type: 'text-break' });
+      ctx.emit({ type: 'text-delta', text: 'Ada passed along a request, Josh; checking.' }); ctx.emit({ type: 'text-break' });
       ctx.emit({ type: 'tool', id: 'tag-tool', name: 'Read', detail: 'fixture', status: 'done' });
       ctx.emit({ type: 'notice', text: 'Peer notice' });
       await ctx.requestApproval({ title: 'Peer approval', detail: 'fixture' });
       c.ui.renderUi(B.id, { title: 'Peer UI', html: '<p>fixture</p>' });
       for (const role of ['memory', 'skill']) c.putMessage({ id: 'tag-' + role, botId: B.id, role, text: 'host card', createdAt: Date.now() });
+      await reply(B.id, 'Checked.');
     });
     await c.sendPrompt(A.id, '@Bea test tags', [B.id]);
-    const inbound = last(B.id, 'user'), exchange = last(A.id, 'agent');
-    assert.ok(inbound.runId);
+    assert.equal(textOf(got), 'Checked.');
+    const inbound = last(B.id, 'user');
+    assert.ok(inbound.runId); assert.equal(inbound.peerOpen, true); assert.equal(inbound.peerRunOf, undefined);
     const turn = msgs(B.id).filter(m => m.runId === inbound.runId);
     assert.deepEqual(new Set(turn.map(m => m.role)), new Set(['user', 'assistant', 'tool', 'event', 'approval', 'ui', 'memory', 'skill']));
-    for (const m of turn) assert.deepEqual(m.peerRunOf, { id: A.id, name: 'Ada', exchangeId: exchange.id });
+    for (const m of turn) assert.equal(m.peerRunOf, undefined);
+    const group = peerRuns(msgs(B.id)).find(g => g.anchor.id === inbound.id);
+    assert.deepEqual(group.messages.map(m => m.id), [inbound.id], 'only the request is a "Message from" line');
     assert.equal(last(B.id, 'approval').approval.status, 'approved');
     assert.equal(last(A.id, 'assistant').peerRunOf, undefined);
   });
@@ -193,7 +210,7 @@ try {
   await check('agent-initiated message needs approval; decline blocks it', async () => {
     let got; let bRan = false;
     models.set(A.id, async () => { got = await ask(A.id, 'Bea', 'Unprompted question'); });
-    models.set(B.id, async ctx => { bRan = true; ctx.emit({ type: 'text-delta', text: 'hi' }); });
+    models.set(B.id, async () => { bRan = true; await reply(B.id, 'hi'); });
     approve = false; approvals = [];
     const before = msgs(B.id).length;
     await c.sendPrompt(A.id, 'do something');
@@ -216,7 +233,7 @@ try {
     assert.equal(last(A.id, 'agent').exchange.status, 'error');
     release(); await bRun;
     // A asks B, B tries to ask A back (A is running): refused, B answers anyway.
-    models.set(B.id, async ctx => { const back = await ask(B.id, 'Ada', 'loop?'); ctx.emit({ type: 'text-delta', text: back.isError ? `couldn't: ${textOf(back)}` : 'looped' }); });
+    models.set(B.id, async () => { const back = await ask(B.id, 'Ada', 'loop?'); await reply(B.id, back.isError ? `couldn't: ${textOf(back)}` : 'looped'); });
     await c.sendPrompt(A.id, '@Bea hi', [B.id]);
     assert.match(textOf(got), /^couldn't: .*busy/);
   });
@@ -224,8 +241,8 @@ try {
   await check('depth limit: user -> A -> B -> C, C cannot ask further', async () => {
     let deep;
     models.set(A.id, async ctx => { const r = await ask(A.id, 'Bea', 'step 1'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
-    models.set(B.id, async ctx => { const r = await ask(B.id, 'Cy', 'step 2'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
-    models.set(C.id, async ctx => { deep = await ask(C.id, 'Dee', 'step 3'); ctx.emit({ type: 'text-delta', text: 'C answered itself' }); });
+    models.set(B.id, async () => { const r = await ask(B.id, 'Cy', 'step 2'); await reply(B.id, textOf(r)); });
+    models.set(C.id, async () => { deep = await ask(C.id, 'Dee', 'step 3'); await reply(C.id, 'C answered itself'); });
     approvals = [];
     await c.sendPrompt(A.id, '@Bea go', [B.id]);
     assert.equal(deep.isError, true); assert.match(textOf(deep), /Answer it yourself/);
@@ -251,10 +268,10 @@ try {
   await check('notify_user pings the user, needs a run, and is capped', async () => {
     const pings = []; const off = c.onEvent(e => { if (e.type === 'notify') pings.push(e); });
     const results = [];
-    models.set(B.id, async () => { for (let i = 0; i < 4; i++) results.push(await (await bridge(B.id)).callTool({ name: 'notify_user', arguments: { message: `Hi Josh  #${i}` } })); });
+    models.set(B.id, async () => { for (let i = 0; i < 4; i++) results.push(await (await bridge(B.id)).callTool({ name: 'notify_user', arguments: { message: `Hi Josh  #${i}` } })); await reply(B.id, 'Pinged.'); });
     models.set(A.id, async ctx => { const r = await ask(A.id, 'Bea', 'please ping Josh'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
     await c.sendPrompt(A.id, '@Bea ping me', [B.id]);
-    assert.match(prompts.get(B.id).prompt, /Josh can read this chat in Relay; to get their attention, use the Relay tool notify_user/);
+    assert.match(prompts.get(B.id).prompt, /To get Josh's attention, use the Relay tool notify_user/);
     assert.deepEqual(pings.map(p => [p.botId, p.title, p.body]), [[B.id, 'Bea', 'Hi Josh #0'], [B.id, 'Bea', 'Hi Josh #1'], [B.id, 'Bea', 'Hi Josh #2']]);
     assert.equal(results[3].isError, true); assert.match(textOf(results[3]), /already sent 3/);
     assert.ok(msgs(B.id).some(m => m.role === 'event' && m.text === 'Bea sent you a notification: Hi Josh #0'));
@@ -263,23 +280,29 @@ try {
     off();
   });
 
-  await check('tell_user posts a note to the user outside the folded peer run, only when answering an agent', async () => {
-    const results = [];
-    models.set(B.id, async ctx => {
-      for (let i = 0; i < 3; i++) results.push(await (await bridge(B.id)).callTool({ name: 'tell_user', arguments: { message: `Ari passed along your brief, on it #${i}` } }));
-      ctx.emit({ type: 'text-delta', text: 'Findings for Ari' });
-    });
-    models.set(A.id, async ctx => { const r = await ask(A.id, 'Bea', 'Compare sandboxes. Send me a short report.'); ctx.emit({ type: 'text-delta', text: textOf(r) }); });
+  await check("an asked agent that ends its turn without replying isn't read as answering; its later reply arrives", async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    let got; const aPrompts = [];
+    models.set(A.id, async ctx => { aPrompts.push(ctx.prompt); if (aPrompts.length === 1) got = await ask(A.id, 'Bea', 'Compare sandboxes. Send me a short report.'); });
+    models.set(B.id, async ctx => ctx.emit({ type: 'text-delta', text: "Ada passed along your brief on sandboxes, Josh. I'll research it." }));
     await c.sendPrompt(A.id, '@Bea research sandboxes', [B.id]);
-    assert.match(prompts.get(B.id).prompt, /call the Relay tool tell_user/);
-    assert.equal(results[2].isError, true); assert.match(textOf(results[2]), /twice/);
-    const notes = msgs(B.id).filter(m => m.toUser);
-    assert.deepEqual(notes.map(m => [m.role, m.text, m.runId, m.peerRunOf]), [['assistant', 'Ari passed along your brief, on it #0', undefined, undefined], ['assistant', 'Ari passed along your brief, on it #1', undefined, undefined]]);
-    assert.ok(!peerRuns(msgs(B.id)).some(g => g.messages.some(m => m.toUser)), 'notes are not folded into the peer run');
-    assert.match(last(A.id, 'assistant').text, /Findings for Ari/);
-    models.set(B.id, async ctx => { results.push(await (await bridge(B.id)).callTool({ name: 'tell_user', arguments: { message: 'hi' } })); ctx.emit({ type: 'text-delta', text: 'ok' }); });
+    assert.equal(got.isError, true); assert.match(textOf(got), /finished their turn without replying yet/);
+    const card = () => msgs(A.id).filter(m => m.exchange?.agent.id === B.id).at(-1).exchange;
+    assert.equal(card().status, 'running', "the words to Josh weren't passed off as her answer");
+    // Josh nudges Bea; her later reply_to_agent reaches Ada's chat as a report.
+    let instructions;
+    models.set(B.id, async ctx => { instructions = ctx.relay.instructions; await reply(B.id, 'Sysbox for Docker-in-a-box.'); ctx.emit({ type: 'text-delta', text: 'Sent Ada the report.' }); });
+    await c.sendPrompt(B.id, 'Go ahead and send Ada the report.');
+    assert.match(instructions, /Ada handed you this task and is waiting for your report.*reply_to_agent/);
+    assert.equal(card().status, 'done'); assert.equal(card().reply, 'Sysbox for Docker-in-a-box.');
+    assert.deepEqual(msgs(B.id).filter(m => m.agentReply).at(-1).text, 'Sent the report to Ada.');
+    await until(() => aPrompts.length === 2 && c.state.bots.find(b => b.id === A.id).status !== 'working');
+    assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Sysbox for Docker-in-a-box\.$/);
+    // With nobody waiting, reply_to_agent says so.
+    let refused;
+    models.set(B.id, async () => { refused = await reply(B.id, 'anyone?'); });
     await c.sendPrompt(B.id, 'hello');
-    assert.equal(results[3].isError, true); assert.match(textOf(results[3]), /just reply/);
+    assert.equal(refused.isError, true); assert.match(textOf(refused), /No agent is waiting/);
   });
 
   await check('primary agent delegates without approval (setting on) and with approval (off)', async () => {
@@ -288,7 +311,7 @@ try {
     assert.throws(() => c.deleteBot(A.id), /Choose a different primary agent/);
     let got;
     models.set(A.id, async () => { got = await ask(A.id, 'Cy', 'Handle the research part'); });
-    models.set(C.id, async ctx => ctx.emit({ type: 'text-delta', text: 'research done' }));
+    models.set(C.id, async () => { await reply(C.id, 'research done'); });
     approvals = [];
     await c.sendPrompt(A.id, 'plan the launch');
     assert.equal(approvals.length, 0); assert.equal(textOf(got), 'research done');
@@ -309,7 +332,7 @@ try {
 
   await check('message_agents runs requests in parallel and reports each outcome', async () => {
     const live = new Set(); let overlap = 0;
-    const worker = label => async ctx => { live.add(ctx.bot.id); overlap = Math.max(overlap, live.size); await new Promise(r => setTimeout(r, 120)); live.delete(ctx.bot.id); ctx.emit({ type: 'text-delta', text: `${label} done` }); };
+    const worker = label => async ctx => { live.add(ctx.bot.id); overlap = Math.max(overlap, live.size); await new Promise(r => setTimeout(r, 120)); live.delete(ctx.bot.id); await reply(ctx.bot.id, `${label} done`); };
     models.set(B.id, worker('design')); models.set(C.id, worker('research'));
     let release; const blocked = new Promise(r => { release = r; });
     models.set(D.id, async () => { await blocked; });
@@ -400,7 +423,7 @@ try {
       setTimeout(() => runtime.close(), 150);
       timedOut = await runtime.callTool({ name: 'message_agent', arguments: { agent: 'Bea', message: 'Build the sidebar' } }).catch(e => e);
     });
-    models.set(B.id, async ctx => { bSignal = ctx.signal; await new Promise(r => setTimeout(r, 600)); ctx.emit({ type: 'text-delta', text: 'Built it. Two questions for Ada.' }); });
+    models.set(B.id, async ctx => { bSignal = ctx.signal; await new Promise(r => setTimeout(r, 600)); await reply(B.id, 'Built it. Two questions for Ada.'); ctx.emit({ type: 'text-delta', text: 'Sidebar built, Josh.' }); });
     approvals = [];
     await c.sendPrompt(A.id, '@Bea build the sidebar', [B.id]);
     assert.ok(timedOut instanceof Error, "the dropped call failed on the runtime side");
@@ -411,13 +434,13 @@ try {
     const card = msgs(A.id).filter(m => m.exchange?.agent.id === B.id).at(-1).exchange;
     assert.equal(card.status, 'done'); assert.equal(card.reply, 'Built it. Two questions for Ada.');
     assert.deepEqual(msgs(A.id).filter(m => m.role === 'user').at(-1).fromAgent, { id: B.id, name: 'Bea' });
-    assert.equal(last(B.id, 'event').text, 'Sent the report to Ada.');
+    assert.equal(msgs(B.id).filter(m => m.agentReply).at(-1).text, 'Sent the report to Ada.');
     const bBot = c.state.bots.find(b => b.id === B.id);
     assert.equal(bBot.sessions.find(s => s.id === bBot.activeSessionId).requestedBy, undefined, 'nothing owed after delivery');
     await until(() => c.state.bots.find(b => b.id === A.id).status !== 'working');
   });
 
-  await check('handoffs: after a stop, the user resumes the asked agent and send_report reaches the asker', async () => {
+  await check('handoffs: after a stop, the user resumes the asked agent and reply_to_agent reaches the asker', async () => {
     const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
     // Bea's run dies mid-handoff (here: a runtime error), so her task still owes Ada a report.
     models.set(A.id, async () => { await ask(A.id, 'Bea', 'Build the page'); });
@@ -425,12 +448,12 @@ try {
     await c.sendPrompt(A.id, '@Bea build the page', [B.id]);
     const card = () => msgs(A.id).filter(m => m.exchange?.agent.id === B.id).at(-1);
     assert.equal(card().exchange.status, 'error');
-    // While Ada waits on a reply, send_report is refused (the reply already goes back).
-    let refused;
-    models.set(A.id, async () => { await ask(A.id, 'Bea', 'Quick question'); });
-    models.set(B.id, async ctx => { refused = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'x' } })); ctx.emit({ type: 'text-delta', text: 'ok' }); });
-    await c.sendPrompt(A.id, '@Bea quick', [B.id]);
-    assert.match(refused, /waiting on this reply/);
+    // While Ada waits on a reply, reply_to_agent answers that ask straight away.
+    let answered, quick;
+    models.set(A.id, async () => { quick = await ask(A.id, 'Bea', 'Quick question'); });
+    models.set(B.id, async ctx => { answered = textOf(await reply(B.id, 'Quick answer')); ctx.emit({ type: 'text-delta', text: 'ok' }); });
+    await c.sendPrompt(A.id, '@Bea quick', [B.id]); await idle(B.id);
+    assert.match(answered, /^Sent to Ada\. Anything you write now goes to Josh/); assert.equal(textOf(quick), 'Quick answer');
     // That answered ask cleared the debt; hand the page over again and let it fail.
     models.set(A.id, async () => { await ask(A.id, 'Bea', 'Build the page'); });
     models.set(B.id, async () => { throw new Error('connection closed'); });
@@ -445,16 +468,16 @@ try {
       instructions = ctx.relay.instructions;
       ctx.emit({ type: 'text-delta', text: 'Writing the report.' }); ctx.emit({ type: 'text-break' });
       ctx.emit({ type: 'tool', id: 'report-read', name: 'Read', detail: 'report', status: 'done' });
-      assert.equal(last(B.id, 'assistant').peerRunOf, undefined, "a turn the user started stays visible until it's a report");
-      sent = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'Page built.' } }));
+      sent = textOf(await reply(B.id, 'Page built.'));
       ctx.emit({ type: 'text-delta', text: 'Done, Josh. Report sent to Ada.' });
     });
     await c.sendPrompt(B.id, 'You can continue now.');
-    assert.match(instructions, /Ada handed you this task and is waiting for your report.*send_report/);
+    assert.match(instructions, /Ada handed you this task and is waiting for your report.*reply_to_agent/);
     assert.match(sent, /^Delivered to Ada/);
     assert.equal(card().exchange.status, 'done'); assert.equal(card().exchange.reply, 'Page built.');
     const reportRun = last(B.id, 'assistant').runId;
-    assert.ok(msgs(B.id).filter(m => m.runId === reportRun && m.role !== 'user').every(m => m.peerRunOf?.id === A.id), 'the whole report-writing turn stays hidden');
+    assert.ok(msgs(B.id).filter(m => m.runId === reportRun).every(m => !m.peerRunOf), 'the report-writing turn stays visible');
+    assert.ok(!peerRuns(msgs(B.id)).some(g => g.messages.some(m => m.runId === reportRun)));
     await new Promise(r => setTimeout(r, 50));
     assert.equal(aPrompts.length, 1, 'the report waits while Ada is busy');
     releaseA(); await aBusy;
@@ -496,8 +519,8 @@ try {
       composing = phase(D.id);
       ctx.emit({ type: 'text-delta', text: textOf(r) });
     });
-    models.set(B.id, async ctx => { await beaGate; ctx.emit({ type: 'text-delta', text: 'B done' }); });
-    models.set(C.id, async ctx => { await ctx.requestApproval({ title: 'Cy wants to run a command', detail: 'npm test' }); ctx.emit({ type: 'text-delta', text: 'C done' }); });
+    models.set(B.id, async () => { await beaGate; await reply(B.id, 'B done'); });
+    models.set(C.id, async ctx => { await ctx.requestApproval({ title: 'Cy wants to run a command', detail: 'npm test' }); await reply(C.id, 'C done'); });
     const beaActivity = bot(B.id).lastActivityAt;
     holdApprovals = true; approvals = [];
     const run = c.sendPrompt(D.id, '@Bea @Cy split this', [B.id, C.id]);
@@ -519,6 +542,7 @@ try {
     releaseBea(); await run;
     assert.equal(composing.kind, 'working', 'after the replies the asker is composing again, not checking');
     assert.equal(bot(D.id).waitingOn, undefined);
+    await idle(B.id);
     assert.ok(bot(B.id).lastActivityAt > beaActivity, 'it moves when it finishes');
     assert.equal(bot(D.id).lastRun.outcome, 'done');
     // Stops and errors are recorded, so avatars don't celebrate them.
@@ -665,7 +689,8 @@ try {
     models.set(A.id, async ctx => { aReportSeen = ctx.prompt; ctx.emit({ type: 'text-delta', text: 'Reviewed Bea report.' }); });
     models.set(B.id, async ctx => {
       bHandoffCtx = ctx;
-      ctx.emit({ type: 'text-delta', text: 'Callback route and PKCE tests are complete.' });
+      ctx.emit({ type: 'text-delta', text: 'Picked up the PKCE callback from Ada, Josh.' });
+      await reply(B.id, 'Callback route and PKCE tests are complete.');
     });
     releaseB();
     await bInitialRun;
@@ -674,6 +699,10 @@ try {
     assert.ok(bHandoffCtx.writableFolders().includes(sharedDir), 'Bea inherited writable folder access without an approval prompt');
     assert.match(bHandoffCtx.bot.instructions, /Implement OAuth PKCE callback[\s\S]*Use S256 challenge method/, 'checkpoint injected into Bea session context');
     assert.match(aReportSeen, /Bea finished the work you handed over and sent this report/);
+    assert.match(bHandoffCtx.prompt, /handed this task off to you[\s\S]*reply_to_agent/);
+    const handoffRequest = msgs(B.id).filter(m => m.role === 'user' && m.fromAgent?.id === A.id).at(-1);
+    assert.equal(handoffRequest.peerOpen, true, 'the handed-off turn is in the open');
+    assert.ok(msgs(B.id).some(m => m.role === 'assistant' && m.text === 'Picked up the PKCE callback from Ada, Josh.' && !m.peerRunOf));
   });
 
   await check('RoleTemplate.handoffTargets pre-authorizes message_agent and handoff_task without approval prompts', async () => {
@@ -683,7 +712,7 @@ try {
     c.assignRole(C.id, devRole.id);
     c.assignRole(B.id, qaRole.id);
     approvals = [];
-    models.set(B.id, async ctx => ctx.emit({ type: 'text-delta', text: 'QA passed all checks' }));
+    models.set(B.id, async () => { await reply(B.id, 'QA passed all checks'); });
     let msgReply;
     models.set(C.id, async ctx => {
       msgReply = await ask(C.id, 'Bea', 'Can you smoke-test the build?');

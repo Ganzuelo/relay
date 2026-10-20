@@ -208,6 +208,7 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
     case 'assistant':
       return <div className="msg msg--bot" role="article"><div onContextMenu={e => { if (!m.streaming) onMenu(m, e); }} className={'bubble bubble--bot' + (m.streaming ? ' is-streaming' : '')}><Markdown text={m.text} /></div></div>;
     case 'event':
+      if (m.agentReply) return <ReplyLine message={m} bot={bot} state={state} onOpenPair={onOpenPair} />;
       return <div className="event-line">{m.text}</div>;
     case 'error':
       return <div className="msg msg--bot"><div className="bubble bubble--error"><Icon name="close" size={12} /> {m.text}</div></div>;
@@ -238,7 +239,7 @@ const RELAY_TOOL_LABELS: Record<string, string> = {
   list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked extensions', list_app_tools: 'Discovered extension tools', call_app_tool: 'Used an extension',
   recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
   list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
-  list_skill_catalog: 'Browsed skills', handoff_task: 'Handed off task',
+  list_skill_catalog: 'Browsed skills', handoff_task: 'Handed off task', reply_to_agent: "Couldn't reply to the agent",
 };
 function displayTool(t: NonNullable<Message['tool']>) {
   const relay = t.name.match(/^(?:mcp__relay__|relay · )(\w+)$/);
@@ -363,6 +364,24 @@ function PeerLine({ message: m, bot, state, onOpenPair, run, active = false }: {
         {approvals.length ? approvals.map(x => <ApprovalCard key={x.id} message={x} bot={bot} />) : <p>No approvals waiting.</p>}
         <button className="pill-button" onClick={() => setReview(false)}>Close</button>
       </Modal>, document.body)}
+    </div>
+  );
+}
+
+/** "Replied to ● X" in the chat of an agent that answered X's request (reply_to_agent or a later report). */
+function ReplyLine({ message: m, bot, state, onOpenPair }: { message: Message; bot: Bot; state: AppState; onOpenPair(peer: AgentRef, focus?: string): void }) {
+  const to = m.agentReply!;
+  const name = state.bots.find(b => b.id === to.id)?.name ?? to.name;
+  const open = () => onOpenPair(to, to.exchangeId ? to.exchangeId + ':reply'
+    : pairFocus(pairHistory(state.messages, { id: bot.id, name: bot.name }, to), bot.id, m.createdAt));
+  return (
+    <div className="exchange-line">
+      <div className="exchange-line__group">
+        <button className="exchange-line__row" onClick={open} aria-label={`Replied to ${name}. Open the conversation between ${bot.name} and ${name}`}>
+          <span>Replied to</span><LineAgent state={state} agent={to} />
+          <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
+        </button>
+      </div>
     </div>
   );
 }

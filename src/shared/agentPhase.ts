@@ -94,7 +94,10 @@ export interface PeerRun {
   outgoing: boolean;
 }
 
-/** Group explicit peer output, or old transcripts from a fromAgent request to the next user/task boundary. */
+/**
+ * Group explicit peer output, or old transcripts from a fromAgent request to the next user/task boundary. A request
+ * answered in the open (`peerOpen`) is a group of just itself.
+ */
 export function peerRuns(messages: Message[]): PeerRun[] {
   const groups: PeerRun[] = [];
   const byRun = new Map<string, PeerRun>();
@@ -116,6 +119,8 @@ export function peerRuns(messages: Message[]): PeerRun[] {
       if (m.fromAgent && !isReport(m)) {
         const group: PeerRun = { anchor: m, peer: m.peerRunOf ?? m.fromAgent, messages: [m], outgoing: false };
         groups.push(group);
+        // Answered in the open: only the request is a "Message from" line; the turn shows in the chat.
+        if (m.peerOpen) continue;
         if (m.runId) byRun.set(m.runId, group);
         else legacy = group;
       }

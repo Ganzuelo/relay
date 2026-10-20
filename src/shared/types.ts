@@ -473,12 +473,17 @@ export interface Message {
   mentions?: AgentRef[];
   /** A request from another agent (role 'user' in this agent's chat). */
   fromAgent?: AgentRef;
-  /** All output of a turn answering another agent (also set retrospectively by send_report). */
+  /** All output of a folded turn answering another agent (runtimes without Relay's tools, and older transcripts). */
   peerRunOf?: AgentRef & { exchangeId?: string };
   /** Incoming report: its recipient may answer the user, so this does not start a hidden peer run. */
   peerReport?: boolean;
-  /** role 'assistant': a note to the user from a turn answering another agent (tell_user), shown outside that peer run. */
-  toUser?: boolean;
+  /**
+   * A request from another agent answered in the open (as in Grok Bot): the turn shows in the chat, addressed to the
+   * user, and the answer goes back with reply_to_agent.
+   */
+  peerOpen?: boolean;
+  /** role 'event': this agent replied to another agent's request (reply_to_agent, or a report delivered later). */
+  agentReply?: AgentRef & { exchangeId?: string };
   /** role 'agent': this agent asking another one. */
   exchange?: AgentExchange;
   /** role 'memory': the agent saved, changed or forgot a memory. */
