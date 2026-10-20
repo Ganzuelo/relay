@@ -106,7 +106,7 @@ await c.sendPrompt(e.id,'Hello');
 assert.doesNotMatch(calls.at(-1).bot.instructions+calls.at(-1).recoveryContext,/GPT-6/);
 assert.match(calls.at(-1).bot.instructions,/running in Relay on Claude Code \(default model\)/);
 assert.match(calls.at(-1).bot.instructions,new RegExp(`Your name is ${e.name}\\b`));
-assert.match(calls.at(-1).bot.instructions,/Don't sign your messages/);assert.doesNotMatch(calls.at(-1).bot.instructions,/sign as yourself/);
+assert.match(calls.at(-1).bot.instructions,/Don't sign your messages/);assert.match(calls.at(-1).bot.instructions,/first person[\s\S]*never about yourself by name in the third person/);assert.doesNotMatch(calls.at(-1).bot.instructions,/sign as yourself/);
 assert.match(calls.at(-1).bot.instructions,/different runtime or model in earlier tasks/);
 assert.match(calls.at(-1).bot.instructions,/Keep this objective/);assert.match(calls.at(-1).bot.instructions,/Engine notes/);
 c.switchTask(e.id,codexTask);

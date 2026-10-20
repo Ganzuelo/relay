@@ -2013,7 +2013,7 @@ function permissionInstructions(permissions: PermissionMode | undefined): string
 function engineInstructions(bot: Bot, state: AppState): string {
   const current = engineOf(configuration(bot, state));
   const switched = bot.sessions?.some(s => engineOf(s.configuration) !== current);
-  return [`Your name is ${bot.name}${bot.label ? `, the ${bot.label}` : ''} on ${state.settings.userName ? `${state.settings.userName}'s` : 'the user\'s'} Relay team; when you mention yourself, use this name. Don't sign your messages: Relay already shows who wrote each one.`,
+  return [`Your name is ${bot.name}${bot.label ? `, the ${bot.label}` : ''} on ${state.settings.userName ? `${state.settings.userName}'s` : 'the user\'s'} Relay team. Speak as yourself in the first person ("I'll look into it", "I sent Ada the report"), never about yourself by name in the third person; use your name only to introduce yourself or when asked who you are. Don't sign your messages: Relay already shows who wrote each one.`,
     `You are running in Relay on ${engineLabel(bot)}.`,
     switched ? 'This agent used a different runtime or model in earlier tasks. Anything said there about which model you are no longer applies.' : ''].filter(Boolean).join(' ');
 }
