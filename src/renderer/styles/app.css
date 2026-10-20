@@ -1381,23 +1381,6 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .notification-error { margin: 6px 10px; padding: 8px 10px; border-radius: 8px; background: var(--sand-bg-danger-secondary); color: var(--sand-text-danger-primary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .notifications-dropdown { animation: none; } }
 
-/* Completed tool cards rest in a physical pile; the top keeps the original card face. */
-.tool-deck { width: fit-content; min-width: 240px; max-width: min(660px, 89%); margin: 5px 0 14px; }
-.tool-deck__pile { position: relative; isolation: isolate; padding-top: 3px; }
-.tool-deck__back { position: absolute; inset: 3px 0 0; border-radius: 12px; background: var(--sand-bg-quaternary); border: 1px solid var(--hairline-strong); pointer-events: none; transform-origin: center; }
-.tool-deck__back--far { z-index: -2; transform: translate(3px, 12px) rotate(1.2deg); background: var(--sand-bg-secondary); box-shadow: 0 5px 10px #0004; }
-.tool-deck__back--near { z-index: -1; transform: translate(-2px, 6px) rotate(-0.65deg); box-shadow: 0 2px 5px #0005; }
-.tool-deck__pile > .msg { padding: 0; }
-.tool-deck .tool-card { width: 100%; max-width: none; }
-.tool-deck__pile .tool-card { box-shadow: inset 0 0 0 0.5px var(--hairline-strong), 0 3px 9px #0005; }
-.tool-deck__count { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--sand-bg-secondary); color: var(--sand-text-secondary); font-size: 11px; line-height: 17px; font-variant-numeric: tabular-nums; }
-.tool-deck__collapse { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 9px 4px; color: var(--sand-text-tertiary); font-size: 11px; }
-.tool-deck__collapse:hover { color: var(--sand-text-primary); }
-.tool-deck__spread { display: flex; flex-direction: column; gap: 7px; padding-left: 8px; border-left: 1px solid var(--hairline-strong); }
-.tool-deck__spread > .msg { padding: 0; }
-.tool-deck__spread .tool-card { box-shadow: inset 0 0 0 0.5px var(--hairline-strong), 0 2px 5px #0003; }
-.tool-deck button:focus-visible { outline: 2px solid var(--sand-bg-accent-bright); outline-offset: 2px; }
-
 /* ---------- Native Intelligent UI cards: show_table and show_form ---------- */
 .data-card { width: min(720px, 100%); border-radius: 18px; overflow: hidden; background: #161616; box-shadow: inset 0 0 0 0.909px var(--hairline-strong); }
 .data-table__scroll { max-height: 420px; overflow: auto; }

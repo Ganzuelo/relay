@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import type { AgentRef, AppState, Attachment, Bot, Message } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
-import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
@@ -125,16 +124,11 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   const anchors = new Map(runs.map(r => [r.anchor.id, r]));
   const activePeerRun = runs.find(r => r.messages.some(m => m.id === last?.id));
   let prevTs = 0;
-  const entries = toolStacks(messages.filter(m => !hidden.has(m.id) || anchors.has(m.id)), new Set(anchors.keys()));
-  for (const entry of entries) {
-    const m = entry.kind === 'stack' ? entry.messages[0] : entry.message;
+  for (const m of messages) {
     const peerRun = anchors.get(m.id);
     if (hidden.has(m.id) && !peerRun) continue;
     if (m.createdAt - prevTs > GAP_FOR_TIMESTAMP) items.push(<div key={'t' + m.id} className="timestamp">{dayLabel(m.createdAt)}</div>);
-    prevTs = entry.kind === 'stack' ? entry.messages.at(-1)!.createdAt : m.createdAt;
-    if (entry.kind === 'stack' && entry.messages.length > 1) {
-      items.push(<ToolDeck key={m.id} messages={entry.messages} />); continue;
-    }
+    prevTs = m.createdAt;
     items.push(peerRun
       ? <PeerLine key={m.id} message={m} bot={bot} state={state} onOpenPair={openPair} run={peerRun} active={peerRun === activePeerRun} />
       : <MessageItem key={m.id} message={m} bot={bot} accent={accent} neutral={neutral} state={state} onViewSkill={onViewSkill} onOpenBot={onOpenBot} onReviewMemory={onReviewMemory} onMenu={openMessageMenu} onOpenPair={openPair} />);
@@ -213,7 +207,17 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
     case 'error':
       return <div className="msg msg--bot"><div className="bubble bubble--error"><Icon name="close" size={12} /> {m.text}</div></div>;
     case 'tool':
-      if (!visibleTool(m)) return null;
+      // Claude's deferred-tool lookup is plumbing, not work the user cares about.
+      if (m.tool!.name === 'ToolSearch') return null;
+      // A finished render_ui call is represented by the view itself.
+      if (/(?:^mcp__relay__|^relay · )render_ui$/.test(m.tool!.name) && m.tool!.status === 'done') return null;
+      // Asking another agent is shown as its exchange line (ExchangeLine), and answering one as its reply line.
+      if (/(?:^mcp__relay__|^relay · )message_agents?$/.test(m.tool!.name)) return null;
+      if (/(?:^mcp__relay__|^relay · )reply_to_agent$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
+      // Memory changes are shown as memory cards; only a failed attempt stays visible as a tool card.
+      if (/(?:^mcp__relay__|^relay · )(?:remember|update_memory|forget_memory)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
+      // Questions, tables, forms and setup proposals show as their own cards.
+      if (/(?:^mcp__relay__|^relay · )(?:ask_user|show_table|show_form|propose_setup)$/.test(m.tool!.name) && m.tool!.status !== 'error') return null;
       return <ToolCard message={m} />;
     case 'approval':
       return <ApprovalCard message={m} bot={bot} />;
@@ -255,41 +259,17 @@ function displayTool(t: NonNullable<Message['tool']>) {
   return { ...t, name: RELAY_TOOL_LABELS[relay[1]] ?? relay[1], detail };
 }
 
-function ToolDeck({ messages }: { messages: Message[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const deck = useRef<HTMLDivElement>(null);
-  const wasExpanded = useRef(false);
-  useEffect(() => {
-    if (!expanded && !wasExpanded.current) return;
-    wasExpanded.current = expanded;
-    deck.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
-  }, [expanded]);
-  return <div ref={deck} className={'tool-deck' + (expanded ? ' is-expanded' : '')}>
-    {expanded ? <>
-      <button className="tool-deck__collapse" onClick={() => setExpanded(false)} aria-expanded="true">
-        <Icon name="chevron-down" size={12} /> {messages.length} completed cards · Stack cards
-      </button>
-      <div className="tool-deck__spread">{messages.map(m => <ToolCard key={m.id} message={m} />)}</div>
-    </> : <div className="tool-deck__pile">
-      {messages.length > 2 && <span className="tool-deck__back tool-deck__back--far" aria-hidden="true" />}
-      <span className="tool-deck__back tool-deck__back--near" aria-hidden="true" />
-      <ToolCard message={messages.at(-1)!} reveal={() => setExpanded(true)} count={messages.length} />
-    </div>}
-  </div>;
-}
-
-function ToolCard({ message: m, reveal, count }: { message: Message; reveal?(): void; count?: number }) {
+function ToolCard({ message: m }: { message: Message }) {
   const [open, setOpen] = useState(false);
   const t = displayTool(m.tool!);
   return (
     <div className="msg msg--bot">
       <div className={'tool-card is-' + t.status}>
-        <button className="tool-card__head" onClick={() => reveal ? reveal() : setOpen(o => !o)} disabled={!reveal && !t.output} aria-expanded={reveal ? false : open} aria-label={reveal ? `Show ${count} completed cards. Latest: ${t.name}, ${t.detail}` : undefined}>
+        <button className="tool-card__head" onClick={() => setOpen(o => !o)} disabled={!t.output}>
           <span className="tool-card__status">{t.status === 'running' ? <span className="spinner" /> : <Icon name={t.status === 'done' ? 'check' : 'close'} size={12} />}</span>
           <span className="tool-card__name">{t.name}</span>
           <span className="tool-card__detail">{t.detail}</span>
-          {reveal && <span className="tool-deck__count">{count} cards</span>}
-          {(t.output || reveal) && <Icon name={!reveal && open ? 'chevron-down' : 'chevron-right'} size={12} />}
+          {t.output && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />}
         </button>
         {open && t.output && <pre className="tool-card__output">{t.output}</pre>}
       </div>
