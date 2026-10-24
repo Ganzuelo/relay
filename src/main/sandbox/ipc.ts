@@ -9,6 +9,16 @@ export const SANDBOX_CHANNELS = [
   'sandboxStartVm', 'sandboxGetCommands', 'sandboxRunTest',
 ] as const;
 
+/**
+ * Whether this build gets the sandbox backend at all. Packaged builds get nothing: no service and no IPC channels,
+ * because no packaged UI uses it yet, and unused channels that can start VMs or (in live mode) run elevated installs are
+ * pure attack surface. Live mode additionally needs RELAY_SANDBOX_INSTALL=live in a development build.
+ */
+export function sandboxRuntimeConfig(isPackaged: boolean, env: Record<string, string | undefined>): { enabled: false } | { enabled: true; mode: 'dry-run' | 'live' } {
+  if (isPackaged) return { enabled: false };
+  return { enabled: true, mode: env.RELAY_SANDBOX_INSTALL === 'live' ? 'live' : 'dry-run' };
+}
+
 type Handle = (channel: (typeof SANDBOX_CHANNELS)[number], fn: (...args: unknown[]) => unknown) => void;
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const actionId = (v: unknown) => {

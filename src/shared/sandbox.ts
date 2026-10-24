@@ -164,7 +164,8 @@ export interface SandboxSetupSaved {
 
 /** Windows "Starting Linux…" (screen 01b): boots relay-sandbox within 90 s, then checks inside it. */
 export type SandboxStartVmResult =
-  | { ok: true; bootMs: number; checklist: SandboxChecklist }
+  /** In a dry run nothing is started: `wouldRun` lists the boot and keepalive commands, and the checklist is a normal check. */
+  | { ok: true; dryRun: boolean; bootMs: number; checklist: SandboxChecklist; wouldRun?: string[] }
   | { ok: false; code: 'VM_START_TIMEOUT' | 'UNSUPPORTED' | 'UNKNOWN'; message: string };
 
 /** What `sandboxResume` hands the wizard: the reconciled run, a fresh checklist and where to continue. */

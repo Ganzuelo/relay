@@ -11,7 +11,7 @@ import { attachContextMenu } from './contextMenu';
 import { closeCodexServers } from './adapters/codex';
 import { importAttachments, attachmentPreview } from './attachments';
 import { SandboxService } from './sandbox/service';
-import { registerSandboxIpc } from './sandbox/ipc';
+import { registerSandboxIpc, sandboxRuntimeConfig } from './sandbox/ipc';
 
 // One process owns rotating OAuth credentials for each Electron profile.
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -218,18 +218,18 @@ function registerIpc() {
   handle('deleteMemory', id => coordinator.deleteMemory(id));
   handle('clearMemories', () => coordinator.clearMemories());
   handle('undoMemory', (botId, messageId) => coordinator.undoMemory(botId, messageId));
-  // Agent sandbox runtime checklist. Installs stay dry runs unless Relay was started with RELAY_SANDBOX_INSTALL=live.
-  sandbox = new SandboxService({
-    mode: process.env.RELAY_SANDBOX_INSTALL === 'live' ? 'live' : 'dry-run',
-    appVersion: app.getVersion(),
-    sessionId: process.env.XDG_SESSION_ID,
-    paths: {
-      userData: app.getPath('userData'),
-      resources: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
-      relaunch: app.isPackaged ? [process.execPath] : [process.execPath, app.getAppPath()],
-    },
-  });
-  registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
+  // Agent sandbox backend: development builds only (no service or channels when packaged). Installs stay dry runs unless
+  // Relay was started with RELAY_SANDBOX_INSTALL=live.
+  const sandboxConfig = sandboxRuntimeConfig(app.isPackaged, process.env);
+  if (sandboxConfig.enabled) {
+    sandbox = new SandboxService({
+      mode: sandboxConfig.mode,
+      appVersion: app.getVersion(),
+      sessionId: process.env.XDG_SESSION_ID,
+      paths: { userData: app.getPath('userData'), resources: path.join(app.getAppPath(), 'resources'), relaunch: [process.execPath, app.getAppPath()] },
+    });
+    registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
+  }
   coordinator.onEvent(event => {
     win?.webContents.send('event', event);
     if (event.type === 'notify' && !win?.isFocused()) {

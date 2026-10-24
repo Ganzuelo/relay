@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import {
   sb, bundle, dir, ok, failed, DOCKER_INFO, ROOTLESS_INFO, SYSBOX, RUNSC, OS_RELEASE, CPUINFO, WSL_VERSION, WSL_LIST, DOCKER_INFO_CMD, PS_KEY, HYPERVISOR, IN_VM,
@@ -74,7 +76,12 @@ for (const platform of PLATFORMS) for (const linuxMode of sb.SANDBOX_LINUX_MODES
   const inGroup = sb.installPlan('docker', rootful({ inDockerGroup: true }));
   assert.equal(inGroup.consent, undefined); assert.equal(inGroup.restart, 'none'); assert.doesNotMatch(text(inGroup), /usermod/);
   assert.match(text(sb.installPlan('gvisor', rootful())), /runsc install/, 'rootful gVisor registers with the system daemon');
-  assert.match(runs(sb.installPlan('sysbox', rootful({ arch: 'arm64' })))[0].argv[2], /sysbox-ce_0\.7\.1-0\.linux_arm64\.deb.*systemctl enable --now sysbox/);
+  const sysbox = sb.installPlan('sysbox', rootful({ arch: 'arm64' }));
+  const sysboxDl = sysbox.commands.find(c => c.kind === 'download');
+  assert.equal(sysboxDl.pin, sb.SYSBOX_DEB.aarch64); assert.equal(path.basename(sysboxDl.file), 'sysbox-ce_0.7.1.linux_arm64.deb');
+  assert.ok(sysbox.commands.indexOf(sysboxDl) < sysbox.commands.indexOf(runs(sysbox)[0]), 'downloaded and verified before the install runs');
+  assert.equal(runs(sysbox)[0].argv.at(-1), sysboxDl.file, 'the root script gets the verified file');
+  assert.match(runs(sysbox)[0].argv[2], new RegExp(`^set -e; d=\\$\\(mktemp -d\\); install -m 0644 "\\$1" "\\$d/sysbox\\.deb"; echo "${sb.SYSBOX_DEB.aarch64.sha256}  \\$d/sysbox\\.deb" \\| sha256sum -c -; apt-get install -y "\\$d/sysbox\\.deb"; systemctl enable --now sysbox`), 'root re-checks the hash after copying, before installing');
   assert.equal(sb.installPlan('sysbox', rootful({ linuxPackageManager: 'dnf' })).commands[0].kind, 'manual');
   assert.equal(sb.installPlan('virtualization', ctx('linux')).restart, 'relogin');
 }
@@ -102,13 +109,34 @@ for (const platform of PLATFORMS) for (const linuxMode of sb.SANDBOX_LINUX_MODES
 
 // ---- 2. Elevation and the box engine ----
 {
-  assert.deepEqual(sb.elevate('linux', ['/bin/sh', '-c', 'echo hi'], { dir: '/tmp', id: '1' }), { argv: ['pkexec', '/bin/sh', '-c', 'echo hi'], files: [] });
-  const tmp = path.join(dir, "o'brien temp");
-  const win = sb.elevate('win32', ['dism.exe', '/online', "it's"], { dir: tmp, id: 'r1' });
-  assert.match(win.argv.at(-1), /^\$p = Start-Process -FilePath 'powershell\.exe' -Verb RunAs -Wait -PassThru/);
-  assert.ok(win.argv.at(-1).includes(sb.psQuote(`"${path.join(tmp, 'relay-elevated-r1.ps1')}"`)));
-  assert.ok(win.files[0].contents.includes(`& 'dism.exe' '/online' 'it''s' *>&1`));
-  const mac = sb.elevate('darwin', ['/usr/sbin/softwareupdate', '--install-rosetta'], { dir: '/tmp', id: '1' });
+  assert.deepEqual(sb.elevate('linux', ['/bin/sh', '-c', 'echo hi'], ''), { argv: ['pkexec', '/bin/sh', '-c', 'echo hi'] });
+  // Windows: the elevated command travels as -EncodedCommand (no script file, no execution-policy bypass); its log
+  // goes into the private per-run folder.
+  const priv = path.join(dir, "o'brien private");
+  const win = sb.elevate('win32', ['dism.exe', '/online', "it's"], priv);
+  assert.deepEqual(win.argv.slice(0, 4), ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command']);
+  const launcher = win.argv.at(-1);
+  assert.doesNotMatch(win.argv.join(' '), /ExecutionPolicy|Bypass|-File\b|\.ps1/);
+  const m = /^\$p = Start-Process -FilePath 'powershell\.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','([A-Za-z0-9+/=]+)'; exit \$p\.ExitCode$/.exec(launcher);
+  assert.ok(m, launcher);
+  const inner = Buffer.from(m[1], 'base64').toString('utf16le');
+  assert.equal(win.logFile, path.join(priv, 'output.log'));
+  assert.equal(inner, `& 'dism.exe' '/online' 'it''s' *>&1 | ForEach-Object { "$_" } | Out-File -LiteralPath ${sb.psQuote(path.join(priv, 'output.log'))} -Append -Encoding utf8; exit $LASTEXITCODE`);
+  assert.equal(sb.encodePowerShell('é'), Buffer.from('é', 'utf16le').toString('base64'));
+  // Windows' 32,767-character command line: refuse rather than send a truncated command.
+  assert.ok(sb.windowsCommandLineLength(win.argv) < sb.MAX_WINDOWS_COMMAND_LINE);
+  assert.throws(() => sb.elevate('win32', ['wsl.exe', 'x'.repeat(12_000)], priv), /too long for Windows .* limit is 32000/);
+  assert.doesNotThrow(() => sb.elevate('win32', ['wsl.exe', 'x'.repeat(8_000)], priv));
+  // The folder lock-down: the current user's SID and SYSTEM only, inheritance removed.
+  assert.equal(sb.parseWhoamiSid('"desktop-1\\josh","S-1-5-21-1004336348-1177238915-682003330-1001"\r\n'), 'S-1-5-21-1004336348-1177238915-682003330-1001');
+  assert.equal(sb.parseWhoamiSid('ERROR: Access is denied.'), undefined);
+  const aclCalls = [];
+  const aclRun = results => async (cmd, args) => { aclCalls.push([cmd, ...args]); return results[cmd]; };
+  await sb.lockDownWindowsDir('C:\\R\\relay-elevated-x', aclRun({ whoami: ok('"pc\\josh","S-1-5-21-1-2-3-1001"\n'), icacls: ok('processed 1 files') }));
+  assert.deepEqual(aclCalls, [['whoami', '/user', '/fo', 'csv', '/nh'], ['icacls', 'C:\\R\\relay-elevated-x', '/inheritance:r', '/grant:r', '*S-1-5-21-1-2-3-1001:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F']]);
+  await assert.rejects(sb.lockDownWindowsDir('C:\\x', aclRun({ whoami: failed('', 'denied') })), /security ID/);
+  await assert.rejects(sb.lockDownWindowsDir('C:\\x', aclRun({ whoami: ok('"pc\\josh","S-1-5-21-9"'), icacls: failed('', 'no', 5) })), /icacls exited with code 5/);
+  const mac = sb.elevate('darwin', ['/usr/sbin/softwareupdate', '--install-rosetta'], '');
   assert.equal(mac.argv[2], 'do shell script "/usr/sbin/softwareupdate --install-rosetta 2>&1" with administrator privileges');
   assert.deepEqual(sb.elevationFailure('linux', 126, ''), { code: 'ELEVATION_DENIED', message: 'You dismissed the permission prompt. Nothing was changed.' });
   assert.equal(sb.elevationFailure('linux', 127, '').code, 'ELEVATION_UNAVAILABLE');
@@ -144,7 +172,8 @@ const fakeChild = script => {
   setImmediate(() => script(child));
   return child;
 };
-const exec = (plan, o = {}) => { const out = collect(); return sb.executePlan(plan, { runId: 'r', platform: 'linux', dryRun: false, spawn: noSpawn, emit: out.emit, scratchDir: dir, now: () => 5, ...o }).then(outcome => ({ outcome, ...out })); };
+const noNetwork = async url => { throw new Error(`tests never touch the network (${url})`); };
+const exec = (plan, o = {}) => { const out = collect(); return sb.executePlan(plan, { runId: 'r', platform: 'linux', dryRun: false, spawn: noSpawn, emit: out.emit, scratchDir: dir, now: () => 5, fetch: noNetwork, lockDown: async () => {}, ...o }).then(outcome => ({ outcome, ...out })); };
 const plan = (commands, extra = {}) => ({ actionId: 'docker', title: 'T', commands, restart: 'none', ...extra });
 {
   let r = await exec(sb.installPlan('docker', ctx('linux', { prefs: { linuxMode: 'rootful-sysbox' } })), { dryRun: true });
@@ -183,7 +212,7 @@ const plan = (commands, extra = {}) => ({ actionId: 'docker', title: 'T', comman
   assert.deepEqual(r.events.filter(e => e.kind === 'log').map(e => [e.stream, e.line]), [['stdout', 'Reading package lists...'], ['stdout', '10%'], ['stdout', '50%'], ['stdout', '100%'], ['stderr', 'W: warn']]);
   assert.equal(r.events.at(-1).kind, 'done');
   spawned.length = 0;
-  await exec(sb.installPlan('docker', ctx('linux')), { spawn: (argv, env) => { spawned.push([argv, env]); return fakeChild(c => c.emit('close', 0)); } });
+  await exec(plan([{ kind: 'run', label: 'env', argv: ['/x/setup.sh'], elevate: false, env: { PATH: '/home/josh/.local/share/relay/docker/bin:/usr/bin' } }]), { spawn: (argv, env) => { spawned.push([argv, env]); return fakeChild(c => c.emit('close', 0)); } });
   assert.match(spawned.at(-1)[1].PATH, /relay\/docker\/bin/, 'per-command env reaches the process');
   const fail = async (code, stderr, o = {}) => (await exec(o.plan ?? sb.installPlan('docker-daemon', ctx('linux', { prefs: { linuxMode: 'rootful-sysbox' } })), { platform: o.platform ?? 'linux', spawn: () => fakeChild(c => { if (stderr) c.stderr.write(stderr); setImmediate(() => c.emit('close', code)); }) })).events.at(-1);
   assert.equal((await fail(126)).code, 'ELEVATION_DENIED');
@@ -198,20 +227,114 @@ const plan = (commands, extra = {}) => ({ actionId: 'docker', title: 'T', comman
   const noPkexec = await exec(sb.installPlan('docker-daemon', ctx('linux', { prefs: { linuxMode: 'rootful-sysbox' } })), { spawn: () => fakeChild(c => c.emit('error', Object.assign(new Error('spawn pkexec ENOENT'), { code: 'ENOENT' }))) });
   assert.equal(noPkexec.events.at(-1).code, 'ELEVATION_UNAVAILABLE');
 }
-{ // Windows UAC: the elevated script's log is tailed into log events, then the temp files are removed.
+{ // Windows UAC: a fresh private folder per command, locked down before anything runs, its log tailed, then removed.
   const scratchDir = path.join(dir, 'win');
-  const r = await exec(sb.installPlan('virtualization', ctx('win32')), { platform: 'win32', scratchDir, spawn: argv => {
-    const script = /'"(.+\.ps1)"'/.exec(argv.at(-1))?.[1];
+  const locked = [];
+  const decodeLog = argv => /-LiteralPath '([^']+)'/.exec(Buffer.from(/'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(argv.at(-1))[1], 'base64').toString('utf16le'))[1];
+  const r = await exec(sb.installPlan('virtualization', ctx('win32')), { platform: 'win32', scratchDir, lockDown: async d => { locked.push(d); }, spawn: argv => {
+    const log = decodeLog(argv);
     return fakeChild(c => {
-      assert.ok(fs.existsSync(script));
-      const log = script.replace(/\.ps1$/, '.log');
+      assert.equal(path.dirname(log), locked.at(-1), 'the log lives in the locked-down folder');
+      assert.match(path.basename(path.dirname(log)), /^relay-elevated-[0-9a-f-]{36}$/, 'random folder name');
+      if (process.platform !== 'win32') assert.equal(fs.statSync(path.dirname(log)).mode & 0o777, 0o700);
       fs.writeFileSync(log, '\uFEFFDeployment Image Servicing\r\n');
       setTimeout(() => { fs.appendFileSync(log, 'The operation completed successfully.\r\n'); c.emit('close', 0); }, 300);
     });
   } });
   assert.equal(r.events[0].elevation, 'uac');
+  assert.equal(locked.length, 1);
   assert.deepEqual(r.events.filter(e => e.kind === 'log' && e.stream === 'stdout').map(e => e.line), ['Deployment Image Servicing', 'The operation completed successfully.']);
+  assert.deepEqual(fs.readdirSync(scratchDir), [], 'the private folder is deleted afterwards');
+  // If the folder can't be locked down, nothing is elevated and the folder is still removed.
+  const refused = await exec(sb.installPlan('virtualization', ctx('win32')), { platform: 'win32', scratchDir, lockDown: async () => { throw new Error('Couldn\'t restrict access to Relay\'s temporary folder.'); } });
+  assert.equal(refused.events.at(-1).kind, 'error'); assert.match(refused.events.at(-1).message, /Couldn't restrict access.*Nothing was changed/);
   assert.deepEqual(fs.readdirSync(scratchDir), []);
+  // Dry runs and previews never create a folder.
+  const dry = await exec(sb.installPlan('wsl', ctx('win32')), { platform: 'win32', scratchDir: path.join(dir, 'win-dry'), dryRun: true });
+  assert.ok(dry.events.some(e => /\[dry run\] as: powershell\.exe .*-EncodedCommand/.test(e.line ?? '')));
+  assert.equal(fs.existsSync(path.join(dir, 'win-dry')), false);
+}
+{ // Verified downloads: hashed while streaming, moved into place only on a match, cached copies re-checked.
+  const body = Buffer.from('pinned bytes\n');
+  const goodPin = { url: 'https://downloads.example/x.tgz', sha256: createHash('sha256').update(body).digest('hex'), source: 'test' };
+  const fetches = [];
+  const fakeFetch = bytes => async url => { fetches.push(url); return new Response(bytes, { status: 200 }); };
+  const file = path.join(dir, 'cache', 'x.tgz');
+  assert.equal(await sb.downloadVerified(goodPin, file, fakeFetch(body)), 'downloaded');
+  assert.deepEqual(fs.readFileSync(file), body);
+  assert.equal(await sb.downloadVerified(goodPin, file, fakeFetch(body)), 'cached'); assert.equal(fetches.length, 1, 'a verified cached file is reused');
+  fs.writeFileSync(file, 'tampered');
+  assert.equal(await sb.downloadVerified(goodPin, file, fakeFetch(body)), 'downloaded', 'a cached file with the wrong hash is fetched again');
+  const wrong = path.join(dir, 'cache', 'y.tgz');
+  await assert.rejects(sb.downloadVerified(goodPin, wrong, fakeFetch(Buffer.from('evil'))), e => e.code === 'CHECKSUM' && /expected/.test(e.message));
+  assert.equal(fs.existsSync(wrong), false, 'a mismatched download never reaches its final path');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'cache')), ['x.tgz'], 'no partial files left behind');
+  await assert.rejects(sb.downloadVerified({ ...goodPin, url: 'http://downloads.example/x.tgz' }, wrong, fakeFetch(body)), /only downloads over HTTPS/);
+  await assert.rejects(sb.downloadVerified({ ...goodPin, sha256: 'latest' }, wrong, fakeFetch(body)), e => e.code === 'CHECKSUM');
+  await assert.rejects(sb.downloadVerified(goodPin, wrong, async () => new Response('nope', { status: 503 })), e => e.code === 'NETWORK' && /HTTP 503/.test(e.message));
+  await assert.rejects(sb.downloadVerified(goodPin, wrong, async () => { throw new TypeError('fetch failed'); }), e => e.code === 'NETWORK');
+  assert.equal(await sb.sha256File(file), goodPin.sha256);
+  // Through the executor: a bad download stops the plan before the command that would use it.
+  const spawned = [];
+  const r = await exec(plan([{ kind: 'download', label: 'dl', pin: goodPin, file: wrong }, { kind: 'run', label: 'install', argv: ['/bin/install-it'], elevate: false }]),
+    { fetch: fakeFetch(Buffer.from('evil')), spawn: argv => { spawned.push(argv); return fakeChild(c => c.emit('close', 0)); } });
+  assert.equal(r.events.at(-1).code, 'CHECKSUM'); assert.equal(spawned.length, 0, 'nothing installs after a failed check');
+}
+{ // The shell-side checks really stop the script (run with sh on a temp file; no download, no root).
+  const f = path.join(dir, 'shell-check.bin');
+  fs.writeFileSync(f, 'payload');
+  const pin = { url: `file://${f}`, sha256: createHash('sha256').update('payload').digest('hex'), source: 'test' };
+  const sh = script => spawnSync('/bin/sh', ['-c', script, 'sh', f], { encoding: 'utf8' });
+  let out = sh(`set -e; d=$(mktemp -d); ${sb.rootCopyVerifiedSh('$1', pin, '$d/copy')}; echo INSTALLED; rm -rf "$d"`);
+  assert.equal(out.status, 0); assert.match(out.stdout, /INSTALLED/);
+  out = sh(`set -e; d=$(mktemp -d); ${sb.rootCopyVerifiedSh('$1', { ...pin, sha256: '0'.repeat(64) }, '$d/copy')}; echo INSTALLED`);
+  assert.notEqual(out.status, 0); assert.doesNotMatch(out.stdout, /INSTALLED/, 'a wrong hash stops before the install');
+  out = sh(`set -e; d=$(mktemp -d); ${sb.rootCopyVerifiedSh('/nonexistent/file', pin, '$d/copy')}; echo INSTALLED`);
+  assert.notEqual(out.status, 0); assert.doesNotMatch(out.stdout, /INSTALLED/, 'a failed copy stops before the install');
+  if (spawnSync('curl', ['--version']).status === 0) {
+    out = sh(`set -e; d=$(mktemp -d); ${sb.fetchVerifiedSh(pin, '$d/dl')}; echo INSTALLED; rm -rf "$d"`);
+    assert.equal(out.status, 0); assert.match(out.stdout, /INSTALLED/);
+    out = sh(`set -e; d=$(mktemp -d); ${sb.fetchVerifiedSh({ ...pin, url: 'file:///nonexistent' }, '$d/dl')}; echo INSTALLED`);
+    assert.notEqual(out.status, 0); assert.doesNotMatch(out.stdout, /INSTALLED/, 'a failed download stops before the install');
+  }
+}
+{ // The pins themselves: exact versions, HTTPS, real-looking SHA-256s, a documented source, no "latest".
+  assert.equal(sb.ALL_PINS.length, 8);
+  for (const p of sb.ALL_PINS) {
+    assert.match(p.url, /^https:\/\/(download\.docker\.com|github\.com\/(nestybox\/sysbox|google\/gvisor)\/releases\/download)\//);
+    assert.doesNotMatch(p.url, /latest/i);
+    assert.match(p.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(p.source.length > 20);
+  }
+  assert.equal(new Set(sb.ALL_PINS.map(p => p.sha256)).size, 8, 'no copy-pasted checksums');
+  assert.match(sb.DOCKER_STATIC.x86_64.docker.url, new RegExp(`/x86_64/docker-${sb.DOCKER_STATIC_VERSION.replace(/\./g, '\\.')}\\.tgz$`));
+  assert.match(sb.DOCKER_STATIC.aarch64.rootlessExtras.url, /\/aarch64\/docker-rootless-extras-29\.9\.2\.tgz$/);
+  assert.match(sb.SYSBOX_DEB.x86_64.url, /\/v0\.7\.1\/sysbox-ce_0\.7\.1\.linux_amd64\.deb$/);
+  assert.match(sb.GVISOR_TARBALL.aarch64.url, /\/release-20261019\.0\/gvisor-aarch64\.tar\.bz2$/);
+  assert.match(sb.DOCKER_STATIC.x86_64.docker.source, /^Not published by Docker/, 'the computed Docker hashes say so');
+  assert.match(sb.SYSBOX_DEB.x86_64.source, /^Official/); assert.match(sb.GVISOR_TARBALL.x86_64.source, /^Official/);
+  // Every plan that downloads uses a pinned file, verifies it first, and the next step uses that verified file.
+  for (const [mode, id] of [['rootless', 'docker'], ['rootless', 'gvisor'], ['rootful-sysbox', 'sysbox'], ['rootful-sysbox', 'gvisor']]) {
+    for (const arch of ['x64', 'arm64']) {
+      const p = sb.installPlan(id, ctx('linux', { prefs: { linuxMode: mode }, arch }));
+      const dls = p.commands.filter(c => c.kind === 'download');
+      assert.ok(dls.length, `${mode}/${id}/${arch} downloads`);
+      for (const d of dls) {
+        assert.ok(sb.ALL_PINS.includes(d.pin));
+        const user = p.commands.find((c, i) => i > p.commands.indexOf(d) && c.kind === 'run' && c.argv.includes(d.file));
+        assert.ok(user, `${mode}/${id}: a later step uses ${d.file}`);
+        if (user.elevate) assert.ok(user.argv[2].includes(`echo "${d.pin.sha256}  `), 'root re-verifies after copying');
+      }
+    }
+  }
+  for (const id of ['sysbox', 'gvisor']) {
+    const script = runs(sb.installPlan(id, ctx('win32')))[0].argv.at(-1);
+    const pin = id === 'sysbox' ? sb.SYSBOX_DEB.x86_64 : sb.GVISOR_TARBALL.x86_64;
+    assert.ok(script.startsWith('set -e; '));
+    assert.ok(script.indexOf(`sha256sum -c -`) < script.search(/apt-get install|tar -xjf/), `${id} in relay-sandbox: checked before it's installed`);
+    assert.ok(script.includes(pin.url) && script.includes(pin.sha256));
+  }
+  assert.equal(sb.installPlan('gvisor', ctx('linux', { arch: 'ppc64' })).commands[0].kind, 'manual', 'no pinned build → no download');
 }
 
 // ---- 4. The service: preferences, consent, saved runs, resume, the Windows VM, the test ----
@@ -256,7 +379,7 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   await assert.rejects(svc.install('sysbox'), /Another install is still running/);
   await settle(svc, events);
   assert.equal(events.at(-1).kind, 'done'); assert.equal(events.at(-1).restart, 'relogin');
-  assert.ok(events.some(e => /\[dry run\] would write .*relay-sandbox-resume\.desktop/.test(e.line ?? '')), 'relaunch hook only described in a dry run');
+  assert.equal(await svc.getState(), null, 'a dry run saves no setup state and registers no relaunch hook');
   const noSystemd = service({ host: linuxHost({ commands: { 'systemctl --user is-system-running': { kind: 'not-found' } } }) }).svc;
   await assert.rejects(noSystemd.install('docker'), /UNSUPPORTED: Rootless Docker needs a systemd user session/);
   const slow = service({ opts: { dryRunDelayMs: 40 } }).svc;
@@ -266,21 +389,62 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   await settle(slow, ev);
   assert.deepEqual([ev.at(-1).kind, ev.at(-1).code, ev.at(-1).message], ['error', 'INTERRUPTED', 'Cancelled.']);
 }
-{ // Saved run: written atomically with 0600, steps tracked, queue in install order.
-  const { svc, paths } = service();
+{ // Saved run (live, fake spawn): written atomically with 0600, steps tracked, queue in install order.
+  const { svc, paths } = service({ opts: { mode: 'live', spawn: () => fakeChild(c => c.emit('close', 0)) } });
   const events = watch(svc);
-  await svc.install('docker');
+  await svc.install('docker-daemon');
   await settle(svc, events);
   const file = path.join(paths.userData, 'sandbox', 'setup-state.json');
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   const saved = await svc.getState();
   assert.equal(saved.schema, 1); assert.equal(saved.platform, 'linux'); assert.equal(saved.linuxMode, 'rootless'); assert.equal(saved.engine, 'relay');
-  assert.equal(saved.steps.docker.status, 'done'); assert.equal(saved.steps.docker.attempts, 1); assert.equal(saved.phase, 'installing');
-  assert.deepEqual(saved.queue, ['docker-daemon'], 'docker done; gVisor and KVM are optional and not chosen');
+  assert.equal(saved.steps['docker-daemon'].status, 'done'); assert.equal(saved.steps['docker-daemon'].attempts, 1); assert.equal(saved.phase, 'installing');
+  assert.deepEqual(saved.queue, ['docker'], 'docker-daemon done; gVisor and KVM are optional and not chosen');
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /password|token|PATH=/i);
   await svc.discardRun();
   assert.equal(fs.existsSync(file), false); assert.equal(await svc.getState(), null);
   await assert.rejects(svc.resume(), /no saved sandbox setup/);
+}
+{ // Review finding 1: a dry run must not make resume skip a step. Reproduction: dry-run Docker, live run, resume.
+  const host = linuxHost();
+  const paths = PATHS({ userData: path.join(dir, 'repro-1') });
+  const dry = new sb.SandboxService({ host, paths, dryRunDelayMs: 0, scratchDir: dir, spawn: noSpawn });
+  let ev = watch(dry);
+  await dry.install('docker');
+  await settle(dry, ev);
+  assert.equal(ev.at(-1).kind, 'done', 'the dry run itself completes');
+  assert.equal(fs.existsSync(path.join(paths.userData, 'sandbox', 'setup-state.json')), false, 'a dry run writes no setup state');
+  const live = new sb.SandboxService({ host, paths, mode: 'live', dryRunDelayMs: 0, scratchDir: dir, spawn: () => fakeChild(c => c.emit('close', 0)) });
+  ev = watch(live);
+  await live.install('docker-daemon');
+  await settle(live, ev);
+  let r = await live.resume();
+  assert.equal(r.checklist.steps.find(s => s.id === 'docker').status, 'missing');
+  assert.equal(r.next, 'docker', 'resume goes to Docker, which detection says is missing');
+  assert.notEqual(r.state.steps.docker?.status, 'done');
+  assert.equal(r.state.steps['docker-daemon'].status, 'pending', 'a "done" step detection disagrees with is reopened');
+  assert.deepEqual(r.state.queue, ['docker', 'docker-daemon']);
+}
+{ // State already corrupted by an older dry run is repaired on resume; "done" survives while a restart is pending or Relay couldn't look.
+  const { svc, paths } = service();
+  const file = path.join(paths.userData, 'sandbox', 'setup-state.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const base = { schema: 1, runId: 'x', createdAt: 1, updatedAt: 1, appVersion: '0.1.0', platform: 'linux', engine: 'relay', queue: ['docker-daemon'], optionalChosen: [], optionalSkipped: [] };
+  fs.writeFileSync(file, JSON.stringify({ ...base, phase: 'ready', steps: { docker: { status: 'done', attempts: 1, finishedAt: 1 } } }));
+  let r = await svc.resume();
+  assert.equal(r.state.steps.docker.status, 'pending'); assert.equal(r.next, 'docker'); assert.equal(r.state.phase, 'installing', 'a "ready" run that\'s missing a step isn\'t ready');
+  fs.writeFileSync(file, JSON.stringify({ ...base, phase: 'awaiting-relogin', relogin: { requestedAt: 1, bootTimeAtRequest: 500_000 }, steps: { docker: { status: 'done', attempts: 1 } } }));
+  r = await svc.resume();
+  assert.equal(r.state.steps.docker.status, 'done', 'waiting for a sign-out: the change can\'t show yet'); assert.equal(r.next, undefined);
+  // Windows with relay-sandbox stopped: Docker inside is "not-checked", which doesn't contradict "done".
+  const winHost = fakeHost({ platform: 'win32', release: '10.0.22631', commands: { [`${PS_KEY}*`]: HYPERVISOR, 'wsl.exe --version': ok(WSL_VERSION), 'wsl.exe --list --verbose': ok(WSL_LIST('  relay-sandbox     Stopped         2')) } });
+  const win = new sb.SandboxService({ host: winHost, paths: PATHS({ userData: path.join(dir, 'repro-win') }), spawn: noSpawn });
+  const wfile = path.join(dir, 'repro-win', 'sandbox', 'setup-state.json');
+  fs.mkdirSync(path.dirname(wfile), { recursive: true });
+  fs.writeFileSync(wfile, JSON.stringify({ ...base, platform: 'win32', phase: 'installing', steps: { docker: { status: 'done', attempts: 1 } } }));
+  r = await win.resume();
+  assert.equal(r.checklist.steps.find(s => s.id === 'docker').status, 'not-checked');
+  assert.equal(r.state.steps.docker.status, 'done');
 }
 { // A step left "running" (Relay quit or crashed) becomes INTERRUPTED; a copied profile or old schema is discarded.
   const { svc, paths } = service();
@@ -327,7 +491,7 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
     'reg.exe add*': () => { regAdd.push(true); return ok('The operation completed successfully.'); }, 'reg.exe delete*': ok(''),
   } });
   const paths = PATHS({ userData: path.join(dir, 'winprofile'), relaunch: ['C:\\Program Files\\Relay\\Relay.exe'] });
-  const svc = new sb.SandboxService({ host, paths, mode: 'live', dryRunDelayMs: 0, scratchDir: path.join(dir, 'winscratch'), spawn: () => fakeChild(c => c.emit('close', 3010)), now: () => 1_000_000, bootTime: () => 500_000 });
+  const svc = new sb.SandboxService({ host, paths, mode: 'live', dryRunDelayMs: 0, scratchDir: path.join(dir, 'winscratch'), spawn: () => fakeChild(c => c.emit('close', 3010)), now: () => 1_000_000, bootTime: () => 500_000, lockDown: async () => {} });
   const events = watch(svc);
   await svc.install('wsl');
   await settle(svc, events);
@@ -356,15 +520,26 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   } });
   const spawned = [];
   const kids = [];
-  const svc = new sb.SandboxService({ host, paths: PATHS({ userData: path.join(dir, 'vmprofile') }), spawn: argv => { spawned.push(argv); const k = new EventEmitter(); k.kill = () => { kids.push('killed'); k.emit('close', null); }; return k; } });
-  let r = await svc.startVm();
+  const spawnKeepalive = argv => { spawned.push(argv); const k = new EventEmitter(); k.kill = () => { kids.push('killed'); k.emit('close', null); }; return k; };
+  // Review finding 2: a dry run never starts the distro; it says what it would run and checks without it.
+  const dryVm = new sb.SandboxService({ host, paths: PATHS({ userData: path.join(dir, 'vmprofile-dry') }), spawn: spawnKeepalive });
+  let r = await dryVm.startVm();
+  assert.equal(r.ok, true); assert.equal(r.dryRun, true); assert.equal(r.bootMs, 0);
+  assert.deepEqual(r.wouldRun, ['wsl.exe --distribution relay-sandbox --user root --exec /bin/true', 'wsl.exe --distribution relay-sandbox --user root --exec sleep infinity']);
+  assert.ok(!keys(host).some(k => /\/bin\/true|--terminate/.test(k)), 'no boot command ran');
+  assert.equal(spawned.length, 0, 'no keepalive in a dry run');
+  validateChecklist(assert, r.checklist);
+  await dryVm.checklist({ startVms: true });
+  assert.ok(!keys(host).some(k => /\/bin\/true/.test(k)), 'getSandboxChecklist({ startVms }) doesn\'t start it either');
+  const svc = new sb.SandboxService({ host, mode: 'live', paths: PATHS({ userData: path.join(dir, 'vmprofile') }), spawn: spawnKeepalive });
+  r = await svc.startVm();
   assert.deepEqual(r, { ok: false, code: 'VM_START_TIMEOUT', message: 'Relay\'s Linux system didn\'t answer within a minute and a half.' });
   assert.deepEqual(bootCalls, [90_000, 90_000]); assert.equal(sb.VM_BOOT_TIMEOUT_MS, 90_000);
   assert.equal(keys(host).filter(k => k === 'wsl.exe --terminate relay-sandbox').length, 1, 'one terminate between the two tries');
   assert.equal(spawned.length, 0, 'no keepalive when it didn\'t start');
   bootResults = [ok('')];
   r = await svc.startVm();
-  assert.equal(r.ok, true); validateChecklist(assert, r.checklist); assert.equal(r.checklist.steps.find(s => s.id === 'docker').status, 'ok');
+  assert.equal(r.ok, true); assert.equal(r.dryRun, false); validateChecklist(assert, r.checklist); assert.equal(r.checklist.steps.find(s => s.id === 'docker').status, 'ok');
   assert.deepEqual(spawned, [['wsl.exe', '--distribution', 'relay-sandbox', '--user', 'root', '--exec', 'sleep', 'infinity']]);
   bootResults = [ok('')];
   await svc.startVm();
@@ -388,6 +563,10 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   svc.setPreferences({ linuxMode: 'rootless' });
   const g = await svc.getCommands('gvisor');
   assert.equal(g.elevation, null); assert.ok(g.lines.some(l => /^# merge into .*daemon\.json/.test(l.command)));
+  assert.ok(g.lines.some(l => l.command.includes(`# download ${sb.GVISOR_TARBALL.x86_64.url}`) && l.command.includes(sb.GVISOR_TARBALL.x86_64.sha256)), 'the consent card shows the pinned download and its hash');
+  const winPreview = await new sb.SandboxService({ host: fakeHost({ platform: 'win32', release: '10.0.22631', commands: { [`${PS_KEY}*`]: HYPERVISOR } }), paths: PATHS({ userData: path.join(dir, 'preview-win') }) }).getCommands('wsl');
+  assert.equal(winPreview.elevation, 'uac'); assert.match(winPreview.lines[0].command, /-EncodedCommand/);
+  assert.equal(fs.existsSync(path.join(dir, 'preview-win', 'sandbox', 'tmp')), false, 'a preview creates no folder');
 }
 { // The final test: a sealed probe box. Dry run describes it; live (fake host) runs it and always cleans up.
   const host = linuxHost({ existing: [] });
@@ -433,6 +612,17 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
     assert.match(typesSrc, new RegExp(`^\\s+${channel}\\(`, 'm'), `RelayApi declares ${channel}`);
   }
   assert.match(mainSrc, /sandbox\?\.dispose\(\)/, 'the WSL keepalive is released on quit');
+  // Review finding 2: packaged builds get no sandbox service and no sandbox channels, even with the live variable set.
+  assert.deepEqual(sb.sandboxRuntimeConfig(true, {}), { enabled: false });
+  assert.deepEqual(sb.sandboxRuntimeConfig(true, { RELAY_SANDBOX_INSTALL: 'live' }), { enabled: false });
+  assert.deepEqual(sb.sandboxRuntimeConfig(false, {}), { enabled: true, mode: 'dry-run' });
+  assert.deepEqual(sb.sandboxRuntimeConfig(false, { RELAY_SANDBOX_INSTALL: 'yes' }), { enabled: true, mode: 'dry-run' });
+  assert.deepEqual(sb.sandboxRuntimeConfig(false, { RELAY_SANDBOX_INSTALL: 'live' }), { enabled: true, mode: 'live' });
+  const gate = /const sandboxConfig = sandboxRuntimeConfig\(app\.isPackaged, process\.env\);\s*if \(sandboxConfig\.enabled\) \{([\s\S]*?)\n  \}/.exec(mainSrc);
+  assert.ok(gate, 'main.ts gates the sandbox backend on sandboxRuntimeConfig(app.isPackaged, …)');
+  assert.match(gate[1], /new SandboxService\(\{\s*mode: sandboxConfig\.mode/); assert.match(gate[1], /registerSandboxIpc\(handle, sandbox,/);
+  assert.equal(mainSrc.match(/new SandboxService\(/g).length, 1); assert.equal(mainSrc.match(/registerSandboxIpc\(/g).length, 1, 'no registration outside the gate');
+  assert.doesNotMatch(mainSrc, /env\.RELAY_SANDBOX_INSTALL|\['RELAY_SANDBOX_INSTALL'\]/, 'only sandboxRuntimeConfig reads the live switch');
 
   await bundle("import './src/preload/preload'", 'preload.cjs', [{ name: 'fake-electron', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'fake' }));
@@ -485,7 +675,7 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
     if (e.event.kind === 'done') assert.ok(['none', 'reboot', 'relogin'].includes(e.event.restart));
     if (e.event.kind === 'error') assert.ok(sb.SANDBOX_ERROR_CODES.includes(e.event.code));
   }
-  assert.equal(await handlers.get('sandboxGetState')().then(s => s.schema), 1);
+  assert.equal(await handlers.get('sandboxGetState')(), null, 'the dry-run install through IPC saved nothing');
   assert.equal(handlers.get('cancelSandboxInstall')({ not: 'a string' }), undefined);
 }
 

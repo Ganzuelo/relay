@@ -1,12 +1,15 @@
 import type { SandboxActionId, SandboxConsent, SandboxPlatform, SandboxPreferences, SandboxRestart } from '../../../shared/sandbox';
 import type { RelayPaths } from '../paths';
+import type { PinnedFile } from './pins';
 
 export type InstallCommand =
   | { kind: 'run'; label: string; argv: string[]; elevate: boolean; env?: Record<string, string> }
   /** Something only the user can do (firmware settings, a restart); shown as log lines. */
   | { kind: 'manual'; label: string; lines: string[] }
   /** Merges keys into a JSON file the user owns (e.g. the rootless Docker daemon.json), keeping what's already there. */
-  | { kind: 'json-merge'; label: string; file: string; merge: Record<string, unknown> };
+  | { kind: 'json-merge'; label: string; file: string; merge: Record<string, unknown> }
+  /** Relay downloads `pin` to `file` itself and checks its SHA-256 before any later command can use it. */
+  | { kind: 'download'; label: string; pin: PinnedFile; file: string };
 
 export interface InstallPlan {
   actionId: SandboxActionId;

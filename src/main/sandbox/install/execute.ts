@@ -1,8 +1,11 @@
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import type { SandboxErrorCode, SandboxInstallEvent, SandboxPlatform, SandboxRestart } from '../../../shared/sandbox';
-import { elevate, elevationFailure, elevationFor, shQuote, type ElevatedCommand } from './elevate';
+import { runCommand } from '../exec';
+import { elevate, elevationFailure, elevationFor, lockDownWindowsDir, shQuote, type ElevatedCommand } from './elevate';
+import type { PinnedFile } from './pins';
 import type { InstallCommand, InstallPlan } from './types';
 
 export class SandboxInstallError extends Error {
@@ -43,7 +46,14 @@ export interface ExecuteOptions {
   signal?: AbortSignal;
   /** Runs before `done`/`error` is sent (saving the run, registering a relaunch), so the wizard never sees a stale state. */
   finish?(outcome: InstallOutcome): Promise<void>;
+  /** For tests: replaces the global fetch used by verified downloads. */
+  fetch?: typeof fetch;
+  /** For tests: replaces the Windows icacls lock-down of the per-run elevation folder. */
+  lockDown?(dir: string): Promise<void>;
 }
+
+/** Placeholder for the per-run folder in previews and dry runs, where no folder is created. */
+export const PRIVATE_DIR_PLACEHOLDER = '<private folder>';
 
 export const displayCommand = (argv: string[], env?: Record<string, string>) =>
   [...Object.entries(env ?? {}).map(([k, v]) => `${k}=${shQuote(v)}`), ...argv.map(shQuote)].join(' ');
@@ -67,7 +77,7 @@ export async function executePlan(plan: InstallPlan, o: ExecuteOptions): Promise
     for (const [i, cmd] of plan.commands.entries()) {
       if (o.signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
       send({ kind: 'progress', fraction: i / total, label: cmd.label });
-      await runOne(cmd, i, o, send, elevation);
+      await runOne(cmd, o, send, elevation);
       if (o.signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
     }
     send({ kind: 'progress', fraction: 1, label: 'Finished' });
@@ -80,7 +90,7 @@ export async function executePlan(plan: InstallPlan, o: ExecuteOptions): Promise
   return outcome;
 }
 
-async function runOne(cmd: InstallCommand, i: number, o: ExecuteOptions, send: (b: EventBody) => void, elevation: string | null) {
+async function runOne(cmd: InstallCommand, o: ExecuteOptions, send: (b: EventBody) => void, elevation: string | null) {
   switch (cmd.kind) {
     case 'manual':
       for (const line of cmd.lines) send({ kind: 'log', stream: 'info', line });
@@ -90,16 +100,38 @@ async function runOne(cmd: InstallCommand, i: number, o: ExecuteOptions, send: (
       mergeJsonFile(cmd.file, cmd.merge);
       send({ kind: 'log', stream: 'stdout', line: `Updated ${cmd.file}` });
       return;
+    case 'download':
+      if (o.dryRun) {
+        send({ kind: 'log', stream: 'info', line: `[dry run] would download ${cmd.pin.url} to ${cmd.file} and check SHA-256 ${cmd.pin.sha256}` });
+        return;
+      }
+      send({ kind: 'log', stream: 'info', line: (await downloadVerified(cmd.pin, cmd.file, o.fetch ?? fetch, o.signal)) === 'cached'
+        ? `Already downloaded; SHA-256 matches (${path.basename(cmd.file)}).` : `Downloaded ${path.basename(cmd.file)}; SHA-256 verified.` });
+      return;
     case 'run': {
-      const wrapped: ElevatedCommand = cmd.elevate ? elevate(o.platform, cmd.argv, { dir: o.scratchDir, id: `${o.runId}-${i}` }) : { argv: cmd.argv, files: [] };
+      const out = (line: string) => send({ kind: 'log', stream: 'stdout', line });
+      const err = (line: string) => send({ kind: 'log', stream: 'stderr', line });
       if (o.dryRun) {
         send({ kind: 'log', stream: 'info', line: `[dry run] ${cmd.label}${cmd.elevate ? ` (asks for permission via ${elevation})` : ''}` });
         send({ kind: 'log', stream: 'info', line: `[dry run] would run: ${displayCommand(cmd.argv, cmd.env)}` });
-        if (cmd.elevate) send({ kind: 'log', stream: 'info', line: `[dry run] as: ${displayCommand(wrapped.argv)}` });
+        if (cmd.elevate) send({ kind: 'log', stream: 'info', line: `[dry run] as: ${displayCommand(elevate(o.platform, cmd.argv, PRIVATE_DIR_PLACEHOLDER).argv)}` });
         if (o.dryRunDelayMs) await sleep(o.dryRunDelayMs, o.signal);
         return;
       }
-      await runStreaming(wrapped, cmd, o, line => send({ kind: 'log', stream: 'stdout', line }), line => send({ kind: 'log', stream: 'stderr', line }));
+      if (!cmd.elevate) return runStreaming({ argv: cmd.argv }, cmd, o, out, err);
+      if (o.platform !== 'win32') return runStreaming(elevate(o.platform, cmd.argv, ''), cmd, o, out, err);
+      // A fresh folder per elevated command: random name, locked to this user and SYSTEM, removed afterwards.
+      fs.mkdirSync(o.scratchDir, { recursive: true });
+      const dir = path.join(o.scratchDir, `relay-elevated-${randomUUID()}`);
+      fs.mkdirSync(dir, { mode: 0o700 });
+      try {
+        try { await (o.lockDown ?? (d => lockDownWindowsDir(d, runCommand)))(dir); } catch (e) {
+          throw new SandboxInstallError('UNKNOWN', `${e instanceof Error ? e.message : String(e)} Nothing was changed.`);
+        }
+        await runStreaming(elevate(o.platform, cmd.argv, dir), cmd, o, out, err);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
       return;
     }
     default: { const never: never = cmd; throw new Error(`Unknown command ${JSON.stringify(never)}`); }
@@ -126,8 +158,44 @@ export function mergeJsonFile(file: string, merge: Record<string, unknown>) {
   fs.renameSync(tmp, file);
 }
 
+export async function sha256File(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+/**
+ * Downloads a pinned file over HTTPS into `file`, checking its SHA-256 before it's moved into place, so nothing later
+ * can use an unverified file. A file already there with the right hash is reused.
+ */
+export async function downloadVerified(pin: PinnedFile, file: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<'cached' | 'downloaded'> {
+  if (!/^[0-9a-f]{64}$/.test(pin.sha256)) throw new SandboxInstallError('CHECKSUM', `No valid SHA-256 is pinned for ${pin.url}.`);
+  if (!pin.url.startsWith('https://')) throw new SandboxInstallError('NETWORK', `Relay only downloads over HTTPS (${pin.url}).`);
+  if (fs.existsSync(file) && await sha256File(file) === pin.sha256) return 'cached';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const partial = `${file}.${randomUUID()}.partial`;
+  const hash = createHash('sha256');
+  try {
+    let res: Response;
+    try { res = await fetchImpl(pin.url, { signal, redirect: 'follow' }); } catch (e) {
+      if (signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
+      throw new SandboxInstallError('NETWORK', `Couldn't download ${pin.url} (${e instanceof Error ? e.message : String(e)}).`);
+    }
+    if (!res.ok || !res.body) throw new SandboxInstallError('NETWORK', `Couldn't download ${pin.url} (HTTP ${res.status}).`);
+    const fd = fs.openSync(partial, 'wx', 0o600);
+    try {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) { hash.update(chunk); fs.writeSync(fd, chunk); }
+    } finally { fs.closeSync(fd); }
+    const actual = hash.digest('hex');
+    if (actual !== pin.sha256) throw new SandboxInstallError('CHECKSUM', `The download was damaged or changed: ${path.basename(file)} has SHA-256 ${actual}, expected ${pin.sha256}. Nothing was installed.`);
+    fs.renameSync(partial, file);
+    return 'downloaded';
+  } finally {
+    fs.rmSync(partial, { force: true });
+  }
+}
+
 async function runStreaming(cmd: ElevatedCommand, source: Extract<InstallCommand, { kind: 'run' }>, o: ExecuteOptions, out: (l: string) => void, err: (l: string) => void): Promise<void> {
-  for (const f of cmd.files) { fs.mkdirSync(path.dirname(f.path), { recursive: true }); fs.writeFileSync(f.path, f.contents, 'utf8'); }
   let stderrText = '';
   const outLines = lineSplitter(out);
   const errLines = lineSplitter(l => { stderrText += l + '\n'; err(l); });
@@ -156,7 +224,7 @@ async function runStreaming(cmd: ElevatedCommand, source: Extract<InstallCommand
     }
   } finally {
     tail?.stop();
-    for (const f of [...cmd.files.map(f => f.path), ...(cmd.logFile ? [cmd.logFile] : [])]) fs.rmSync(f, { force: true });
+    if (cmd.logFile) fs.rmSync(cmd.logFile, { force: true });
   }
 }
 

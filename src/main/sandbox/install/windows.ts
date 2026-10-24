@@ -5,13 +5,15 @@
 import type { SandboxActionId } from '../../../shared/sandbox';
 import { RELAY_VM_NAME } from '../paths';
 import { manual, run, type InstallPlan, type PlanContext } from './types';
-import { SYSBOX_VERSION } from './linux';
+import { ROOTFUL_GVISOR_DIR } from './linux';
+import { cpuArch, fetchVerifiedSh, GVISOR_TARBALL, GVISOR_VERSION, SYSBOX_DEB, SYSBOX_VERSION } from './pins';
 
 export const MIN_FREE_GB_VM = 6;
 const inVm = (label: string, script: string) => run(label, ['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', '/bin/sh', '-c', script]);
 
 export function windowsPlan(actionId: SandboxActionId, ctx: PlanContext): InstallPlan | undefined {
   const plan = (title: string, commands: InstallPlan['commands'], extra: Partial<InstallPlan> = {}): InstallPlan => ({ actionId, title, commands, restart: 'none', ...extra });
+  const arch = cpuArch(ctx.arch);
   switch (actionId) {
     case 'virtualization':
       return plan('Turn on Windows virtualization', [
@@ -34,15 +36,16 @@ export function windowsPlan(actionId: SandboxActionId, ctx: PlanContext): Instal
     case 'docker-daemon':
       return plan('Start Docker in Relay\'s Linux', [inVm(`Start Docker in ${RELAY_VM_NAME}`, 'systemctl enable --now docker')]);
     case 'sysbox': {
-      const deb = `sysbox-ce_${SYSBOX_VERSION}-0.linux_${ctx.arch === 'arm64' ? 'arm64' : 'amd64'}.deb`;
+      if (!arch) return undefined;
       return plan('Install Sysbox in Relay\'s Linux', [inVm(`Install Sysbox ${SYSBOX_VERSION} in ${RELAY_VM_NAME}`,
-        `set -e; cd "$(mktemp -d)"; curl -fsSLO https://downloads.nestybox.com/sysbox/releases/v${SYSBOX_VERSION}/${deb}; apt-get install -y ./${deb}; systemctl enable --now sysbox`)]);
+        `set -e; d=$(mktemp -d); ${fetchVerifiedSh(SYSBOX_DEB[arch], '$d/sysbox.deb')}; apt-get install -y "$d/sysbox.deb"; systemctl enable --now sysbox; rm -rf "$d"`)]);
     }
     case 'gvisor':
-      return plan('Install gVisor in Relay\'s Linux', [inVm(`Install runsc in ${RELAY_VM_NAME}`, [
-        'set -e', 'cd "$(mktemp -d)"', 'URL=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)',
-        'curl -fsSLO "$URL/runsc" -O "$URL/runsc.sha512"', 'sha512sum -c runsc.sha512',
-        'install -m 755 runsc /usr/local/bin/runsc', '/usr/local/bin/runsc install', 'systemctl restart docker',
+      if (!arch) return undefined;
+      return plan('Install gVisor in Relay\'s Linux', [inVm(`Install gVisor ${GVISOR_VERSION} in ${RELAY_VM_NAME}`, [
+        'set -e', 'd=$(mktemp -d)', fetchVerifiedSh(GVISOR_TARBALL[arch], '$d/gvisor.tar.bz2'),
+        `rm -rf ${ROOTFUL_GVISOR_DIR}`, `mkdir -p ${ROOTFUL_GVISOR_DIR}`, `tar -xjf "$d/gvisor.tar.bz2" -C ${ROOTFUL_GVISOR_DIR}`,
+        `ln -sf ${ROOTFUL_GVISOR_DIR}/runsc /usr/local/bin/runsc`, `${ROOTFUL_GVISOR_DIR}/runsc install`, 'systemctl restart docker', 'rm -rf "$d"',
       ].join('; '))]);
     default:
       return undefined;

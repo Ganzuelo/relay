@@ -8,12 +8,13 @@ import path from 'node:path';
 import {
   SANDBOX_ENGINES, SANDBOX_LINUX_MODES, SANDBOX_MAC_ENGINES,
   type SandboxActionId, type SandboxChecklist, type SandboxCommandPreview, type SandboxEngine, type SandboxInstallEvent, type SandboxInstallOptions,
-  type SandboxInstallStart, type SandboxPreferences, type SandboxResumeResult, type SandboxSetupSaved, type SandboxStartVmResult, type SandboxTestResult,
+  type SandboxInstallStart, type SandboxPreferences, type SandboxResumeResult, type SandboxSetupSaved, type SandboxStartVmResult, type SandboxStepStatus,
+  type SandboxTestResult,
 } from '../../shared/sandbox';
 import { detectSandbox, failure, toPlatform, type Detection } from './detect';
 import { boxEngine } from './engines';
 import { systemProbeHost, type ProbeHost } from './exec';
-import { displayCommand, elevate, elevationFor, executePlan, installPlan, type ChildLike, type InstallOutcome, type SpawnFn } from './install';
+import { displayCommand, elevate, elevationFor, executePlan, installPlan, PRIVATE_DIR_PLACEHOLDER, type ChildLike, type InstallOutcome, type SpawnFn } from './install';
 import { RELAY_VM_NAME, relayPaths, type RelayPaths, type SandboxPaths } from './paths';
 import { relaunchHook, RunStore } from './state';
 import { probeTarball, runSandboxTest, sandboxTestPlan } from './test';
@@ -26,6 +27,8 @@ export const DEFAULT_PREFERENCES: SandboxPreferences = { engine: 'relay', linuxM
 export const VM_BOOT_TIMEOUT_MS = 90_000;
 /** A boot this much newer than the one saved counts as "the computer restarted". */
 const BOOT_TOLERANCE_MS = 60_000;
+/** Detection results that contradict a saved "done". `not-checked` doesn't: it means Relay couldn't look. */
+const STILL_NEEDED = new Set<SandboxStepStatus>(['missing', 'outdated', 'error', 'unsupported']);
 
 export interface SandboxServiceOptions {
   paths: SandboxPaths;
@@ -42,6 +45,9 @@ export interface SandboxServiceOptions {
   /** Linux login session (XDG_SESSION_ID), to notice a sign-out and sign-in. */
   sessionId?: string;
   vmBootTimeoutMs?: number;
+  /** For tests: the fetch used by verified downloads, and the Windows folder lock-down. */
+  fetch?: typeof fetch;
+  lockDown?(dir: string): Promise<void>;
 }
 
 const realSpawn: SpawnFn = ([cmd, ...args], env) => spawn(cmd, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
@@ -130,8 +136,13 @@ export class SandboxService {
   /** Windows: boot relay-sandbox (90 s budget, one retry after `wsl --terminate`), keep it alive while Relay runs, then check inside. */
   async startVm(): Promise<SandboxStartVmResult> {
     if (toPlatform(this.host.platform) !== 'win32') return { ok: false, code: 'UNSUPPORTED', message: 'Only Windows starts Relay\'s Linux before checking.' };
+    if (this.mode !== 'live') {
+      // Starting a VM is a real side effect, so a dry run only describes it and checks without starting anything.
+      return { ok: true, dryRun: true, bootMs: 0, wouldRun: [displayCommand(this.bootArgv()), displayCommand(this.keepaliveArgv())], checklist: (await this.detect()).checklist };
+    }
     const began = this.now();
-    const boot = () => this.host.run('wsl.exe', ['--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', '/bin/true'], { timeoutMs: this.opts.vmBootTimeoutMs ?? VM_BOOT_TIMEOUT_MS });
+    const [bootCmd, ...bootArgs] = this.bootArgv();
+    const boot = () => this.host.run(bootCmd, bootArgs, { timeoutMs: this.opts.vmBootTimeoutMs ?? VM_BOOT_TIMEOUT_MS });
     let out = await boot();
     if (out.kind === 'timeout') {
       await this.host.run('wsl.exe', ['--terminate', RELAY_VM_NAME]);
@@ -144,13 +155,16 @@ export class SandboxService {
       return { ok: false, code: 'UNKNOWN', message };
     }
     this.holdKeepalive();
-    return { ok: true, bootMs: this.now() - began, checklist: (await this.detect()).checklist };
+    return { ok: true, dryRun: false, bootMs: this.now() - began, checklist: (await this.detect()).checklist };
   }
+
+  private bootArgv() { return ['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', '/bin/true']; }
+  private keepaliveArgv() { return ['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', 'sleep', 'infinity']; }
 
   /** WSL stops a distro a few seconds after its last process exits, which would take Docker inside down between agent runs. */
   private holdKeepalive() {
     if (this.keepalive) return;
-    const child = (this.opts.spawn ?? realSpawn)(['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', 'sleep', 'infinity']);
+    const child = (this.opts.spawn ?? realSpawn)(this.keepaliveArgv());
     this.keepalive = child;
     const clear = () => { if (this.keepalive === child) this.keepalive = undefined; };
     child.on('close', clear);
@@ -180,20 +194,23 @@ export class SandboxService {
         throw new Error(`This step needs your explicit consent first (${plan.consent}).`);
       }
       const dryRun = this.mode !== 'live';
-      const saved = this.loadOrNewRun();
-      const st = saved.steps[actionId] ?? { status: 'pending', attempts: 0 };
-      saved.steps[actionId] = { ...st, status: 'running', attempts: st.attempts + 1 };
-      const stepInfo = checklist.steps.find(s => s.id === actionId);
-      if (stepInfo && !stepInfo.required && !saved.optionalChosen.includes(actionId)) saved.optionalChosen.push(actionId);
-      saved.optionalSkipped = saved.optionalSkipped.filter(id => id !== actionId);
-      saved.phase = 'installing';
-      this.saveRun(saved);
+      // A dry run changes nothing, including the saved run: otherwise a simulated step would count as done on resume.
+      if (!dryRun) {
+        const saved = this.loadOrNewRun();
+        const st = saved.steps[actionId] ?? { status: 'pending', attempts: 0 };
+        saved.steps[actionId] = { ...st, status: 'running', attempts: st.attempts + 1 };
+        const stepInfo = checklist.steps.find(s => s.id === actionId);
+        if (stepInfo && !stepInfo.required && !saved.optionalChosen.includes(actionId)) saved.optionalChosen.push(actionId);
+        saved.optionalSkipped = saved.optionalSkipped.filter(id => id !== actionId);
+        saved.phase = 'installing';
+        this.saveRun(saved);
+      }
       const log = (line: string) => this.emit({ runId, actionId, at: this.now(), kind: 'log', stream: 'info', line });
       void executePlan(plan, {
         runId, dryRun, platform: context.platform, spawn: this.opts.spawn ?? realSpawn, freeGb: checklist.system.freeGb,
-        emit: e => this.emit(e), scratchDir: this.opts.scratchDir ?? os.tmpdir(), dryRunDelayMs: this.opts.dryRunDelayMs ?? 250,
-        signal: controller.signal, now: this.now,
-        finish: outcome => this.finishStep(actionId, outcome, checklist, dryRun, log),
+        emit: e => this.emit(e), scratchDir: this.opts.scratchDir ?? path.join(this.rp.stateDir, 'tmp'), dryRunDelayMs: this.opts.dryRunDelayMs ?? 250,
+        signal: controller.signal, now: this.now, fetch: this.opts.fetch, lockDown: this.opts.lockDown,
+        finish: dryRun ? undefined : outcome => this.finishStep(actionId, outcome, checklist, log),
       }).finally(() => { if (this.active?.runId === runId) this.active = undefined; });
       return { runId, dryRun };
     } catch (e) {
@@ -216,9 +233,10 @@ export class SandboxService {
     for (const c of plan.commands) {
       if (c.kind === 'manual') preview.manual.push(...c.lines);
       else if (c.kind === 'json-merge') preview.lines.push({ label: c.label, elevated: false, command: `# merge into ${c.file}: ${JSON.stringify(c.merge)}` });
+      else if (c.kind === 'download') preview.lines.push({ label: c.label, elevated: false, command: `# download ${c.pin.url} to ${c.file} (SHA-256 ${c.pin.sha256})` });
       else preview.lines.push({
         label: c.label, elevated: c.elevate,
-        command: c.elevate ? displayCommand(elevate(context.platform, c.argv, { dir: this.opts.scratchDir ?? os.tmpdir(), id: 'preview' }).argv) : displayCommand(c.argv, c.env),
+        command: c.elevate ? displayCommand(elevate(context.platform, c.argv, PRIVATE_DIR_PLACEHOLDER).argv) : displayCommand(c.argv, c.env),
       });
     }
     return preview;
@@ -255,7 +273,8 @@ export class SandboxService {
     });
   }
 
-  private async finishStep(actionId: SandboxActionId, outcome: InstallOutcome, checklist: SandboxChecklist, dryRun: boolean, log: (l: string) => void) {
+  /** Live runs only: dry runs never touch the saved run. */
+  private async finishStep(actionId: SandboxActionId, outcome: InstallOutcome, checklist: SandboxChecklist, log: (l: string) => void) {
     const saved = this.loadOrNewRun();
     const st = saved.steps[actionId] ?? { status: 'pending', attempts: 1 };
     const at = this.now();
@@ -263,10 +282,10 @@ export class SandboxService {
       saved.steps[actionId] = { status: 'done', attempts: st.attempts, finishedAt: at };
       if (outcome.restart === 'reboot') {
         saved.phase = 'awaiting-reboot';
-        saved.reboot = { requestedAt: at, bootTimeAtRequest: this.bootTime(), runOnceRegistered: await this.registerHook(dryRun, log) };
+        saved.reboot = { requestedAt: at, bootTimeAtRequest: this.bootTime(), runOnceRegistered: await this.registerHook(log) };
       } else if (outcome.restart === 'relogin') {
         saved.phase = 'awaiting-relogin';
-        const registered = await this.registerHook(dryRun, log);
+        const registered = await this.registerHook(log);
         saved.relogin = { requestedAt: at, bootTimeAtRequest: this.bootTime(), ...(this.opts.sessionId ? { sessionId: this.opts.sessionId } : {}), ...(registered ? { autostartFile: this.rp.autostartFile } : {}) };
       } else saved.phase = 'installing';
     } else {
@@ -277,14 +296,11 @@ export class SandboxService {
     this.saveRun(saved);
   }
 
-  private async registerHook(dryRun: boolean, log: (l: string) => void): Promise<boolean> {
+  private async registerHook(log: (l: string) => void): Promise<boolean> {
     const platform = toPlatform(this.host.platform);
     const hook = platform === 'other' ? undefined : relaunchHook(platform, this.rp, this.opts.paths.relaunch);
     if (!hook) return false;
-    if (dryRun) {
-      log(hook.kind === 'run-once' ? `[dry run] would register: ${displayCommand(hook.add)}` : `[dry run] would write ${hook.file} so Relay reopens after you sign in`);
-      return false;
-    }
+    log(hook.kind === 'run-once' ? 'Relay will reopen after the restart to finish setup.' : 'Relay will reopen after you sign in again to finish setup.');
     if (hook.kind === 'run-once') return (await this.host.run(hook.add[0], hook.add.slice(1))).kind === 'ok';
     fs.mkdirSync(path.dirname(hook.file), { recursive: true });
     fs.writeFileSync(hook.file, hook.contents, { mode: 0o644 });
@@ -326,16 +342,28 @@ export class SandboxService {
     return saved;
   }
 
-  /** Detection wins over the saved run; relaunch hooks are removed once the restart or sign-in happened. */
+  /**
+   * Detection wins over the saved run in both directions: a step it now sees as ok becomes done, and a step saved as done
+   * that it sees as missing, outdated, broken or unsupported goes back to pending (it was undone, or never really
+   * happened, e.g. saved by an older dry run). While a restart or sign-in is pending, "done" steps can't show yet, so
+   * they're left alone. Relaunch hooks are removed once the restart or sign-in happened.
+   */
   async resume(): Promise<SandboxResumeResult> {
     const saved = await this.getState();
     if (!saved) throw new Error('There\'s no saved sandbox setup to resume.');
     const { checklist } = await this.detect();
+    const waiting = saved.phase === 'awaiting-reboot' || saved.phase === 'awaiting-relogin';
+    let reopened = false;
     for (const s of checklist.steps) {
       const st = saved.steps[s.id];
-      if (st && st.status !== 'done' && st.status !== 'skipped' && s.status === 'ok') saved.steps[s.id] = { status: 'done', attempts: st.attempts, finishedAt: this.now() };
+      if (!st) continue;
+      if (st.status !== 'done' && st.status !== 'skipped' && s.status === 'ok') saved.steps[s.id] = { status: 'done', attempts: st.attempts, finishedAt: this.now() };
+      else if (st.status === 'done' && !waiting && STILL_NEEDED.has(s.status)) {
+        saved.steps[s.id] = { status: 'pending', attempts: st.attempts };
+        reopened = true;
+      }
     }
-    const waiting = saved.phase === 'awaiting-reboot' || saved.phase === 'awaiting-relogin';
+    if (reopened && saved.phase === 'ready') saved.phase = 'installing';
     if (!waiting) {
       await this.unregisterHook(saved);
       if (saved.phase !== 'ready') saved.phase = Object.values(saved.steps).some(st => st?.status === 'failed') ? 'error' : 'installing';

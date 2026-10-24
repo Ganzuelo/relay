@@ -1,5 +1,5 @@
-// One install plan per step and OS. Plans are prototype stubs: ⚠️ none has run end to end. The service runs them as a dry
-// run unless Relay was started with RELAY_SANDBOX_INSTALL=live.
+// One install plan per step and OS. ⚠️ No plan has run end to end yet. The service runs them as a dry run unless an
+// unpackaged Relay was started with RELAY_SANDBOX_INSTALL=live. Downloads are pinned in pins.ts.
 import type { SandboxActionId } from '../../../shared/sandbox';
 import { linuxPlan } from './linux';
 import { macPlan } from './mac';
@@ -9,7 +9,8 @@ import { windowsPlan } from './windows';
 export * from './types';
 export * from './elevate';
 export * from './execute';
-export { SYSBOX_VERSION, DOCKER_STATIC_VERSION, MIN_FREE_GB_LINUX } from './linux';
+export * from './pins';
+export { MIN_FREE_GB_LINUX, ROOTFUL_GVISOR_DIR, cacheFile } from './linux';
 export { MIN_FREE_GB_VM } from './windows';
 
 const NAMES: Record<SandboxActionId, string> = {
