@@ -445,6 +445,16 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .settings-section__note { margin: 0; padding: 0 8px; font-size: 12px; line-height: 16px; color: var(--sand-text-tertiary); }
 .settings-section__note code { font-size: 11.5px; }
 .sandbox-log { margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto; border-radius: 10px; background: var(--sand-bg-chrome); border: 0.909px solid var(--hairline); font-size: 11.5px; line-height: 16px; white-space: pre-wrap; word-break: break-all; color: var(--sand-text-secondary); }
+/* Dev sandbox panel: plain white Lucide icons, no tile behind them (not even on hover). */
+.sandbox-status { display: inline-flex; color: var(--sand-icon-primary); }
+.sandbox-icon-button.icon-button--ghost, .sandbox-icon-button.icon-button--ghost:hover { background: transparent; color: var(--sand-icon-primary); }
+.sandbox-icon-button.icon-button--ghost:hover { color: var(--sand-text-primary); }
+.sandbox-icon-button:focus-visible { outline: 2px solid var(--sand-border-focus-primary); outline-offset: 1px; }
+.sandbox-icon-button:disabled { opacity: 0.4; cursor: default; }
+.sandbox-copyable { position: relative; }
+.sandbox-copyable .sandbox-log { padding-right: 36px; }
+.sandbox-copyable__button { position: absolute; top: 6px; right: 6px; }
+.sandbox-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .settings-card { border-radius: 12px; background: var(--sand-bg-elevated); border: 0.909px solid var(--hairline); display: flex; flex-direction: column; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 20px; min-height: 48px; padding: 10px 14px; font-size: 13px; line-height: 18px; }
 .settings-row + .settings-row { border-top: 0.5px solid var(--hairline); }

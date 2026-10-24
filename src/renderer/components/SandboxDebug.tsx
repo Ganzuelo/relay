@@ -1,13 +1,66 @@
 // Dev-only view of the agent sandbox backend (Settings › Computer, `npm run dev` only). A stand-in for the setup
 // wizard (SandboxSetup.tsx in the wizard spec), which is built separately.
 import { useEffect, useState } from 'react';
-import type { SandboxActionId, SandboxChecklist, SandboxCommandPreview, SandboxInstallEvent, SandboxSetupSaved, SandboxStepStatus, SandboxTestResult } from '../../shared/sandbox';
-import { api, Icon } from '../lib/ui';
+import type { SandboxActionId, SandboxChecklist, SandboxCommandPreview, SandboxInstallEvent, SandboxSetupSaved, SandboxStep, SandboxStepStatus, SandboxTestResult } from '../../shared/sandbox';
+import { clipboardWriter, createCopyController, type CopyState } from '../lib/copyFeedback';
+import { api, Icon, type IconName } from '../lib/ui';
 import { Select } from './controls';
 
-const STATUS_CLASS: Record<SandboxStepStatus, string> = {
-  ok: 'text-success', missing: 'text-danger', outdated: 'text-danger', unsupported: 'text-tertiary', error: 'text-danger', 'not-checked': 'text-tertiary', 'not-applicable': 'text-tertiary',
+/** Plain Lucide icons, the status always in the tooltip and accessible name too (never shape alone). */
+export const STATUS_ICON: Record<SandboxStepStatus, { icon: IconName; label: string }> = {
+  ok: { icon: 'circle-check', label: 'OK' },
+  missing: { icon: 'circle-x', label: 'Missing' },
+  unsupported: { icon: 'circle-x', label: 'Unsupported' },
+  outdated: { icon: 'circle-alert', label: 'Outdated' },
+  error: { icon: 'circle-alert', label: 'Error' },
+  'not-checked': { icon: 'circle-alert', label: 'Not checked' },
+  'not-applicable': { icon: 'circle-alert', label: 'Not applicable' },
 };
+export const canInstall = (status: SandboxStepStatus) => status === 'missing' || status === 'outdated' || status === 'error';
+
+export function StatusIcon({ status }: { status: SandboxStepStatus }) {
+  const { icon, label } = STATUS_ICON[status];
+  return <span className="sandbox-status" role="img" aria-label={`Status: ${label}`} title={label}><Icon name={icon} size={16} /></span>;
+}
+
+export function InstallButton({ step, disabled, onInstall }: { step: Pick<SandboxStep, 'label'>; disabled: boolean; onInstall(): void }) {
+  return (
+    <button type="button" className="icon-button icon-button--ghost icon-button--sm sandbox-icon-button" aria-label={`Install ${step.label}`} title={`Install ${step.label}`} disabled={disabled} onClick={onInstall}>
+      <Icon name="download" size={16} />
+    </button>
+  );
+}
+
+export function copyButtonLabel(state: CopyState, what: string): string {
+  switch (state) {
+    case 'idle': return `Copy ${what}`;
+    case 'copied': return 'Copied';
+    case 'failed': return 'Couldn\'t copy. Select the text and copy it instead.';
+    default: { const never: never = state; return String(never); }
+  }
+}
+const COPY_ICON: Record<CopyState, IconName> = { idle: 'copy', copied: 'check', failed: 'circle-alert' };
+
+export function CopyButton({ text, what, initialState = 'idle' }: { text: string; what: string; initialState?: CopyState }) {
+  const [state, setState] = useState<CopyState>(initialState);
+  const [controller] = useState(() => createCopyController({ write: clipboardWriter(), onChange: setState }));
+  useEffect(() => () => controller.dispose(), [controller]);
+  const label = copyButtonLabel(state, what);
+  return (
+    <>
+      <button type="button" className="icon-button icon-button--ghost icon-button--sm sandbox-icon-button sandbox-copyable__button" aria-label={label} title={label}
+        onClick={() => void controller.copy(text)}>
+        <Icon name={COPY_ICON[state]} size={14} />
+      </button>
+      <span className="sandbox-sr" role="status">{state === 'copied' ? 'Copied to clipboard' : state === 'failed' ? 'Couldn\'t copy to the clipboard' : ''}</span>
+    </>
+  );
+}
+
+/** A command or log block with a copy button in its top-right corner. */
+export function CopyableBlock({ text, what }: { text: string; what: string }) {
+  return <div className="sandbox-copyable"><pre className="sandbox-log">{text}</pre><CopyButton text={text} what={what} /></div>;
+}
 
 function logLine(e: SandboxInstallEvent): string {
   switch (e.kind) {
@@ -93,10 +146,8 @@ export function SandboxDebug() {
               </span>
             </span>
             <span className="settings-row__controls">
-              <span className={STATUS_CLASS[s.status]}>{s.status}</span>
-              {(s.status === 'missing' || s.status === 'outdated' || s.status === 'error') && (
-                <button className="pill-button pill-button--small" disabled={!!running || busy} onClick={() => review(s.installActionId)}>Install</button>
-              )}
+              <StatusIcon status={s.status} />
+              {canInstall(s.status) && <InstallButton step={s} disabled={!!running || busy} onInstall={() => review(s.installActionId)} />}
             </span>
           </div>
         ))}
@@ -107,7 +158,7 @@ export function SandboxDebug() {
         <div className="settings-card">
           <div className="settings-row"><span className="settings-row__stack">
             <span>{preview.title}{preview.elevation ? ` (asks via ${preview.elevation})` : ''}</span>
-            <pre className="sandbox-log">{[...preview.manual.map(l => `# ${l}`), ...preview.lines.map(l => `${l.elevated ? '# elevated\n' : ''}${l.command}`)].join('\n')}</pre>
+            <CopyableBlock what="commands" text={[...preview.manual.map(l => `# ${l}`), ...preview.lines.map(l => `${l.elevated ? '# elevated\n' : ''}${l.command}`)].join('\n')} />
             {preview.consent === 'docker-group' && (
               <label><input type="checkbox" checked={consented} onChange={e => setConsented(e.target.checked)} /> I understand this gives Docker admin-level access on this computer</label>
             )}
@@ -121,8 +172,8 @@ export function SandboxDebug() {
         </div>
       )}
       {error && <p className="settings-section__note text-danger">{error}</p>}
-      {log.length > 0 && <pre className="sandbox-log">{log.join('\n')}</pre>}
-      {test && <pre className="sandbox-log">{[`Test (${test.engine})${test.dryRun ? ', dry run' : ''}: ${test.passed ? 'passed' : 'not passed'}`, ...test.checks.map(c => `${c.status} ${c.title}: ${c.detail}`)].join('\n')}</pre>}
+      {log.length > 0 && <CopyableBlock what="install log" text={log.join('\n')} />}
+      {test && <CopyableBlock what="test commands" text={[`Test (${test.engine})${test.dryRun ? ', dry run' : ''}: ${test.passed ? 'passed' : 'not passed'}`, ...test.checks.map(c => `${c.status} ${c.title}: ${c.detail}`)].join('\n')} />}
       <div className="settings-row__controls">
         <button className="pill-button" disabled={busy} onClick={check}><Icon name="refresh-cw" size={14} /> {busy ? 'Working…' : 'Check sandbox runtime'}</button>
         {checklist?.platform === 'win32' && <button className="pill-button" disabled={busy} onClick={startVm}>Start Linux and check</button>}
