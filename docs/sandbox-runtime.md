@@ -93,6 +93,8 @@ On Windows, a normal check never starts a VM. The "Starting Linux…" step (scre
 2. If that times out, it runs `wsl --terminate` and retries once.
 3. Once the VM is up, it holds a keepalive (`sleep infinity`) until Relay quits, so WSL doesn't stop the distro between agent runs. After that, each probe inside gets 15 s.
 
+In a dry run, `sandboxStartVm` starts nothing. It returns `{ ok: true, dryRun: true, wouldRun }` with a normal check, so the inside steps stay `not-checked`.
+
 The version floors (Docker 24, Sysbox 0.7.0, WSL 2.0, Windows build 19041, macOS 13, Lima 1.0, kernel 5.12 for Sysbox, free space 2 GB on Linux and 6 GB for a VM) are ⚠️ placeholders. They live in `detect/common.ts`, `engines.ts` and `install/`, and the copy interpolates them.
 
 ## Install actions
@@ -112,10 +114,38 @@ The backend refuses a run in three cases: the step is `unsupported`, it needs co
 Elevation always uses the OS dialog, never a terminal:
 
 - **Linux:** `pkexec /bin/sh -c '<script>' sh <args>`. User input is passed as `$1`, `$2` and so on. Spec §5.1 wants a polkit helper with an allow-list of verbs; that's not built yet.
-- **Windows:** UAC through `Start-Process -Verb RunAs`, with output tailed from a temporary log file. Exit 3010 counts as success with a restart. Steps inside `relay-sandbox` run as root in the VM and need no UAC.
+- **Windows:** UAC through `Start-Process -Verb RunAs`. The elevated PowerShell gets its command as `-EncodedCommand` (base64 of UTF-16LE), so there's no script file anyone could swap and no `-ExecutionPolicy Bypass`. Relay refuses commands longer than 32,000 characters (Windows' limit is 32,767), and elevated commands are short.
+  - The elevated output goes to a log in a fresh folder, `<userData>/sandbox/tmp/relay-elevated-<uuid>`.
+  - Before anything is elevated, `icacls /inheritance:r` limits that folder to the current user's SID (from `whoami /user`) and SYSTEM. If that fails, nothing is elevated.
+  - Relay tails the log into `log` events, then deletes the folder.
+  - Exit 3010 counts as success with a restart. Steps inside `relay-sandbox` run as root in the VM and need no UAC.
 - **macOS:** `osascript … with administrator privileges`, only used for Rosetta. Relay's VM needs no password.
 
-**Everything is a dry run by default**: the log shows each command and how it would be elevated. `RELAY_SANDBOX_INSTALL=live` runs commands, writes relaunch hooks and makes the final test create a container. ⚠️ No plan has run end to end yet, so only use live mode in a throwaway VM. The renderer can't turn it on.
+## Dry runs and packaged builds
+
+- **Packaged builds get no sandbox backend.** When `app.isPackaged`, `main.ts` creates no `SandboxService` and registers none of its 11 IPC channels (`sandboxRuntimeConfig` in `ipc.ts`). The bridge methods still exist in the preload, but calling them fails with "no handler". The only UI is the development-only debug panel, and unused channels that can start VMs or run elevated installs would only add attack surface. Shipping the wizard means changing that one function on purpose.
+- **Everything is a dry run by default.** The log shows each command and how it would be elevated. A dry run changes nothing:
+  - it writes no `setup-state.json` and registers no relaunch hook
+  - it doesn't start the WSL distro
+  - the final test only describes its commands
+- **Live mode** needs `RELAY_SANDBOX_INSTALL=live` in a development build. It runs commands, writes the saved run and relaunch hooks, and makes the final test create a container. ⚠️ No plan has run end to end yet, so only use live mode in a throwaway VM. The renderer can't turn it on.
+
+## Pinned downloads
+
+Relay never downloads "latest". Each file has an exact version and SHA-256 in `install/pins.ts`:
+
+- **On a Linux host,** Relay downloads the file itself over HTTPS into `<userData>/sandbox/cache`, hashing while it streams, and only moves a matching file into place. A cached file is re-hashed before reuse.
+- **Root scripts** copy the verified file into a `mktemp -d` folder only root can write, and check the hash again before `apt-get install` or `tar`, so the file can't be swapped in between.
+- **Inside `relay-sandbox` (Windows),** the step downloads with `curl` and runs `sha256sum -c` before installing.
+- All of these run under `set -e`, so a failed download, copy or check stops the script.
+
+| File | Version | Checksum source |
+| --- | --- | --- |
+| Docker static + rootless extras (x86_64, aarch64) | 29.9.2 | **Not published by Docker.** `download.docker.com` has no checksum files for the static tarballs, and the moby GitHub release has no assets. Computed by Relay from HTTPS downloads on 2026-10-24: they pin the bytes, but they aren't an official checksum. |
+| Sysbox CE `.deb` (amd64, arm64) | 0.7.1 | Official: the "Checksums" section of the [v0.7.1 release notes](https://github.com/nestybox/sysbox/releases/tag/v0.7.1), which matches GitHub's asset digest. |
+| gVisor release tarball (x86_64, aarch64; `runsc`, shim and helpers) | release-20261019.0 | Official: the `SHA256SUMS` asset of the [GitHub release](https://github.com/google/gvisor/releases/tag/release-20261019.0), which matches GitHub's asset digest. The `storage.googleapis.com/.../latest` path the old plans used returned 404. |
+
+Updating a version means changing `pins.ts` (URL and hash) in a reviewed commit.
 
 ## Saved run and resume (spec §13 Q3)
 
@@ -124,7 +154,12 @@ Elevation always uses the OS dialog, never a terminal:
 - **Restart (Windows):** a step with `restart: 'reboot'` sets `awaiting-reboot`, records the boot time and registers `HKCU\…\RunOnce\RelaySandboxResume` (no admin). After a newer boot, `sandboxGetState` reports `resumed`.
 - **Sign-out (Linux):** a step with `restart: 'relogin'` (docker or kvm group) sets `awaiting-relogin` and writes `~/.config/autostart/relay-sandbox-resume.desktop`. A new `XDG_SESSION_ID` or a newer boot gives `resumed`.
 - **Crash or quit mid-step:** a step still marked `running` at launch becomes `failed` with `INTERRUPTED`.
-- **`sandboxResume`:** re-checks first, so a step detection now sees as `ok` becomes `done`. It then removes the relaunch hook, sets `installing` (or `error` if something failed), and returns `next`: the failed step (screen 06c) or the next queued one.
+- **`sandboxResume`:** re-checks first, and detection wins in both directions:
+  - A step detection now sees as `ok` becomes `done`.
+  - A step saved as `done` that detection sees as `missing`, `outdated`, `error` or `unsupported` goes back to `pending`. That covers a step that was undone since, or one saved by an older build's dry run.
+  - Exceptions: while a restart or sign-in is pending, `done` steps are left alone (the change can't show yet), and so are steps detection reports as `not-checked`.
+
+  It then removes the relaunch hook, sets `installing` (or `error` if something failed), and returns `next`: the failed step (screen 06c) or the next queued one.
 - **`sandboxDiscardRun`** is "Start over".
 
 ## The final test (spec §8)
@@ -146,7 +181,7 @@ These are added to `window.relay`. Channel names match the method names, and all
 | `getSandboxChecklist({ startVms? })` | Checklist (`startVms` = `sandboxStartVm` first) |
 | `runSandboxInstall(id, { consent? })`, `cancelSandboxInstall(runId)` | Install one step, streamed as `sandbox-install` events |
 | `sandboxGetCommands(id)` | Exact commands for the consent card |
-| `sandboxStartVm()` | Windows "Starting Linux…" (returns `{ ok, checklist }` or `{ ok: false, code }`) |
+| `sandboxStartVm()` | Windows "Starting Linux…" (returns `{ ok, dryRun, checklist }` or `{ ok: false, code }`; never boots in a dry run) |
 | `sandboxGetState()`, `sandboxResume()`, `sandboxDiscardRun()` | Saved run |
 | `sandboxChooseEngine(engine)`, `sandboxSetPreferences({ linuxMode?, macEngine? })` | Q6, Q4, Q5 |
 | `sandboxRunTest()` | Final test |
@@ -168,5 +203,5 @@ await relay.sandboxSetPreferences({ linuxMode: 'rootful-sysbox' })
 await relay.sandboxGetCommands('docker')                          // consent: 'docker-group'
 relay.onEvent(e => e.type === 'sandbox-install' && console.log(e.event))
 await relay.runSandboxInstall('docker', { consent: ['docker-group'] })   // dry run
-await relay.sandboxGetState()                                      // phase: 'awaiting-relogin'
+await relay.sandboxGetState()                                      // null: dry runs save nothing
 ```
