@@ -1,6 +1,6 @@
 // The final "sandbox ready" test (spec §8): start a tiny probe box with no network, no mounts and tight limits, run one
 // command in it, check it's sealed off, then remove it. Cleanup always runs. Dry runs only describe the commands.
-// ⚠️ The probe image tarball isn't built yet, and on Windows its path must be translated for WSL (/mnt/c/...).
+// Build the pinned probe artifact with scripts/build-sandbox-probe.mjs. Windows still needs WSL path translation.
 import path from 'node:path';
 import type { SandboxTestCheckId, SandboxTestResult } from '../../shared/sandbox';
 import type { BoxEngine } from './engines';

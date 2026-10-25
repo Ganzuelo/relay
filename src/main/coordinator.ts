@@ -1,4 +1,5 @@
 // Owns app state and runs: routes prompts to the Bot's runtime adapter and turns adapter events into messages.
+import { ENVIRONMENT_INSTRUCTIONS, type AgentEnvironments } from './sandbox/environments';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -153,6 +154,29 @@ export class Coordinator implements AgentToolHost {
   }
   closeMemory() { this.memoryStore?.close(); this.memoryStore = undefined; }
 
+  private environments?: AgentEnvironments;
+  setEnvironments(environments: AgentEnvironments) { this.environments = environments; }
+  async environmentFiles(agentId: string, request: import('../shared/environmentFiles').EnvironmentFileRequest) {
+    this.bot(agentId);
+    if (!this.environments) throw new Error('Private workspaces are unavailable in this build.');
+    return this.environments.files(agentId, request);
+  }
+  async environmentStatus(agentId: string) {
+    this.bot(agentId);
+    if (!this.environments) throw new Error('Agent environments are unavailable in this build.');
+    return this.environments.status(agentId);
+  }
+  async environmentExec(agentId: string, command: string, timeoutMs?: number) {
+    const bot = this.bot(agentId), run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted) throw new Error('An active agent run is required.');
+    if (bot.permissions === 'read-only') throw new Error('This agent has read-only permissions.');
+    if (!this.environments) throw new Error('Agent environments are unavailable in this build.');
+    if (bot.permissions !== 'auto') await this.authorize(agentId, `${bot.name} wants to run a command in its environment`, command);
+    if (this.runs.get(agentId) !== run) throw new Error('The agent run has ended.');
+    const signal = AbortSignal.any([run.abort.signal, run.toolAbort.signal]);
+    signal.throwIfAborted();
+    return this.environments.exec(agentId, command, timeoutMs, signal);
+  }
   private mcp?: RelayMcp;
   setMcp(mcp: RelayMcp) { this.mcp = mcp; }
 
@@ -1221,7 +1245,7 @@ export class Coordinator implements AgentToolHost {
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
       mcpUrl: this.mcp.urlFor(bot.id),
-      instructions: [bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot, run), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
+      instructions: [this.environments ? ENVIRONMENT_INSTRUCTIONS : '', bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot, run), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
     } : undefined;
     let prompt = caller
       ? `${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${this.state.settings.userName || 'the user'}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat. ${this.state.settings.userName || 'The user'} can read this chat in Relay; to get their attention, use the Relay tool notify_user.\n\n${text}`

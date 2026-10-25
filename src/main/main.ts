@@ -10,6 +10,8 @@ import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intellige
 import { attachContextMenu } from './contextMenu';
 import { closeCodexServers } from './adapters/codex';
 import { importAttachments, attachmentPreview } from './attachments';
+import { registerEnvironmentFileIpc } from './sandbox/fileIpc';
+import { AgentEnvironments } from './sandbox/environments';
 import { SandboxService } from './sandbox/service';
 import { registerSandboxIpc, sandboxRuntimeConfig } from './sandbox/ipc';
 
@@ -110,6 +112,7 @@ function createWindow() {
 function registerIpc() {
   const handle = (channel: string, fn: (...args: any[]) => unknown) =>
     ipcMain.handle(channel, async (_e, ...args) => fn(...args));
+  registerEnvironmentFileIpc(handle, coordinator);
   handle('saveRoutine', (botId, input, id) => coordinator.routines.save(botId, input, id));
   handle('setRoutineEnabled', (id, enabled) => coordinator.routines.setEnabled(id, enabled));
   handle('deleteRoutine', id => coordinator.routines.remove(id));
@@ -218,8 +221,8 @@ function registerIpc() {
   handle('deleteMemory', id => coordinator.deleteMemory(id));
   handle('clearMemories', () => coordinator.clearMemories());
   handle('undoMemory', (botId, messageId) => coordinator.undoMemory(botId, messageId));
-  // Agent sandbox backend: development builds only (no service or channels when packaged). Installs stay dry runs unless
-  // Relay was started with RELAY_SANDBOX_INSTALL=live.
+  // Agent sandbox backend: development builds only (no service or channels when packaged). Installs execute by default;
+  // RELAY_SANDBOX_INSTALL=dry-run enables previews without changes.
   const sandboxConfig = sandboxRuntimeConfig(app.isPackaged, process.env);
   if (sandboxConfig.enabled) {
     sandbox = new SandboxService({
@@ -228,6 +231,7 @@ function registerIpc() {
       sessionId: process.env.XDG_SESSION_ID,
       paths: { userData: app.getPath('userData'), resources: path.join(app.getAppPath(), 'resources'), relaunch: [process.execPath, app.getAppPath()] },
     });
+    coordinator.setEnvironments(new AgentEnvironments(() => sandbox!.agentEngine()));
     registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
   }
   coordinator.onEvent(event => {

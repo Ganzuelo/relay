@@ -658,6 +658,10 @@ export interface ModelListResult { ok: boolean; models: RuntimeModel[]; detail?:
 
 /** The API exposed to the renderer through the preload bridge. */
 export interface RelayApi {
+  listEnvironmentFiles(botId: string, folder: string): Promise<import('./environmentFiles').EnvironmentDirectory>;
+  previewEnvironmentFile(botId: string, file: string): Promise<import('./environmentFiles').EnvironmentPreview>;
+  uploadEnvironmentFile(botId: string, folder: string): Promise<string | null>;
+  downloadEnvironmentFile(botId: string, file: string): Promise<boolean>;
   saveRoutine(botId: string, input: RoutineInput, id?: string): Promise<Routine>;
   setRoutineEnabled(id: string, enabled: boolean): Promise<void>;
   deleteRoutine(id: string): Promise<void>;
@@ -773,8 +777,8 @@ export interface RelayApi {
   /** Read-only dependency check. `startVms` (Windows) first starts Relay's relay-sandbox distro, like sandboxStartVm. */
   getSandboxChecklist(options?: { startVms?: boolean }): Promise<SandboxChecklist>;
   /**
-   * Starts an install action; its progress arrives as 'sandbox-install' events. A dry run unless Relay runs with
-   * RELAY_SANDBOX_INSTALL=live. Steps with `consent` (the docker group) are refused unless it's passed.
+   * Starts an install action; its progress arrives as 'sandbox-install' events. Executes by default in development;
+   * RELAY_SANDBOX_INSTALL=dry-run previews without changes. Steps with `consent` (the docker group) are refused unless it's passed.
    */
   runSandboxInstall(actionId: SandboxActionId, options?: SandboxInstallOptions): Promise<SandboxInstallStart>;
   cancelSandboxInstall(runId: string): Promise<void>;

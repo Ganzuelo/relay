@@ -124,11 +124,11 @@ Elevation always uses the OS dialog, never a terminal:
 ## Dry runs and packaged builds
 
 - **Packaged builds get no sandbox backend.** When `app.isPackaged`, `main.ts` creates no `SandboxService` and registers none of its 11 IPC channels (`sandboxRuntimeConfig` in `ipc.ts`). The bridge methods still exist in the preload, but calling them fails with "no handler". The only UI is the development-only debug panel, and unused channels that can start VMs or run elevated installs would only add attack surface. Shipping the wizard means changing that one function on purpose.
-- **Everything is a dry run by default.** The log shows each command and how it would be elevated. A dry run changes nothing:
+- **Development installs execute by default.** Set `RELAY_SANDBOX_INSTALL=dry-run` to preview without changes. The log shows each command and how it would be elevated. A dry run changes nothing:
   - it writes no `setup-state.json` and registers no relaunch hook
   - it doesn't start the WSL distro
   - the final test only describes its commands
-- **Live mode** needs `RELAY_SANDBOX_INSTALL=live` in a development build. It runs commands, writes the saved run and relaunch hooks, and makes the final test create a container. ⚠️ No plan has run end to end yet, so only use live mode in a throwaway VM. The renderer can't turn it on.
+- **Live mode** is the default in a development build (`RELAY_SANDBOX_INSTALL=live` also selects it explicitly). It runs commands, writes the saved run and relaunch hooks, and makes the final test create a container. Rootless Docker 29.9.2 was installed and the live probe passed on Ubuntu 26.04.1 x64 on 2026-10-24. Other install paths remain unverified; test those in a throwaway VM first. The renderer can't turn it on.
 
 ## Pinned downloads
 
@@ -172,6 +172,14 @@ Updating a version means changing `pins.ts` (URL and hash) in a reviewed commit.
 
 In a dry run it only describes the commands.
 
+Prepare the offline test image before testing a development checkout:
+
+```sh
+RELAY_DOCKER_BIN=/home/josh/.local/share/relay/docker/bin/docker DOCKER_HOST=unix:///run/user/1000/docker.sock node scripts/build-sandbox-probe.mjs
+```
+
+Adjust the binary and socket paths for your account. The script pulls BusyBox 1.37.0 by its pinned registry digest and saves `resources/sandbox/sandbox-probe.tar` (generated, ignored by Git). This file must be prepared for each target architecture before distributing builds.
+
 ## IPC
 
 These are added to `window.relay`. Channel names match the method names, and all input is validated in main.
@@ -202,6 +210,33 @@ await relay.getSandboxChecklist()
 await relay.sandboxSetPreferences({ linuxMode: 'rootful-sysbox' })
 await relay.sandboxGetCommands('docker')                          // consent: 'docker-group'
 relay.onEvent(e => e.type === 'sandbox-install' && console.log(e.event))
-await relay.runSandboxInstall('docker', { consent: ['docker-group'] })   // dry run
-await relay.sandboxGetState()                                      // null: dry runs save nothing
+await relay.runSandboxInstall('docker', { consent: ['docker-group'] })   // live by default
+await relay.sandboxGetState()                                      // saved state after a live install
 ```
+
+
+## Per-agent development environments (Linux rootless preview)
+
+Relay now offers `environment_status` and `environment_exec` through its authenticated MCP server to Codex and Claude agents. The model harness and its native tools still run on the host. These new tools run commands in private containers; they do not sandbox the entire agent or copy a host repository.
+
+Build the development image once, selecting the same daemon used by Relay:
+
+```sh
+RELAY_DOCKER_BIN=/home/josh/.local/share/relay/docker/bin/docker DOCKER_HOST=unix:///run/user/1000/docker.sock node scripts/build-agent-environment.mjs
+```
+
+The Node base image is pinned by registry digest. Debian packages are resolved when building. Build-time networking uses the rootless daemon's network; runtime containers use separate internal networks with inter-container communication disabled. The build context is limited to `resources/sandbox`.
+
+On its first `environment_exec` call, an agent automatically gets a container with Node/npm, Python/venv, Git, and ripgrep. Its `/home/agent` volume persists across commands, container stops, and Relay restarts. Calls are serialized per agent. Each container runs as the unprivileged `node` user with a read-only root, a bounded writable `/tmp`, all capabilities dropped, no privilege escalation, 1 CPU, 1 GiB memory, and 128 processes. No host mounts, engine socket, host credentials, or Internet access are provided. Containers stay available between calls; agent deletion does not delete their files.
+
+The calling token determines ownership; tools cannot select another agent's environment. Read-only agents cannot execute, Standard agents receive approval prompts, and Auto agents execute within their own container. Unknown resources, mismatched ownership labels, and weakened container or network configuration fail closed. Missing image/daemon errors are surfaced; commands never fall back to the host. Cancellation, timeout (maximum 120 seconds), and output overflow stop the container to terminate its processes; the private home persists.
+
+Verified locally on Ubuntu 26.04.1 x64: tool versions, nonroot execution, persistent files, separation between two agents, read-only system files, blocked outbound connections, timeout/abort shutdown, and restart with files intact. Offline tests also exercise the authenticated MCP-to-coordinator path and approval modes. Windows, macOS, rootful engines, automatic file transfer, browser tooling, and proxy-controlled Internet access are not implemented for these tools.
+
+## Workspace file browser
+
+An agent's **Computer** tab now opens its private `/home/agent` workspace. Opening the tab creates or resumes the environment. Users can navigate folders, refresh listings, preview UTF-8 text (up to 64 KiB), and upload/download individual files (up to 512 KiB). Native Open/Save dialogs make host file transfers explicit; there is no automatic repository synchronization. Uploads create new files and refuse to overwrite existing names. Links and special files cannot be opened, and traversal outside the workspace is rejected. Listings are capped at 500 entries.
+
+File access runs an isolated Python helper inside the container using descriptor-relative opens and `O_NOFOLLOW` at every path component. File data goes over stdin/stdout with bounded sizes; path names never become shell commands or host filesystem paths. Downloaded content is written atomically to the user-selected destination. These are user-facing IPC operations, not agent-accessible host file tools.
+
+`node scripts/test-environment-files.mjs` covers the helper and native dialog handlers. `node scripts/test-environment-files-ui.mjs` exercises actual React interactions in a private Electron window on the Linux Wayland desktop, using fixture data and no user profile or Docker access.

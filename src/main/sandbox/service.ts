@@ -33,7 +33,7 @@ const STILL_NEEDED = new Set<SandboxStepStatus>(['missing', 'outdated', 'error',
 export interface SandboxServiceOptions {
   paths: SandboxPaths;
   host?: ProbeHost;
-  /** Defaults to a dry run. Live runs real (elevated) commands; main only enables it with RELAY_SANDBOX_INSTALL=live. */
+  /** Defaults to a dry run for direct callers. Main explicitly selects live by default for development installs. */
   mode?: InstallMode;
   spawn?: SpawnFn;
   scratchDir?: string;
@@ -71,6 +71,14 @@ export class SandboxService {
     this.bootTime = opts.bootTime ?? (() => Date.now() - os.uptime() * 1000);
     const platform = toPlatform(this.host.platform);
     if (platform !== 'other') this.store = new RunStore(this.rp.stateFile, platform);
+  }
+
+  /** Initial environment integration supports the verified Linux rootless engine only. */
+  async agentEngine() {
+    if (this.mode !== 'live' || this.host.platform !== 'linux' || this.preferences().linuxMode !== 'rootless' || this.preferences().engine !== 'relay') throw new Error('Agent environments require live Linux rootless Docker.');
+    const { checklist } = await this.detect();
+    if (!checklist.ready || !checklist.docker?.rootless) throw new Error('Finish rootless Docker setup in Settings > Computer first.');
+    return boxEngine('linux', this.preferences(), this.rp);
   }
 
   onEvent(listener: (e: SandboxInstallEvent) => void): () => void {

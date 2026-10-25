@@ -30,6 +30,8 @@ export interface UiToolHost {
 
 /** Agent-to-agent messages: what an @mention of another agent turns into. */
 export interface AgentToolHost {
+  environmentStatus?(agentId: string): Promise<unknown>;
+  environmentExec?(agentId: string, command: string, timeoutMs?: number): Promise<unknown>;
   routines?: { list(botId: string): Routine[] };
   manageRoutine?(botId: string, action: 'save' | 'pause' | 'resume' | 'delete', input?: RoutineInput, id?: string): Promise<unknown>;
   listAgents(agentId: string): { id: string; name: string; role?: string; busy: boolean }[];
@@ -62,7 +64,7 @@ export interface SetupToolHost {
 }
 
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
-const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'handoff_task', 'manage_routine', 'use_folder']);
+const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'handoff_task', 'manage_routine', 'use_folder', 'environment_exec']);
 
 export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
@@ -71,6 +73,20 @@ const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: (e as E
 
 function buildServer(host: RelayToolHost, agentId: string, connections?: ConnectionService, ui?: UiToolHost, agents?: AgentToolHost, memory?: MemoryToolHost, setup?: SetupToolHost) {
   const server = new McpServer({ name: 'relay', version: '0.1.0' });
+  if (agents?.environmentStatus && agents.environmentExec) {
+    server.registerTool('environment_status', {
+      description: 'Check your private Relay development environment. Does not create it. The model runtime and native tools remain on the host.',
+      inputSchema: {}, annotations: { readOnlyHint: true },
+    }, async () => { try { return text(JSON.stringify(await agents.environmentStatus!(agentId))); } catch (e) { return fail(e); } });
+    server.registerTool('environment_exec', {
+      description: 'Run a shell command in your own persistent private container at /home/agent. Automatically creates or resumes it. Includes Node, npm, Python, Git, ripgrep; no network, host files, credentials or Docker socket. Use shell commands to create/read files there. This never changes host repository files. Read-only agents cannot execute commands. Timeout/cancellation stops the container to kill running commands; files persist.',
+      inputSchema: { command: z.string().min(1).max(32000), timeoutMs: z.number().int().min(100).max(120000).optional() },
+    }, async ({ command, timeoutMs }) => { try {
+      const result = await agents.environmentExec!(agentId, command, timeoutMs) as { exitCode: number };
+      return { ...text(JSON.stringify(result)), ...(result.exitCode !== 0 ? { isError: true } : {}) };
+    } catch (e) { return fail(e); } });
+  }
+
   if (agents?.routines && agents.manageRoutine) {
     server.registerTool('list_routines', {
       description: 'List your Relay routines, schedules, enabled status and recent runs.', inputSchema: {}, annotations: { readOnlyHint: true },

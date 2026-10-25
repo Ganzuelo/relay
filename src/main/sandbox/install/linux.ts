@@ -1,7 +1,7 @@
 // Linux host plans. Two modes until Q4 is decided (wizard spec §13 Q4):
 // - rootless: Docker runs as the user (socket in $XDG_RUNTIME_DIR); admin rights only for missing prerequisites; no docker group.
 // - rootful-sysbox: the distribution's Docker Engine + Sysbox; joining the docker group needs explicit consent and a sign-out.
-// Downloads are pinned (pins.ts) and verified by Relay before use. ⚠️ No plan has run end to end yet. Spec §5.1 wants the
+// Downloads are pinned (pins.ts) and verified by Relay before use. Rootless Docker was tested end to end on Ubuntu 26.04.1 x64; other install paths remain unverified. Spec §5.1 wants the
 // elevated parts behind a polkit helper with an allow-list of verbs; until that ships, they're inline scripts with
 // arguments passed as $1, $2…
 import path from 'node:path';

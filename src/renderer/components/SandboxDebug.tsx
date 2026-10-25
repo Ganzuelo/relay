@@ -158,7 +158,8 @@ export function SandboxDebug() {
         <div className="settings-card">
           <div className="settings-row"><span className="settings-row__stack">
             <span>{preview.title}{preview.elevation ? ` (asks via ${preview.elevation})` : ''}</span>
-            <CopyableBlock what="commands" text={[...preview.manual.map(l => `# ${l}`), ...preview.lines.map(l => `${l.elevated ? '# elevated\n' : ''}${l.command}`)].join('\n')} />
+            <details><summary>View commands</summary><CopyableBlock what="commands" text={[...preview.manual.map(l => `# ${l}`), ...preview.lines.map(l => `${l.elevated ? '# elevated\n' : ''}${l.command}`)].join('\n')} /></details>
+            <span className="text-secondary">Relay will run these steps for you. Approve any administrator prompt to continue.</span>
             {preview.consent === 'docker-group' && (
               <label><input type="checkbox" checked={consented} onChange={e => setConsented(e.target.checked)} /> I understand this gives Docker admin-level access on this computer</label>
             )}
@@ -166,7 +167,7 @@ export function SandboxDebug() {
           <div className="settings-row"><span />
             <span className="settings-row__controls">
               <button className="text-button" onClick={() => setPreview(null)}>Back</button>
-              <button className="pill-button pill-button--small" disabled={busy || (!!preview.consent && !consented)} onClick={install}>Continue</button>
+              <button className="pill-button pill-button--small" disabled={busy || (!!preview.consent && !consented)} onClick={install}>Install</button>
             </span>
           </div>
         </div>

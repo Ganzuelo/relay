@@ -605,6 +605,10 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   const mainSrc = fs.readFileSync('src/main/main.ts', 'utf8');
   const called = [...preloadSrc.matchAll(/call\('([^']+)'\)/g)].map(m => m[1]);
   const handled = new Set([...[...mainSrc.matchAll(/handle\('([^']+)'/g)].map(m => m[1]), ...(/registerSandboxIpc\(handle,/.test(mainSrc) ? sb.SANDBOX_CHANNELS : [])]);
+  if (/registerEnvironmentFileIpc\(handle,/.test(mainSrc)) {
+    const filesSrc = fs.readFileSync('src/main/sandbox/fileIpc.ts', 'utf8');
+    for (const match of filesSrc.matchAll(/handle\('([^']+)'/g)) handled.add(match[1]);
+  }
   for (const channel of called) assert.ok(handled.has(channel), `preload calls '${channel}' but main has no handler`);
   const typesSrc = fs.readFileSync('src/shared/types.ts', 'utf8');
   for (const channel of sb.SANDBOX_CHANNELS) {
@@ -615,9 +619,10 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   // Review finding 2: packaged builds get no sandbox service and no sandbox channels, even with the live variable set.
   assert.deepEqual(sb.sandboxRuntimeConfig(true, {}), { enabled: false });
   assert.deepEqual(sb.sandboxRuntimeConfig(true, { RELAY_SANDBOX_INSTALL: 'live' }), { enabled: false });
-  assert.deepEqual(sb.sandboxRuntimeConfig(false, {}), { enabled: true, mode: 'dry-run' });
+  assert.deepEqual(sb.sandboxRuntimeConfig(false, {}), { enabled: true, mode: 'live' });
   assert.deepEqual(sb.sandboxRuntimeConfig(false, { RELAY_SANDBOX_INSTALL: 'yes' }), { enabled: true, mode: 'dry-run' });
   assert.deepEqual(sb.sandboxRuntimeConfig(false, { RELAY_SANDBOX_INSTALL: 'live' }), { enabled: true, mode: 'live' });
+  assert.deepEqual(sb.sandboxRuntimeConfig(false, { RELAY_SANDBOX_INSTALL: 'dry-run' }), { enabled: true, mode: 'dry-run' });
   const gate = /const sandboxConfig = sandboxRuntimeConfig\(app\.isPackaged, process\.env\);\s*if \(sandboxConfig\.enabled\) \{([\s\S]*?)\n  \}/.exec(mainSrc);
   assert.ok(gate, 'main.ts gates the sandbox backend on sandboxRuntimeConfig(app.isPackaged, …)');
   assert.match(gate[1], /new SandboxService\(\{\s*mode: sandboxConfig\.mode/); assert.match(gate[1], /registerSandboxIpc\(handle, sandbox,/);

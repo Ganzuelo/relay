@@ -1,5 +1,5 @@
-// One install plan per step and OS. ⚠️ No plan has run end to end yet. The service runs them as a dry run unless an
-// unpackaged Relay was started with RELAY_SANDBOX_INSTALL=live. Downloads are pinned in pins.ts.
+// One install plan per step and OS. Rootless Docker was tested end to end on Ubuntu 26.04.1 x64; other install paths remain unverified. Development installs execute by default;
+// RELAY_SANDBOX_INSTALL=dry-run previews without changes. Downloads are pinned in pins.ts.
 import type { SandboxActionId } from '../../../shared/sandbox';
 import { linuxPlan } from './linux';
 import { macPlan } from './mac';

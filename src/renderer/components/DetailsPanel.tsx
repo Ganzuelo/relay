@@ -11,6 +11,7 @@ import { RolePicker } from './Roles';
 import { ModelSelect } from './ModelSelect';
 import { RoutinesTab } from './Routines';
 import { Modal } from './Modal';
+import { EnvironmentFiles } from './EnvironmentFiles';
 
 type Tab = 'details' | 'routines' | 'skills' | 'library' | 'computer';
 
@@ -237,16 +238,6 @@ function LibraryTab({ messages }: { messages: Message[] }) {
   );
 }
 
-/** Placeholder: watching an agent's computer isn't built yet. The working folder is set in the Details tab. */
 function ComputerTab({ bot }: { bot: Bot }) {
-  return (
-    <div className="computer">
-      <div className="computer__screen">
-        <Icon name="display" size={24} />
-        <span className="chip">Coming soon</span>
-        <div className="text-tertiary">Watch {bot.name}'s screen while it works.</div>
-      </div>
-      <div className="computer__caption">{bot.name}'s screen</div>
-    </div>
-  );
+  return <EnvironmentFiles key={bot.id} bot={bot} />;
 }
