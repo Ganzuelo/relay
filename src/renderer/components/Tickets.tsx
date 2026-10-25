@@ -348,7 +348,7 @@ export function TicketsPage({ state, onOpenAgent, onOpenProject, onCapture }: { 
     <section className="project-page tickets-page" aria-label="Tickets">
       <div className="project-page__content">
         <header className="project-page__header">
-          <span className="tickets-page__icon" aria-hidden><Icon name="circle-check" size={24} /></span>
+          <span className="tickets-page__icon" aria-hidden><Icon name="board" size={24} /></span>
           <div className="project-page__title">
             <h1 className="project-page__name">Tickets</h1>
             <span className="text-secondary">What's moving, what needs you, and what's next, across every project.</span>

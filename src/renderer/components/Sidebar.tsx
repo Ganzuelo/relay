@@ -124,7 +124,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
       </div>
       {adding && <Menu anchor={adding} placement="below-end" onClose={() => setAdding(null)} items={[
         { icon: 'bot', label: 'New agent', onSelect: onNewAgent },
-        { icon: 'circle-check', label: 'New ticket', onSelect: onNewTicket },
+        { icon: 'board', label: 'New ticket', onSelect: onNewTicket },
         { icon: 'folder', label: 'New project', onSelect: () => setNewProject(true) },
       ]} />}
       {newProject && <NewProjectDialog onClose={() => setNewProject(false)} onCreated={id => { setNewProject(false); onOpenProject(id); }} />}
@@ -287,9 +287,9 @@ export function ProviderMark({ kind, size = 42 }: { kind: string; size?: number 
 function TicketsButton({ state, selected, onOpen }: { state: AppState; selected: boolean; onOpen(): void }) {
   const count = ticketsBadge(state);
   return (
-    <button className={'icon-button icon-button--ghost notification-bell' + (selected ? ' is-active' : '')} onClick={onOpen} aria-current={selected ? 'page' : undefined}
+    <button className={'icon-button icon-button--ghost notification-bell tickets-button' + (selected ? ' is-active' : '')} onClick={onOpen} aria-current={selected ? 'page' : undefined}
       aria-label={count ? `Tickets, ${count} need${count === 1 ? 's' : ''} you` : 'Tickets'} title="Tickets">
-      <Icon name="circle-check" size={18} />
+      <Icon name="board" size={18} />
       {count > 0 && <span className="notification-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
     </button>
   );

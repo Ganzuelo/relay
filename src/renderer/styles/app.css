@@ -1246,6 +1246,8 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .ticket-link:hover { color: var(--sand-text-primary); }
 .ticket-prefix { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; vertical-align: middle; }
 .ticket-prefix__field { width: 72px; height: 26px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; text-transform: uppercase; }
+/* The board glyph fills its box, so the count sits further out than the bell's. */
+.tickets-button .notification-badge { top: -3px; right: -6px; }
 .settings-section__title .chip { margin-left: 8px; vertical-align: 2px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .ticket-prefix__chip { gap: 4px; cursor: pointer; }
 .ticket-prefix__chip:hover { color: var(--sand-text-primary); }
