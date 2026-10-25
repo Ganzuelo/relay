@@ -84,6 +84,9 @@ button, input, textarea, select, a, label, [role="menu"], [role="listbox"], [rol
 .callout__detail p { margin: 0; }
 .callout__detail p + p { margin-top: 6px; }
 .callout__detail code { font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--sand-bg-hover); color: var(--sand-text-primary); }
+.callout__detail .host-key__fingerprint { display: block; width: fit-content; max-width: 100%; margin: 6px 0; padding: 4px 8px; border-radius: 6px; font-size: 12px; background: var(--sand-bg-hover); color: var(--sand-text-primary); overflow-wrap: anywhere; user-select: all; }
+.host-key__error { color: var(--sand-text-danger-primary); }
+.host-key__actions { display: flex; gap: 8px; margin-top: 10px; }
 .callout.is-success { background: var(--sand-bg-success-secondary); box-shadow: inset 0 0 0 0.5px var(--sand-border-success-quaternary); }
 .callout.is-success .callout__icon { color: var(--sand-icon-success-primary); }
 .callout.is-warn { background: var(--sand-bg-warn-secondary); box-shadow: inset 0 0 0 0.5px var(--sand-border-warn-quaternary); }
@@ -1206,6 +1209,61 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
   .todo-add { flex-wrap: wrap; }
   .todo-add__title { flex-basis: calc(100% - 30px); }
 }
+
+/* Tickets (Tickets.tsx) */
+.todo-row__title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ticket-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.todo-row.is-done .todo-row__title { text-decoration: none; }
+.todo-row.is-done .ticket-title { text-decoration: line-through; }
+.ticket-key { flex: none; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; color: var(--sand-text-tertiary); }
+.ticket-type { flex: none; display: grid; color: var(--sand-icon-secondary); }
+.ticket-type.is-bug { color: #ff6961; }
+.ticket-type.is-story { color: #64b5ff; }
+.todo-row > .ticket-type { width: 16px; place-items: center; }
+.ticket-label { margin-left: 6px; color: var(--sand-text-secondary); }
+.ticket-priority { flex: none; height: 20px; padding: 0 7px; border-radius: 9999px; font-size: 11px; line-height: 20px; font-weight: 600; color: var(--sand-text-secondary); background: var(--sand-bg-secondary); }
+.ticket-priority.is-urgent { color: #ff6961; background: color-mix(in srgb, #ff6961 15%, transparent); }
+.ticket-priority.is-high { color: #ff9f0a; background: color-mix(in srgb, #ff9f0a 14%, transparent); }
+.ticket-priority.is-low { color: var(--sand-text-tertiary); }
+.ticket-edit__head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.ticket-edit__fields, .ticket-accept { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ticket-accept { margin-top: 8px; }
+.ticket-edit__labels { flex: 1; min-width: 160px; }
+.ticket-edit__hint { font-size: 12px; }
+.ticket-inbox__actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.ticket-link { color: var(--sand-text-secondary); text-decoration: underline; text-underline-offset: 2px; }
+.ticket-link:hover { color: var(--sand-text-primary); }
+.ticket-prefix { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; vertical-align: middle; }
+.ticket-prefix__field { width: 72px; height: 26px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; text-transform: uppercase; }
+.settings-section__title .chip { margin-left: 8px; vertical-align: 2px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.ticket-prefix__chip { gap: 4px; cursor: pointer; }
+.ticket-prefix__chip:hover { color: var(--sand-text-primary); }
+.pill-button.is-recording { border-color: var(--sand-text-accent-primary); color: var(--sand-text-accent-primary); }
+
+.work-link {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 10px; flex: none;
+  font-size: 14px; font-weight: 600; color: var(--sand-text-primary); transition: background-color 0.12s ease-out;
+}
+.work-link:hover { background: var(--sand-bg-hover); }
+.work-link.is-selected { background: var(--sand-bg-active); }
+.work-link > svg { color: var(--sand-icon-secondary); }
+.work-link__label { flex: 1; text-align: left; }
+.work-link__count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px; font-size: 11px; line-height: 18px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; color: #fff; background: var(--sand-bg-accent-bright); }
+.work-page__icon { width: 52px; height: 52px; flex: none; display: grid; place-items: center; border-radius: 14px; background: var(--sand-bg-elevated); border: 0.909px solid var(--hairline); color: var(--sand-icon-primary); }
+.work-page__filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: -12px; }
+.work-page__empty { line-height: 20px; }
+.work-page__more { width: 100%; min-height: 36px; justify-content: flex-start; padding-left: 40px; color: var(--sand-text-secondary); font-size: 12px; }
+.work-page__more:hover { color: var(--sand-text-primary); background: var(--sand-bg-hover); }
+
+.quick-capture { width: min(560px, calc(100vw - 32px)); align-self: flex-start; margin-top: 18vh; padding: 0; }
+.quick-capture__row { display: flex; align-items: center; gap: 10px; padding: 14px 16px; color: var(--sand-icon-secondary); }
+.quick-capture__field { flex: 1; min-width: 0; background: transparent; border: none; outline: none; font-size: 16px; line-height: 22px; color: var(--sand-text-primary); }
+.quick-capture__foot { display: flex; align-items: center; gap: 10px; padding: 8px 16px 10px; border-top: 0.5px solid var(--hairline); font-size: 12px; }
+.quick-capture__foot > .text-tertiary:last-child { margin-left: auto; }
+.quick-capture__project { gap: 4px; }
+.quick-capture__project button { display: grid; color: var(--sand-text-tertiary); }
+.quick-capture__project button:hover { color: var(--sand-text-primary); }
+.quick-capture .confirm-dialog__error { padding: 0 16px 12px; }
 
 /* Git overview */
 .git-branch-name { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; font-weight: 600; }

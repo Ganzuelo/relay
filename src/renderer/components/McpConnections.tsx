@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import type { AppState, McpConnection, McpConnectionInput, McpCredentials } from '../../shared/types';
+import { useEffect, useState } from 'react';
+import type { AppState, McpConnection, McpConnectionInput, McpCredentials, SshHostKey } from '../../shared/types';
+import { isUnknownHostKey } from '../../shared/sshHostKey';
 import { MCP_PRESETS, type McpPreset } from '../../shared/mcpPresets';
 import { api, Icon } from '../lib/ui';
 import { Callout, Select, type CalloutTone } from './controls';
@@ -25,19 +26,58 @@ function statusText(c: McpConnection) {
   return c.status === 'untested' ? 'Not tested' : c.status === 'connecting' ? 'Connecting…' : c.status === 'disabled' ? 'Disabled' : 'Needs attention';
 }
 
+const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
 function statusTone(c: McpConnection): CalloutTone {
   if (c.status === 'connected') return 'success';
-  if (c.status === 'error') return 'danger';
+  if (c.status === 'error') return isUnknownHostKey(c.detail) ? 'warn' : 'danger';
   return c.auth === 'oauth' && !c.signedIn && c.status !== 'connecting' ? 'warn' : 'neutral';
+}
+
+const HOST_KEY_FILE: Record<string, string> = { 'ssh-ed25519': 'ssh_host_ed25519_key.pub', 'ssh-rsa': 'ssh_host_rsa_key.pub' };
+
+/** A new server's fingerprint and the button that trusts it, like OpenSSH's interactive first-connection prompt. */
+export function HostKeyConfirm({ scan, busy, error, onTrust }: { scan: { host: string; keys: SshHostKey[] }; busy: boolean; error?: string; onTrust(fingerprint: string): void }) {
+  const key = scan.keys[0];
+  return <>
+    <p>Relay hasn't connected to {scan.host} before. Its {key.label} key fingerprint is:</p>
+    <code className="host-key__fingerprint">{key.fingerprint}</code>
+    <p className="callout__hint">To double-check, run <code>ssh-keygen -lf /etc/ssh/{HOST_KEY_FILE[key.type] ?? 'ssh_host_ecdsa_key.pub'}</code> on the server and compare.</p>
+    {error && <p className="host-key__error" role="alert">{error}</p>}
+    <div className="host-key__actions">
+      <button type="button" className="pill-button pill-button--small pill-button--primary" disabled={busy} onClick={() => onTrust(key.fingerprint)}>
+        {busy ? 'Connecting…' : 'Trust and connect'}
+      </button>
+    </div>
+  </>;
+}
+
+/** Keeps its own progress and errors so the outcome shows here once, not again as a page error. */
+function HostKeyPrompt({ connection }: { connection: McpConnection }) {
+  const [scan, setScan] = useState<{ host: string; keys: SshHostKey[] } | null>(null);
+  const [error, setError] = useState('');
+  const [trusting, setTrusting] = useState(false);
+  useEffect(() => {
+    let live = true; setScan(null); setError('');
+    api().scanSshHostKey(connection.id).then(r => { if (live) setScan(r); }, e => { if (live) setError(cleanError(e)); });
+    return () => { live = false; };
+  }, [connection.id, connection.detail]);
+  const trust = (fingerprint: string) => {
+    setTrusting(true); setError('');
+    api().trustSshHostKey(connection.id, fingerprint).catch(e => setError(cleanError(e))).finally(() => setTrusting(false));
+  };
+  const target = connection.ssh ? `${connection.ssh.username ? connection.ssh.username + '@' : ''}${connection.ssh.host}` : '';
+  if (!scan) return error
+    ? <p className="callout__hint">{error} You can also connect once from a terminal with <code>ssh {target}</code> and accept the key there, then test again.</p>
+    : <p>Reading the server's fingerprint…</p>;
+  return <HostKeyConfirm scan={scan} busy={trusting} error={error} onTrust={trust} />;
 }
 
 function ConnectionStatus({ connection: c }: { connection: McpConnection }) {
   const detail = c.status !== 'connected' ? c.detail : undefined;
-  const target = c.ssh ? `${c.ssh.username ? c.ssh.username + '@' : ''}${c.ssh.host}` : '';
-  const hostKey = c.transport === 'ssh' && !!detail && /host key/i.test(detail);
-  return <div className="mcp-status"><Callout tone={statusTone(c)} title={statusText(c)}>
-    {detail && <p>{detail}</p>}
-    {hostKey && <p className="callout__hint">Connect once from a terminal with <code>ssh {target}</code> to check and save the server's host key, then test again.</p>}
+  const unknownHost = c.transport === 'ssh' && c.status === 'error' && isUnknownHostKey(detail);
+  return <div className="mcp-status"><Callout tone={statusTone(c)} title={unknownHost ? 'Confirm this server' : statusText(c)}>
+    {unknownHost ? <HostKeyPrompt connection={c} /> : detail && <p>{detail}</p>}
   </Callout></div>;
 }
 

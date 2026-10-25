@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectTodo, ProjectWorkspace, TodoInput } from '../shared/types';
-import { isAvatarColor, LEGACY_PROJECT_TINTS, TODO_STATUSES } from '../shared/types';
+import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
+import { isAvatarColor, LEGACY_PROJECT_TINTS } from '../shared/types';
 import { comparablePath, realFolderPath } from './paths';
 
 /** Fills sidebar fields that projects saved before them don't have. */
@@ -17,7 +17,6 @@ export function withProjectDefaults(project: Project): Project {
   }
   if (typeof project.pinned !== 'boolean') project.pinned = false;
   if (typeof project.lastActivityAt !== 'number') project.lastActivityAt = project.createdAt ?? Date.now();
-  if (!Array.isArray(project.todos)) project.todos = [];
   return project;
 }
 
@@ -80,7 +79,6 @@ export async function trustRepository(folder: string): Promise<void> {
       error ? reject(new Error(err.trim() || error.message)) : resolve()));
 }
 
-const MAX_TODOS = 300;
 const MAX_BRANCHES = 12;
 const SEP = '\x1f';
 const MAX_DOCS = 60;
@@ -234,7 +232,7 @@ export class ProjectService {
       const now = Date.now();
       const project: Project = { id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
         icon: input.icon ?? existing?.icon ?? 'folder', color: input.color ?? existing?.color ?? 'black', pinned: existing?.pinned ?? false,
-        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, todos: existing?.todos ?? [] };
+        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, ...(existing?.ticketPrefix ? { ticketPrefix: existing.ticketPrefix } : {}) };
       if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
       if (existing && !remote) delete existing.location;
       this.host.changed();
@@ -293,67 +291,6 @@ export class ProjectService {
     if (!project) return;
     project.lastActivityAt = Date.now();
     this.host.changed();
-  }
-
-  // ---- Task list: planning and assignment only; nothing here starts work ----
-
-  /** Adds a task. `by` is 'user' or the agent's id; only the user and the managing agent call this. */
-  addTodo(projectId: string, input: TodoInput, by: string): ProjectTodo {
-    const project = this.get(projectId);
-    if (project.todos.length >= MAX_TODOS) throw new Error(`A project can hold up to ${MAX_TODOS} tasks. Remove finished ones first.`);
-    const now = Date.now();
-    const todo: ProjectTodo = { id: randomUUID().slice(0, 8), title: '', notes: '', status: 'todo', createdBy: by, createdAt: now, updatedAt: now, updatedBy: by };
-    this.applyTodo(todo, { ...input, title: input.title ?? '' });
-    project.todos.push(todo);
-    project.lastActivityAt = now;
-    this.host.changed();
-    return todo;
-  }
-
-  todo(projectId: string, id: string): ProjectTodo {
-    const todo = this.get(projectId).todos.find(t => t.id === id);
-    if (!todo) throw new Error(`There's no task ${id} in this project.`);
-    return todo;
-  }
-
-  updateTodo(projectId: string, id: string, input: TodoInput, by: string): ProjectTodo {
-    const todo = this.todo(projectId, id);
-    const before = JSON.stringify(todo);
-    this.applyTodo(todo, input);
-    if (JSON.stringify(todo) !== before) {
-      Object.assign(todo, { updatedAt: Date.now(), updatedBy: by });
-      this.get(projectId).lastActivityAt = todo.updatedAt;
-      this.host.changed();
-    }
-    return todo;
-  }
-
-  removeTodo(projectId: string, id: string) {
-    const project = this.get(projectId);
-    this.todo(projectId, id);
-    project.todos = project.todos.filter(t => t.id !== id);
-    this.host.changed();
-  }
-
-  private applyTodo(todo: ProjectTodo, input: TodoInput) {
-    if (input.title !== undefined) {
-      const title = typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
-      if (!title || title.length > 200) throw new Error('Task titles must be 1–200 characters.');
-      todo.title = title;
-    }
-    if (input.notes !== undefined) {
-      if (typeof input.notes !== 'string' || input.notes.length > 4000) throw new Error('Task notes must be 4,000 characters or fewer.');
-      todo.notes = input.notes.trim();
-    }
-    if (input.status !== undefined) {
-      if (!TODO_STATUSES.includes(input.status)) throw new Error(`Status must be one of: ${TODO_STATUSES.join(', ')}.`);
-      todo.status = input.status;
-    }
-    if (input.assigneeId === null || input.assigneeId === '') delete todo.assigneeId;
-    else if (input.assigneeId !== undefined) {
-      if (!this.host.state.bots.some(b => b.id === input.assigneeId)) throw new Error('That agent no longer exists.');
-      todo.assigneeId = input.assigneeId;
-    }
   }
 
   // ---- Git overview for the project page (read-only) ----

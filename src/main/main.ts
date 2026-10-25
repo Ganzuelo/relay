@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, shell } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, Notification, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Coordinator } from './coordinator';
 import { cloneRepository, trustRepository } from './projects';
-import { createSshProject, removeProjectWithConnection } from './projectSsh';
+import { checkSshProject, createSshProject, removeProjectWithConnection, trustSshServer } from './projectSsh';
 import { saveState } from './store';
 import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
@@ -122,6 +122,8 @@ function registerIpc() {
   handle('listModels', runtime => coordinator.listModels(runtime));
   handle('saveMcpConnection', (input, id, credentials) => coordinator.connections.save(input, id, credentials));
   handle('testMcpConnection', id => coordinator.connections.test(id));
+  handle('scanSshHostKey', id => coordinator.connections.scanHostKey(id));
+  handle('trustSshHostKey', (id, fingerprint) => coordinator.connections.trustHostKey(id, fingerprint));
   handle('signInMcpConnection', id => coordinator.connections.signIn(id, url => shell.openExternal(url)));
   handle('cancelMcpSignIn', id => coordinator.connections.cancelSignIn(id));
   handle('signOutMcpConnection', id => coordinator.connections.signOut(id));
@@ -162,7 +164,10 @@ function registerIpc() {
   handle('signOutOpenAI', () => coordinator.signOutOpenAI());
   handle('selectOpenAIAccount', id => coordinator.selectOpenAIAccount(id));
   handle('cancelOpenAISignIn', () => coordinator.cancelOpenAISignIn());
-  handle('updateSettings', patch => coordinator.updateSettings(patch));
+  handle('updateSettings', patch => {
+    if (patch?.captureShortcut !== undefined) setCaptureShortcut(patch.captureShortcut);
+    coordinator.updateSettings(patch);
+  });
   handle('setTitleBarColor', color => {
     if (process.platform !== 'win32' || !win || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return;
     win.setTitleBarOverlay({ color, symbolColor: '#ffffff', height: TITLE_BAR_HEIGHT });
@@ -174,13 +179,19 @@ function registerIpc() {
   // Projects
   handle('listProjects', () => coordinator.projects.list());
   handle('createProject', input => coordinator.projects.save(input));
+  handle('checkSshProject', (server, folder) => checkSshProject(server, folder));
+  handle('trustSshServer', (server, fingerprint) => trustSshServer(server, fingerprint));
   handle('createSshProject', (input, server) => createSshProject(coordinator.projects, coordinator.connections, input, server));
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
   handle('removeProject', id => removeProjectWithConnection(coordinator.projects, coordinator.connections, id));
-  handle('addTodo', (projectId, input) => coordinator.addTodo(projectId, input));
-  handle('updateTodo', (projectId, id, input) => coordinator.updateTodo(projectId, id, input));
-  handle('removeTodo', (projectId, id) => coordinator.projects.removeTodo(projectId, id));
-  handle('sendTodo', (projectId, id) => coordinator.sendTodo(projectId, id));
+  // Tickets
+  handle('addTicket', input => coordinator.addTicket(input));
+  handle('captureTicket', (title, projectId, session) => coordinator.captureTicket(title, projectId, session));
+  handle('updateTicket', (id, input) => coordinator.updateTicket(id, input));
+  handle('removeTicket', id => coordinator.removeTicket(id));
+  handle('mergeTicket', (id, into) => coordinator.mergeTicket(id, into));
+  handle('sendTicket', id => coordinator.sendTicket(id));
+  handle('setTicketPrefix', (projectId, prefix) => coordinator.tickets.setPrefix(projectId, prefix));
   handle('projectGit', id => coordinator.projects.gitOverview(id));
   handle('branchCommits', (id, branch) => coordinator.projects.branchCommits(id, branch));
   handle('uncommittedChanges', id => coordinator.projects.uncommittedChanges(id));
@@ -247,6 +258,24 @@ function registerIpc() {
 
 /** Held until closed or clicked; a garbage-collected Notification loses its click handler. */
 const shown = new Set<Notification>();
+/** The system-wide quick-capture shortcut: brings Relay forward with the capture box open. */
+let captureShortcut = '';
+function setCaptureShortcut(accelerator: unknown) {
+  if (typeof accelerator !== 'string') throw new Error('Invalid shortcut.');
+  if (accelerator === captureShortcut) return;
+  const open = () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    win.webContents.send('event', { type: 'open-capture' });
+  };
+  let ok = true;
+  try { ok = !accelerator || globalShortcut.register(accelerator, open); } catch { ok = false; }
+  if (!ok) throw new Error(`Relay couldn't use ${accelerator}. It isn't a valid shortcut, or another app already uses it.`);
+  if (captureShortcut) globalShortcut.unregister(captureShortcut);
+  captureShortcut = accelerator;
+}
+
 /** Background approval/ping alert; clicking opens the matching inbox item. */
 function notify(botId: string, title: string, body: string, notificationId?: string) {
   if (win && !win.isFocused()) win.flashFrame(true);
@@ -274,6 +303,8 @@ app.whenReady().then(async () => {
   await coordinator.routines.start();
   if (!coordinator.state.settings.userName) coordinator.updateSettings({ userName: os.userInfo().username.replace(/^\w/, c => c.toUpperCase()) });
   registerIpc();
+  // A shortcut another app holds only disables the system-wide one; the in-window shortcut still works.
+  try { setCaptureShortcut(coordinator.state.settings.captureShortcut); } catch (e) { console.warn((e as Error).message); }
   ensureStartMenuShortcut();
   createWindow();
   // Relay's ChatGPT status no longer depends on Codex/Claude runtime discovery.
@@ -281,6 +312,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => globalShortcut.unregisterAll());
 let closing = false;
 app.on('before-quit', e => {
   if (closing || !coordinator) return;

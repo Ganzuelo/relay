@@ -1,0 +1,140 @@
+// Drive the real ticket components (Work view, project Tickets, Inbox triage, quick capture, shortcut setting) in a
+// hidden Electron window with a stubbed preload API. Screenshots land in scratch/tickets-ui. No server/model calls.
+import { build } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import electron from 'electron';
+fs.mkdirSync('scratch', { recursive: true });
+const shots = path.resolve('scratch', 'tickets-ui');
+fs.mkdirSync(shots, { recursive: true });
+const dir = fs.mkdtempSync(path.resolve('scratch', 'tickets-ui-'));
+try {
+  fs.writeFileSync(path.join(dir, 'index.html'), `<div id="root"></div><script type="module" src="/${path.relative(process.cwd(), dir)}/fixture.tsx"></script>`);
+  fs.writeFileSync(path.join(dir, 'fixture.tsx'), `
+import React from 'react'; import {createRoot} from 'react-dom/client';
+import '../../src/renderer/styles/tokens.css'; import '../../src/renderer/styles/app.css';
+import {WorkView,ProjectTickets,QuickCapture,CaptureShortcutSetting,workCount} from '../../src/renderer/components/Tickets';
+const calls=[]; const now=Date.now(), h=3600e3;
+const avatar={color:'blue',shape:'circle'};
+const bots=[{id:'b1',name:'Bea',label:'Frontend',status:'working',avatar,queue:[]},{id:'b2',name:'Cy',label:'Backend',status:'waiting',avatar,queue:[]},{id:'b3',name:'Dee',status:'idle',avatar,queue:[]}];
+const projects=[{id:'p1',name:'Relay',path:'/code/relay',ticketPrefix:'REL',icon:'folder',color:'blue',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1},
+  {id:'p3',name:'Garden',path:'/code/garden',icon:'leaf',color:'green',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1},
+  {id:'p2',name:'Site',path:'/code/site',ticketPrefix:'SIT',icon:'globe',color:'green',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1}];
+const t=(key,title,extra)=>({id:key.toLowerCase(),key,aliases:[],type:'task',title,notes:'',status:'todo',priority:'normal',labels:[],links:[],createdBy:'user',createdAt:now-5*h,updatedAt:now-2*h,updatedBy:'user',...extra});
+const tickets=[
+  t('REL-7','Sidebar badge for the Work view',{projectId:'p1',status:'doing',assigneeId:'b1',type:'story',notes:'Count = needs you + inbox. Layout done, wiring the count next.'}),
+  t('REL-9','Migrate project task lists',{projectId:'p1',status:'doing',assigneeId:'b2',priority:'high'}),
+  t('REL-4','Codex sign-in loops on Linux',{projectId:'p1',status:'blocked',assigneeId:'b3',type:'bug',priority:'urgent',notes:'Needs a ChatGPT account without 2FA to reproduce.'}),
+  t('RLY-3','Look at Linear-style keyboard shortcuts',{status:'inbox',createdAt:now-20*60e3}),
+  t('SIT-2','Pricing page copy is out of date',{projectId:'p2',status:'inbox',type:'bug',createdBy:'b1',links:[{kind:'session',botId:'b1',sessionId:'s1'}]}),
+  t('REL-11','Quick capture shortcut setting',{projectId:'p1',labels:['settings']}),
+  t('REL-12','Document tickets in the README',{projectId:'p1',priority:'low'}),
+  t('SIT-3','Add a cart',{projectId:'p2',priority:'high',assigneeId:'b1'}),
+  t('RLY-1','Try a standing desk timer',{}),
+  t('REL-2','Ticket keys',{projectId:'p1',status:'done',updatedAt:now-26*h,assigneeId:'b2'}),
+];
+const state={projects,tickets,bots,messages:{},mcpConnections:[],settings:{userName:'Josh',captureShortcut:'CommandOrControl+Shift+K',primaryAgentId:'b1'}};
+const record=name=>async(...args)=>{calls.push([name,...args]);return {...tickets[0],key:'RLY-4'}};
+window.relay={updateTicket:record('updateTicket'),mergeTicket:record('mergeTicket'),removeTicket:record('removeTicket'),captureTicket:record('captureTicket'),
+  addTicket:record('addTicket'),sendTicket:record('sendTicket'),setTicketPrefix:record('setTicketPrefix'),updateSettings:record('updateSettings'),onEvent:()=>()=>{}};
+window.__calls=calls; window.__count=workCount(state);
+const root=createRoot(document.getElementById('root'));
+window.__render=page=>root.render(<div className="app" style={{height:'100vh'}}><main className="main">{
+  page==='work'?<WorkView state={state} onOpenAgent={id=>calls.push(['openAgent',id])} onOpenProject={id=>calls.push(['openProject',id])} onCapture={()=>calls.push(['capture'])}/>
+  :page==='project'?<section className="project-page"><div className="project-page__content"><ProjectTickets state={state} project={projects.find(p=>p.id===window.__project)} onOpenAgent={()=>{}}/></div></section>
+  :page==='capture'?<QuickCapture state={state} projectId="p1" onClose={()=>calls.push(['closed'])}/>
+  :<div className="settings-card" style={{margin:40}}><CaptureShortcutSetting settings={state.settings}/></div>}</main></div>);
+`);
+  const out = path.join(dir, 'dist');
+  await build({ root: process.cwd(), base: './', logLevel: 'error', build: { outDir: out, emptyOutDir: true, rollupOptions: { input: path.join(dir, 'index.html') } } });
+  const html = path.join(out, path.relative(process.cwd(), dir), 'index.html');
+  const runner = path.join(dir, 'runner.cjs');
+  const page = js => JSON.stringify(`(async()=>{
+    const delay=(ms=40)=>new Promise(r=>setTimeout(r,ms));
+    const wait=async fn=>{for(let i=0;i<100;i++){if(fn())return;await delay()}throw Error('UI timed out')};
+    const button=text=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text||b.getAttribute('aria-label')===text);
+    const click=text=>{const el=button(text);if(!el)throw Error('Missing button '+text);el.click()};
+    const text=()=>document.body.textContent;
+    ${js}
+  })()`);
+  fs.writeFileSync(runner, `
+const {app,BrowserWindow}=require('electron'); const assert=require('node:assert/strict'); const fs=require('node:fs'); const path=require('node:path');
+app.setPath('userData',${JSON.stringify(path.join(dir, 'profile'))}); app.disableHardwareAcceleration();
+app.whenReady().then(async()=>{
+ const win=new BrowserWindow({show:false,width:1000,height:1250,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true}});
+ const run=js=>win.webContents.executeJavaScript(js);
+ const shot=async name=>{await new Promise(r=>setTimeout(r,500));win.webContents.invalidate();await new Promise(r=>setTimeout(r,200));fs.writeFileSync(path.join(${JSON.stringify(shots)},name+'.png'),(await win.webContents.capturePage()).toPNG())};
+ try {
+  await win.loadFile(${JSON.stringify(html)});
+  assert.equal(await run('window.__count'),4,'badge: blocked + waiting agent + 2 in the Inbox');
+
+  await run(${page(`window.__render('work');await wait(()=>text().includes('Up next'));
+    for(const s of ['Now','Needs you','Inbox','Up next','Done this week'])if(!text().includes(s))throw Error('Missing section '+s);
+    const sections=[...document.querySelectorAll('.settings-section')].map(s=>[s.querySelector('h2').textContent,[...s.querySelectorAll('.ticket-key')].map(k=>k.textContent)]);
+    return sections;`)}).then(sections => assert.deepEqual(sections, [['Now', ['REL-7']], ['Needs you', ['REL-4', 'REL-9']], ['Inbox', ['RLY-3', 'SIT-2']], ['Up next', ['REL-11', 'REL-12', 'SIT-3', 'RLY-1']]]));
+  await shot('work');
+
+  const calls=await run(${page(`
+    const inbox=[...document.querySelectorAll('.todo-row.is-inbox')].find(r=>r.textContent.includes('SIT-2'));
+    if(!inbox.textContent.includes("Filed by Bea")||!inbox.textContent.includes("Bea's chat"))throw Error('Missing filed-by line');
+    [...inbox.querySelectorAll('button')].find(b=>b.textContent.trim()==='Accept').click();await delay();
+    await wait(()=>inbox.querySelector('.ticket-accept'));
+    inbox.querySelector('.ticket-accept button[type=submit]').click();await delay();
+    const first=[...document.querySelectorAll('.todo-row.is-inbox')].find(r=>r.textContent.includes('RLY-3'));
+    [...first.querySelectorAll('button')].find(b=>b.textContent.trim()==='Merge…').click();await wait(()=>document.querySelector('.menu'));
+    const item=[...document.querySelectorAll('.menu [role=menuitem], .menu button')].find(b=>b.textContent.includes('RLY-1'));item.click();await delay();
+    first.querySelector('[aria-label="Dismiss RLY-3"]').click();await delay();click('Delete it');await delay();
+    click('Capture');await delay();
+    const edit=button('Edit REL-12: Document tickets in the README');edit.click();await wait(()=>document.querySelector('.todo-row.is-editing'));
+    return window.__calls;`)});
+  assert.deepEqual(calls.find(c=>c[0]==='updateTicket'),['updateTicket','sit-2',{status:'todo',type:'bug',priority:'normal'}],'accepting keeps its project');
+  assert.deepEqual(calls.find(c=>c[0]==='mergeTicket'),['mergeTicket','rly-3','rly-1']);
+  assert.deepEqual(calls.find(c=>c[0]==='removeTicket'),['removeTicket','rly-3']);
+  assert.ok(calls.some(c=>c[0]==='capture'));
+  await shot('work-editing');
+
+  await run(${page(`window.__project='p2';window.__render('project');await wait(()=>text().includes('SIT-3'));
+    if(document.querySelector('.ticket-prefix__chip')||!text().includes('SIT'))throw Error('A project with tickets shows its prefix, not an editor');`)});
+  await shot('project');
+  await run(${page(`window.__project='p3';window.__render('project');await wait(()=>document.querySelector('.ticket-prefix__chip'));
+    document.querySelector('.ticket-prefix__chip').click();await wait(()=>document.querySelector('.ticket-prefix__field'));
+    const f=document.querySelector('.ticket-prefix__field');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(f,'gd1n');f.dispatchEvent(new Event('input',{bubbles:true}));await delay();
+    document.querySelector('.ticket-prefix').requestSubmit();await wait(()=>window.__calls.some(c=>c[0]==='setTicketPrefix'));
+    const call=window.__calls.find(c=>c[0]==='setTicketPrefix');if(call[1]!=='p3'||call[2]!=='GDN')throw Error('Prefix call '+JSON.stringify(call));`)});
+
+  const captured=await run(${page(`window.__render('capture');await wait(()=>document.querySelector('.quick-capture'));
+    if(!document.querySelector('.quick-capture__project').textContent.includes('Relay'))throw Error('Missing default project');
+    const field=document.querySelector('.quick-capture__field');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Call the bank about the card');field.dispatchEvent(new Event('input',{bubbles:true}));await delay();
+    return null;`)});
+  await shot('capture');
+  const afterCapture=await run(${page(`
+    document.querySelector('.quick-capture__project button').click();await delay();
+    document.querySelector('.quick-capture form').requestSubmit();await wait(()=>window.__calls.some(c=>c[0]==='closed'));
+    return window.__calls;`)});
+  const capture=afterCapture.find(c=>c[0]==='captureTicket');
+  assert.equal(capture[1],'Call the bank about the card'); assert.equal(capture[2]??null,null,'cleared project: no project');
+
+  const shortcut=await run(${page(`window.__render('settings');await wait(()=>button('Change the quick capture shortcut'));
+    const b=button('Change the quick capture shortcut');if(b.textContent!=='Ctrl+Shift+K')throw Error('Shortcut label '+b.textContent);
+    b.focus();b.click();await delay();
+    b.dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,altKey:true,bubbles:true}));await delay();
+    return window.__calls.filter(c=>c[0]==='updateSettings');`)});
+  assert.deepEqual(shortcut,[['updateSettings',{captureShortcut:'CommandOrControl+Alt+J'}]]);
+  console.log('PASS: Work view sections and order, Inbox accept/merge/dismiss, capture button, inline edit, project prefix chip and editor, quick capture default project and clearing, shortcut recording. Screenshots in scratch/tickets-ui.'); app.exit(0);
+ }catch(e){console.error(e);app.exit(1)}
+});
+`);
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  if (!env.DISPLAY && !env.WAYLAND_DISPLAY && process.platform === 'linux') {
+    env.XDG_RUNTIME_DIR = `/run/user/${process.getuid()}`; env.WAYLAND_DISPLAY = 'wayland-0';
+    env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${env.XDG_RUNTIME_DIR}/bus`;
+  }
+  const child = spawn(electron, [runner, '--no-sandbox', '--disable-gpu', ...(env.WAYLAND_DISPLAY ? ['--ozone-platform=wayland'] : [])], { env, stdio: 'inherit' });
+  const timer = setTimeout(() => child.kill('SIGTERM'), 45000);
+  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+  clearTimeout(timer);
+  if (code !== 0) throw new Error(`Tickets UI test failed (${code})`);
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }

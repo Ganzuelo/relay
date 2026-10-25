@@ -7,6 +7,7 @@ import { UserAvatar } from './UserAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { ProjectsSection } from './Projects';
+import { workCount } from './Tickets';
 import { SidebarSection } from './SidebarSection';
 import { agentProject, type ProjectTask } from '../../shared/projectActivity';
 import { activityOrder, sortSidebarAgents } from '../../shared/sidebarOrder';
@@ -40,11 +41,14 @@ interface Props {
   missingFolders: Set<string>;
   onOpenProject(id: string): void;
   onOpenTask(task: ProjectTask): void;
+  /** The Work view (tickets across projects) is open. */
+  workSelected: boolean;
+  onOpenWork(): void;
 }
 
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask, workSelected, onOpenWork }: Props) {
   // Grok Bot: pinned agents sit in a compact tile grid (primary is auto-pinned); everyone else is a recency list.
   const primary = state.settings.primaryAgentId;
   const pins = state.settings.pinnedAgentIds ?? [];
@@ -113,6 +117,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
       </div>
       <div className="sidebar__list">
+        <WorkLink state={state} selected={workSelected} onOpen={onOpenWork} />
         {pinnedBots.length > 0 && (
           <div className="pin-grid" role="group" aria-label="Pinned agents">
             {pinnedBots.map(bot => {
@@ -264,5 +269,18 @@ export function ProviderMark({ kind, size = 42 }: { kind: string; size?: number 
     <span className="provider-mark" style={{ width: size, height: size, background: m.bg, color: m.fg, fontSize: size * 0.42, borderRadius: size * 0.24 }}>
       {m.text}
     </span>
+  );
+}
+
+/** Opens the Work view; the badge counts what needs the user plus what waits in the Inbox. */
+function WorkLink({ state, selected, onOpen }: { state: AppState; selected: boolean; onOpen(): void }) {
+  const count = workCount(state);
+  return (
+    <button className={'work-link' + (selected ? ' is-selected' : '')} onClick={onOpen} aria-current={selected ? 'page' : undefined}
+      aria-label={count ? `Work, ${count} need${count === 1 ? 's' : ''} you` : 'Work'}>
+      <Icon name="target" size={16} />
+      <span className="work-link__label">Work</span>
+      {count > 0 && <span className="work-link__count">{count}</span>}
+    </button>
   );
 }

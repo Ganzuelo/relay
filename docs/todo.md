@@ -42,8 +42,8 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Later: project memory scope and per-project connectors.
 
 ### Tickets ([tickets.md](tickets.md))
-- [ ] Phase 1: tickets with keys, types and priority replace project tasks; migration, `tickets.json`, MCP aliases.
-- [ ] Phase 2: cross-project Work view (Now, Needs you, Inbox, Up next) and quick capture.
+- [x] Phase 1: tickets with keys, types and priority replace project tasks; migration, `tickets.json`, MCP aliases (2026-10-25).
+- [x] Phase 2: cross-project Work view (Now, Needs you, Inbox, Up next) and quick capture (2026-10-25).
 - [ ] Phase 3: resume notes, activity history, ticket page.
 - [ ] Phase 4: branch/commit/session links, agents filing tickets into the Inbox.
 

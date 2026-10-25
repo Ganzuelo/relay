@@ -25,7 +25,7 @@ export const SSH_TOOLS: McpToolInfo[] = [{
     timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, default: 60000 },
   }, required: ['command'], additionalProperties: false },
 }];
-const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+export const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 export function sshArguments(server: SshServer, command: string, cwd?: string): string[] {
   const clean = sshServerSchema.parse(server);
   const args = ['-T', '-n', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -38,6 +38,9 @@ export function sshArguments(server: SshServer, command: string, cwd?: string): 
   const script = cwd ? `cd -- ${quote(cwd)} &&\n${command}` : command;
   return [...args, '--', clean.host, `sh -c ${quote(script)}`];
 }
+// Keep app/provider tokens out of the SSH process, including user-configured SendEnv rules.
+const ALLOWED_ENV = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE']);
+export const sshEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key, value]) => ALLOWED_ENV.has(key.toUpperCase()) && value !== undefined));
 export interface SshResult { stdout: string; stderr: string; exitCode: number | null; truncated: boolean }
 /** Native OpenSSH owns authentication. Key contents and passwords never enter Relay. */
 export function runSsh(server: SshServer, input: unknown, signal: AbortSignal): Promise<SshResult> {
@@ -45,10 +48,7 @@ export function runSsh(server: SshServer, input: unknown, signal: AbortSignal): 
   signal.throwIfAborted();
   const args = sshArguments(server, command, cwd);
   return new Promise((resolve, reject) => {
-    // Keep app/provider tokens out of the SSH process, including user-configured SendEnv rules.
-    const allowed = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE']);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) => allowed.has(key.toUpperCase()) && value !== undefined));
-    const child = spawn('ssh', args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
+    const child = spawn('ssh', args, { env: sshEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
     const limit = 256 * 1024;
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     let size = 0, truncated = false, failure: Error | undefined, killTimer: NodeJS.Timeout | undefined;

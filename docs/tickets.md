@@ -1,6 +1,6 @@
 # Tickets
 
-Plan, not built yet (2026-10-25). Local ticket tracking for stories, bugs and tasks, kept on this computer, that agents can file and be assigned to. The goal is one place that answers "what am I in the middle of?" across every project, for someone who keeps several pieces of work going at once.
+Phases 1 and 2 are built (2026-10-25); phases 3 and 4 are still plans. Local ticket tracking for stories, bugs and tasks, kept on this computer, that agents can file and be assigned to. The goal is one place that answers "what am I in the middle of?" across every project, for someone who keeps several pieces of work going at once.
 
 ## Starting point
 
@@ -15,6 +15,21 @@ Tickets grow out of this instead of sitting beside it: every existing task becom
 - **Storage is its own file**, `tickets.json` next to `state.json` in the Relay folder, written atomically (temp file then rename), with the same load-time defaults and migration approach as `store.ts`. Tickets leave `state.json` so comments and history don't bloat every state save. SQLite is not used: it adds a native module to rebuild for each Electron release, and a local ticket list stays small. Revisit if a profile passes roughly 5,000 tickets or loading gets slow.
 - **Tickets agents file go to the Inbox** and need the user's OK before they enter the backlog. Tickets the user files skip the Inbox unless captured without a project. A per-project "trust agent tickets" switch can come later.
 - **No sprints, story points, epics, custom fields or workflow editors.** These are what make heavier trackers a chore.
+
+## As built (phases 1 and 2)
+
+Where the build differs from the plan below, this section wins.
+
+- **Code.** `src/main/tickets.ts` (`TicketService`: keys, prefixes, moves, merge, migration), `src/main/store.ts` (`loadTickets`, `saveTickets`, `backupState`), coordinator methods `addTicket`, `captureTicket`, `updateTicket`, `removeTicket`, `mergeTicket`, `sendTicket` and the MCP handlers, `src/renderer/components/Tickets.tsx` (rows, project Tickets section, Work view, quick capture, shortcut setting).
+- **The managing agent's tickets in a project skip the Inbox**, as tasks did, so planning and `dispatch: true` keep working. Only tickets without a project, captured tickets and (phase 4) tickets other agents file wait there. Agents can't move a ticket out of the Inbox or back into it.
+- **The primary agent can still remove tickets**, as it could remove tasks. The user deletes from the editor, and dismisses from the Inbox with a second click.
+- **Prefixes** are picked the first time a project needs a key and can be changed on the project page (the chip beside "Tickets") until the project's first ticket. If Relay stops mid-migration, a project whose prefix wasn't saved takes it back from its tickets' keys on the next start.
+- **Removing a project** keeps its tickets: they move to No project with `RLY` keys, and the old keys still resolve.
+- **Merging** adds the merged ticket's title and notes to the target's notes and fails rather than truncating past 4,000 characters.
+- **Quick capture** is Ctrl/Cmd+Shift+K inside the window and, through Electron's global shortcut, from other apps. Settings > Tickets records a new shortcut or turns the system-wide one off; if another app holds it, only the in-window shortcut works. `/ticket <text>` in the composer files the ticket instead of messaging the agent, with the agent's current project as the default and a link to the chat.
+- **Work view**: Now is `doing` tickets that don't need the user; Needs you is `blocked` tickets plus `doing` tickets whose agent is waiting on an approval; the sidebar badge counts Needs you plus the Inbox. Up next rows leave out the project chip because they're grouped by project.
+- **Not built yet**: resume notes, history and the ticket page (phase 3), branch/commit links, key links in text and agents filing into the Inbox (phase 4). `Ticket.links` holds only session links so far.
+- **Tests**: `npm run test:tickets` (keys, prefixes, moves, merge, limits, migration with a crash mid-way, saving), `npm run test:agents` (MCP rules, Inbox, dispatch), `npm run test:tickets-ui` (Work view, Inbox actions, capture, prefix editor, shortcut recording; screenshots in `scratch/tickets-ui`).
 
 ## Model
 

@@ -515,6 +515,8 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 4000); return () => clearTimeout(t); }, [notice]);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
@@ -638,8 +640,20 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
     requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(at, at); } });
   };
 
+  /** "/ticket Fix the sidebar" files a ticket in the Inbox, linked to this chat, instead of messaging the agent. */
+  const capture = (title: string) => {
+    if (!title) { setError('Write the ticket after /ticket, like "/ticket Fix the sidebar".'); return; }
+    sending.current = true;
+    const projectId = bot.sessions?.find(s => s.id === bot.activeSessionId)?.projectId;
+    api().captureTicket(title, projectId, bot.activeSessionId ? { botId: bot.id, sessionId: bot.activeSessionId } : undefined)
+      .then(t => { setText(''); setError(''); setNotice(`Captured ${t.key} in the Inbox.`); }, e => setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
+      .finally(() => { sending.current = false; });
+  };
+
   const send = () => {
     const t = text.trim();
+    const ticket = /^\/ticket(?:\s+([\s\S]*))?$/i.exec(t);
+    if (ticket && !sending.current) { capture((ticket[1] ?? '').trim()); return; }
     if ((!t && !files.length) || sending.current || importPending.current) return;
     if (mentioned.length > MAX_MENTIONS) { setError(`Mention up to ${MAX_MENTIONS} agents in one message.`); return; }
     sending.current = true;
@@ -691,6 +705,7 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
       {dragging && dropTarget && createPortal(<div className="chat-drop-overlay" role="status"><div><Icon name="paperclip" size={32} /><strong>Drop files to attach</strong><span>Images, PDFs, and text files</span></div></div>, dropTarget)}
       <MessageQueue bot={bot} agents={agents} />
       {error && <p role="alert" className="skills-tab__error">{error}</p>}
+      {notice && <p role="status" className="attachment-status">{notice}</p>}
       {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
       {importing && <p className="attachment-status" role="status">Adding files…</p>}
       {mentionOpen && (

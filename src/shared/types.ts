@@ -188,23 +188,47 @@ export interface Project {
   /** Updated when a project task changes state; orders the Projects section. */
   lastActivityAt: number;
   createdAt: number;
-  /** The project's task list: what's planned and who does it. The primary agent keeps it; the user can edit it. */
-  todos: ProjectTodo[];
+  /** Ticket key prefix (REL in REL-42), 2–5 capital letters; set when the project gets its first ticket. */
+  ticketPrefix?: string;
 }
 /** Projects saved before colors stored a tint index; each maps to the nearest agent color. */
 export const LEGACY_PROJECT_TINTS: AvatarColor[] = ['black', 'blue', 'cyan', 'green', 'yellow', 'orange', 'magenta', 'violet'];
 export const isAvatarColor = (c: unknown): c is AvatarColor | HexColor =>
   typeof c === 'string' && ((AVATAR_COLORS as readonly string[]).includes(c) || isHexColor(c));
-export type TodoStatus = 'todo' | 'doing' | 'blocked' | 'done';
-export const TODO_STATUSES: TodoStatus[] = ['todo', 'doing', 'blocked', 'done'];
-/** One entry in a project's task list. Assigning it from the project page messages the agent. */
-export interface ProjectTodo {
+export type TicketStatus = 'inbox' | 'todo' | 'doing' | 'blocked' | 'done';
+export const TICKET_STATUSES: TicketStatus[] = ['inbox', 'todo', 'doing', 'blocked', 'done'];
+export type TicketType = 'story' | 'bug' | 'task';
+export const TICKET_TYPES: TicketType[] = ['story', 'bug', 'task'];
+export type TicketPriority = 'urgent' | 'high' | 'normal' | 'low';
+/** Highest first. */
+export const TICKET_PRIORITIES: TicketPriority[] = ['urgent', 'high', 'normal', 'low'];
+/** Key prefix of tickets without a project. */
+export const GLOBAL_TICKET_PREFIX = 'RLY';
+export type TicketLink =
+  | { kind: 'session'; botId: string; sessionId: string }
+  | { kind: 'branch'; name: string }
+  | { kind: 'commit'; hash: string; subject: string }
+  | { kind: 'ticket'; ticketId: string; relation: 'blocks' | 'related' | 'duplicate' };
+/** A story, bug or task, in a project or not (see docs/tickets.md). Assigning an open one from Relay messages the agent. */
+export interface Ticket {
+  /** Stable id; the key changes when a ticket moves to another project. */
   id: string;
+  /** "REL-42". Numbers are never reused. */
+  key: string;
+  /** Earlier keys, still resolvable. */
+  aliases: string[];
+  /** Absent: no project yet. */
+  projectId?: string;
+  type: TicketType;
   title: string;
   notes: string;
-  status: TodoStatus;
+  /** 'inbox' waits for the user to triage it. */
+  status: TicketStatus;
+  priority: TicketPriority;
+  labels: string[];
   /** The agent who should do it. */
   assigneeId?: string;
+  links: TicketLink[];
   /** 'user', or the id of the agent who added it. */
   createdBy: string;
   createdAt: number;
@@ -212,7 +236,11 @@ export interface ProjectTodo {
   /** Who last changed it: 'user' or an agent id. */
   updatedBy: string;
 }
-export type TodoInput = Partial<Pick<ProjectTodo, 'title' | 'notes' | 'status'>> & { assigneeId?: string | null };
+export type TicketInput = Partial<Pick<Ticket, 'title' | 'notes' | 'status' | 'type' | 'priority' | 'labels'>> & {
+  assigneeId?: string | null;
+  /** null takes it out of its project. Moving gives it a new key and keeps the old one as an alias. */
+  projectId?: string | null;
+};
 export interface GitCommit { hash: string; subject: string; author: string; at: number }
 export interface GitBranch {
   name: string;
@@ -276,10 +304,11 @@ export interface QueuedMessage {
   attachments?: Attachment[];
   id: string; botId: string; text: string; mentions: AgentRef[];
   sessionId: string; configuration: string; createdAt: number; error?: string;
-  /** Set when the message hands a project task to the agent; delivering it marks the task in progress. */
+  /** Set when the message hands a ticket to the agent; delivering it marks the ticket in progress. */
   todo?: TodoRef;
 }
-export interface TodoRef { projectId: string; todoId: string }
+/** `todoId` is the ticket's id; `projectId` is where it was when it was sent. */
+export interface TodoRef { projectId?: string; todoId: string }
 export type QueueCommand =
   | { action: 'resume' }
   | { action: 'clear' }
@@ -555,6 +584,8 @@ export interface Settings {
   memory: boolean;
   /** Relay plays its own chime with agent notifications; off, they arrive silently. */
   notificationSound: boolean;
+  /** Electron accelerator that opens quick capture from anywhere; '' turns the system-wide shortcut off. */
+  captureShortcut: string;
 }
 
 /** The user's own avatar: an uploaded image (downscaled data URL) or initials on a color. */
@@ -585,6 +616,7 @@ export interface McpCredentials {
   headers: Record<string, string>;
   env: Record<string, string>;
 }
+export interface SshHostKey { type: string; label: string; fingerprint: string }
 export interface McpConnection extends McpConnectionInput {
   id: string;
   hasCredentials: boolean;
@@ -613,6 +645,8 @@ export interface RelayNotification {
 export interface AppState {
   notifications: RelayNotification[];
   projects: Project[];
+  /** Saved in tickets.json, not state.json. */
+  tickets: Ticket[];
   routines: Routine[];
   mcpConnections: McpConnection[];
   roles: RoleTemplate[];
@@ -632,6 +666,7 @@ export interface AppState {
 
 export type AppEvent =
   | { type: 'projects'; projects: Project[] }
+  | { type: 'tickets'; tickets: Ticket[] }
   | { type: 'routines'; routines: Routine[] }
   | { type: 'mcp-connections'; connections: McpConnection[] }
   | { type: 'roles'; roles: RoleTemplate[] }
@@ -654,6 +689,8 @@ export type AppEvent =
   | { type: 'open-notification'; notificationId: string }
   /** Main asks the window to open an agent's chat (e.g. a notification was clicked). */
   | { type: 'open-bot'; botId: string }
+  /** The quick-capture shortcut was pressed while another app was focused. */
+  | { type: 'open-capture' }
   /** Saved memories changed (the review list refetches). */
   | { type: 'memories'; count: number }
   /** Progress of a sandbox runtime install action (setup wizard). */
@@ -678,6 +715,10 @@ export interface RelayApi {
   listModels(runtime: RuntimeKind): Promise<ModelListResult>;
   saveMcpConnection(input: McpConnectionInput, id?: string, credentials?: McpCredentials | null): Promise<McpConnection>;
   testMcpConnection(id: string): Promise<void>;
+  /** Reads an SSH server's host keys so the user can confirm its fingerprint on first connection. */
+  scanSshHostKey(id: string): Promise<{ host: string; keys: SshHostKey[] }>;
+  /** Saves the confirmed host key to known_hosts, then tests the connection again. */
+  trustSshHostKey(id: string, fingerprint: string): Promise<void>;
   /** Opens the service's sign-in page in the browser and waits (up to 5 minutes) for the redirect. */
   signInMcpConnection(id: string): Promise<void>;
   cancelMcpSignIn(id: string): Promise<void>;
@@ -731,6 +772,10 @@ export interface RelayApi {
   listProjects(): Promise<ProjectInfo[]>;
   createProject(input: ProjectInput): Promise<Project>;
   createSshProject(input: ProjectInput, server: NonNullable<McpConnectionInput['ssh']>): Promise<Project>;
+  /** Connects once before saving: returns the absolute remote folder, or a new server's host keys to confirm first. */
+  checkSshProject(server: NonNullable<McpConnectionInput['ssh']>, folder: string): Promise<{ path: string } | { hostKey: { host: string; keys: SshHostKey[] } }>;
+  /** Saves a new server's confirmed host key to known_hosts. */
+  trustSshServer(server: NonNullable<McpConnectionInput['ssh']>, fingerprint: string): Promise<void>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;
   /** Adds the repository at `folder` to Git's global safe.directory list, for repositories another account owns (usual on network drives). */
   trustRepository(folder: string): Promise<void>;
@@ -739,12 +784,17 @@ export interface RelayApi {
   /** Forgets the project in Relay; never touches its folder, branches or worktrees. */
   removeProject(id: string): Promise<void>;
   openProjectFolder(id: string): Promise<void>;
-  /** The project's task list, edited by the user (agents use the Relay tools). */
-  addTodo(projectId: string, input: TodoInput & { title: string }): Promise<ProjectTodo>;
-  updateTodo(projectId: string, id: string, input: TodoInput): Promise<ProjectTodo>;
-  removeTodo(projectId: string, id: string): Promise<void>;
-  /** Messages the assignee with the task (queued behind anything they're doing). */
-  sendTodo(projectId: string, id: string): Promise<void>;
+  // Tickets, edited by the user (agents use the Relay tools)
+  addTicket(input: TicketInput & { title: string }): Promise<Ticket>;
+  /** Quick capture: always lands in the Inbox. */
+  captureTicket(title: string, projectId?: string, session?: { botId: string; sessionId: string }): Promise<Ticket>;
+  updateTicket(id: string, input: TicketInput): Promise<Ticket>;
+  removeTicket(id: string): Promise<void>;
+  /** Folds an Inbox ticket into another: its title and notes join the target's notes and its key becomes an alias. */
+  mergeTicket(id: string, intoId: string): Promise<Ticket>;
+  /** Messages the assignee with the ticket (queued behind anything they're doing). */
+  sendTicket(id: string): Promise<void>;
+  setTicketPrefix(projectId: string, prefix: string): Promise<void>;
   projectGit(id: string): Promise<ProjectGit>;
   /** Commits on `branch` that aren't on the base branch (or its latest commits when it is the base). */
   branchCommits(id: string, branch: string): Promise<GitCommit[]>;

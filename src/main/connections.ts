@@ -9,6 +9,7 @@ import type { AppState, Bot, McpConnection, McpConnectionInput, McpCredentials, 
 import { getKey, setKey } from './store';
 import { oauthRecord, RelayOAuthProvider, signIn, SignInRequiredError } from './mcpOAuth';
 import { runSsh, sshServerSchema, sshCommandSchema, SSH_TOOLS } from './ssh';
+import { isUnknownHostKey, scanHostKeys, trustHostKey } from './sshHostKeys';
 
 const inputSchema = z.object({ name: z.string().trim().min(1).max(80), transport: z.enum(['http', 'stdio', 'ssh']), ssh: sshServerSchema.optional(),
   url: z.string().max(2048).optional(), command: z.string().max(1024).optional(),
@@ -214,12 +215,29 @@ export class ConnectionService {
     if (c.transport !== 'ssh') { await this.discover(id); return; }
     c.status = 'connecting'; c.detail = undefined; this.host.changed();
     try {
-      const result = await this.sshOperation(c, { command: 'true', cwd: this.projectFor(id)?.path, timeoutMs: 20000 }, this.sshShutdown.signal);
+      const folder = this.projectFor(id)?.path;
+      const result = await this.sshOperation(c, { command: 'true', cwd: folder, timeoutMs: 20000 }, this.sshShutdown.signal);
+      if (result.exitCode !== 0 && folder && /\bcd\b.*(can't cd|No such file)/i.test(result.stderr)) throw new Error(`Connected, but the project folder ${folder} doesn't exist on the server. Edit the project to choose the right folder.`);
       if (result.exitCode !== 0) throw new Error(result.stderr.trim().slice(0, 400) || 'SSH connection test failed.');
       c.status = 'connected'; c.tools = SSH_TOOLS; c.detail = 'SSH connection verified'; this.host.changed();
     } catch (e) {
       c.status = 'error'; c.detail = (e as Error).message.slice(0, 400); this.host.changed(); throw e;
     }
+  }
+  scanHostKey(id: string) {
+    const c = this.get(id);
+    if (c.transport !== 'ssh' || !c.ssh) throw new Error('This connection does not use SSH.');
+    return scanHostKeys(c.ssh);
+  }
+  /** Only for a server OpenSSH reported as unknown; a changed key stays the user's job to investigate. */
+  async trustHostKey(id: string, fingerprint: string) {
+    const c = this.get(id);
+    if (c.transport !== 'ssh' || !c.ssh) throw new Error('This connection does not use SSH.');
+    if (typeof fingerprint !== 'string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) throw new Error('Invalid host key fingerprint.');
+    if (!isUnknownHostKey(c.detail)) throw new Error('Relay only saves host keys for servers that are not known yet. Test the connection first.');
+    await trustHostKey(c.ssh, fingerprint);
+    // The retest's outcome lands in the connection status; only a refused trust is an error for the caller.
+    await this.test(id).catch(() => {});
   }
   private async sshOperation(c: McpConnection, args: unknown, signal: AbortSignal) {
     if (this.closed) throw new Error('Relay is shutting down');

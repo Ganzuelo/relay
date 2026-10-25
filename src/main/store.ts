@@ -2,7 +2,7 @@
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppState, AvatarShape, ProviderKind } from '../shared/types';
+import type { AppState, AvatarShape, ProviderKind, Ticket } from '../shared/types';
 import { AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, LEGACY_AVATAR_SHAPES } from '../shared/types';
 import { starterRoles, roleTitleKey } from '../shared/roles';
 import { initializeSessions, hasLegacyCodexHistory } from './sessions';
@@ -12,11 +12,13 @@ import { randomUUID } from 'node:crypto';
 const dir = () => path.join(app.getPath('userData'), 'relay');
 const statePath = () => path.join(dir(), 'state.json');
 const secretsPath = () => path.join(dir(), 'secrets.json');
+const ticketsPath = () => path.join(dir(), 'tickets.json');
 
 export function defaultState(): AppState {
   return {
     notifications: [],
     projects: [],
+    tickets: [],
     routines: [],
     mcpConnections: [],
     roles: starterRoles(),
@@ -32,7 +34,7 @@ export function defaultState(): AppState {
     accounts: { openai: { signedIn: false, detail: 'Checking…' }, anthropic: { signedIn: false, detail: 'Checking…' } },
     skills: [],
     skillSources: [],
-    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, primaryIntroSeen: false, pinnedAgentIds: [], memory: true, notificationSound: true },
+    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, primaryIntroSeen: false, pinnedAgentIds: [], memory: true, notificationSound: true, captureShortcut: 'CommandOrControl+Shift+K' },
     memoryCount: 0,
   };
 }
@@ -63,7 +65,7 @@ export function loadState(): AppState {
   try {
     const saved = JSON.parse(fs.readFileSync(statePath(), 'utf8')) as Partial<AppState>;
     // Runtime detection and account status are always read live, never trusted from disk.
-    const state: AppState = { ...base, ...saved, runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
+    const state: AppState = { ...base, ...saved, tickets: [], runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
     state.projects = (state.projects ?? []).map(withProjectDefaults);
     // Profiles from before onboarding existed already have their agents; don't walk them through it again.
     if (saved.settings?.onboarded === undefined && state.bots.length) state.settings.onboarded = true;
@@ -114,11 +116,45 @@ export function saveState(state: AppState, immediate = false) {
   const write = () => {
     fs.mkdirSync(dir(), { recursive: true });
     const tmp = statePath() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state), { flush: true });
+    // Tickets live in tickets.json (saveTickets).
+    fs.writeFileSync(tmp, JSON.stringify({ ...state, tickets: undefined }), { flush: true });
     fs.renameSync(tmp, statePath());
   };
   clearTimeout(saveTimer);
   if (immediate) write(); else saveTimer = setTimeout(write, 400);
+}
+
+/** Copies state.json aside once before a one-way migration; does nothing when there is no profile or a copy exists. */
+export function backupState(suffix: string) {
+  try { fs.copyFileSync(statePath(), `${statePath()}.${suffix}`, fs.constants.COPYFILE_EXCL); }
+  catch (e) { if (!['ENOENT', 'EEXIST'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+}
+
+/** What tickets.json holds: the tickets and, per key prefix, the last number used (numbers are never reused). */
+export interface TicketFile { version: 1; counters: Record<string, number>; tickets: Ticket[] }
+
+export function loadTickets(): TicketFile {
+  let raw: string;
+  try { raw = fs.readFileSync(ticketsPath(), 'utf8'); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, counters: {}, tickets: [] };
+    throw e;
+  }
+  try {
+    const saved = JSON.parse(raw) as Partial<TicketFile>;
+    return { version: 1, counters: { ...saved.counters }, tickets: Array.isArray(saved.tickets) ? saved.tickets : [] };
+  } catch (error) {
+    // Like loadState: never let an unreadable file turn into an empty list that overwrites it.
+    throw new Error('Relay could not read its saved tickets (tickets.json). The file was preserved.', { cause: error });
+  }
+}
+
+/** Written whole and renamed into place, so a crash leaves the previous file intact. */
+export function saveTickets(file: TicketFile) {
+  fs.mkdirSync(dir(), { recursive: true });
+  const tmp = ticketsPath() + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(file), { flush: true });
+  fs.renameSync(tmp, ticketsPath());
 }
 
 function readSecrets(): Record<string, string> {

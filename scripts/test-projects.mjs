@@ -217,20 +217,11 @@ assert.equal(agentProject(team, bluey)?.name, 'Relay');
 assert.equal(agentProject(team, reviewed)?.name, 'Site');
 assert.equal(agentProject({ projects: [] }, bluey), undefined);
 
-// Task list: validation, assignment, persistence across project edits.
+// Editing a project keeps its ticket prefix (tickets themselves: npm run test:tickets).
 {
-  const t = service.addTodo(project.id, { title: '  Fix   the sidebar ', assigneeId: 'agent' }, 'user');
-  assert.equal(t.title, 'Fix the sidebar'); assert.equal(t.status, 'todo'); assert.equal(t.assigneeId, 'agent'); assert.equal(t.createdBy, 'user');
-  assert.throws(() => service.addTodo(project.id, { title: ' ' }, 'user'), /1–200/);
-  assert.throws(() => service.addTodo(project.id, { title: 'x', assigneeId: 'nobody' }, 'user'), /no longer exists/);
-  assert.throws(() => service.addTodo(project.id, { title: 'x', status: 'later' }, 'user'), /Status must be/);
-  const edited = service.updateTodo(project.id, t.id, { status: 'doing', notes: 'Halfway', assigneeId: null }, 'agent');
-  assert.equal(edited.status, 'doing'); assert.equal(edited.assigneeId, undefined); assert.equal(edited.updatedBy, 'agent');
+  service.get(project.id).ticketPrefix = 'FIX';
   await service.update(project.id, { instructions: 'Changed.' });
-  assert.equal(service.get(project.id).todos.length, 1, 'editing the project keeps its tasks');
-  assert.throws(() => service.updateTodo(project.id, 'missing', { status: 'done' }, 'user'), /no task/);
-  service.removeTodo(project.id, t.id);
-  assert.equal(service.get(project.id).todos.length, 0);
+  assert.equal(service.get(project.id).ticketPrefix, 'FIX', 'editing the project keeps its ticket prefix');
 }
 
 // Git overview: current/base branch, uncommitted count, task branches, ahead/behind and branch commits. Read-only.
@@ -308,4 +299,4 @@ assert.equal(agentProject({ projects: [] }, bluey), undefined);
   for (const f of ['README.md', 'src/code-notes.md']) fs.rmSync(path.join(repo, f));
   fs.rmSync(path.join(repo, 'docs'), { recursive: true });
 }
-console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; task list rules, the read-only Git overview, the repository link, clone addresses and project docs. No vendor calls.');
+console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; ticket prefixes kept on edit, the read-only Git overview, the repository link, clone addresses and project docs. No vendor calls.');

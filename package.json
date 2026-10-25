@@ -17,6 +17,8 @@
     "test:queue-ui": "node scripts/test-queue-ui.cjs",
     "test:queue": "node scripts/test-queue.mjs",
     "test:projects": "node scripts/test-projects.mjs",
+    "test:tickets": "node scripts/test-tickets.mjs",
+    "test:tickets-ui": "node scripts/test-tickets-ui.mjs",
     "test:paths": "node scripts/test-paths.mjs",
     "test:routines": "node scripts/test-routines.mjs",
     "test:routines-ui": "node scripts/test-routines-ui.cjs",

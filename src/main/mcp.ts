@@ -9,7 +9,7 @@ import type { ConnectionService } from './connections';
 import { RENDER_UI_DESCRIPTION, SHOW_FORM_DESCRIPTION, SHOW_TABLE_DESCRIPTION } from './intelligentUi';
 import { ASK_USER_DESCRIPTION } from './setup';
 import { z } from 'zod';
-import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine } from '../shared/types';
+import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine, type TicketPriority, type TicketStatus, type TicketType } from '../shared/types';
 
 export interface RelayToolHost {
   agentName(agentId: string): string | undefined;
@@ -43,6 +43,8 @@ export interface AgentToolHost {
   sendReport(agentId: string, report: string): string;
   listProjectTodos?(agentId: string, project?: string): string;
   manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null; dispatch?: boolean }): string;
+  listTickets?(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string }): string;
+  manageTicket?(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus; type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean }): string;
 }
 
 /** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
@@ -197,23 +199,52 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Send your report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
       inputSchema: { report: z.string().describe('The outcome, what is left, and anything that agent must do or answer. For a handed-off task, a short note: the user already read your work.') },
     }, async ({ report }) => { try { return text(agents.sendReport(agentId, report)); } catch (e) { return fail(e); } });
+    if (agents.listTickets && agents.manageTicket) {
+      server.registerTool('list_tickets', {
+        description: "List Relay tickets (stories, bugs and tasks with keys like REL-12): key, project, type, title, status, priority, labels, assigned agent and notes. Status inbox means the user hasn't triaged it yet. youManage says whether you keep the tickets.",
+        inputSchema: {
+          project: z.string().optional().describe('Project name or id'),
+          status: z.enum(['inbox', 'todo', 'doing', 'blocked', 'done']).optional(),
+          assignee: z.string().optional().describe('Agent name or id'),
+          label: z.string().optional(),
+          text: z.string().optional().describe('Words in the key, title or notes'),
+        },
+        annotations: { readOnlyHint: true },
+      }, async f => { try { return text(agents.listTickets!(agentId, f)); } catch (e) { return fail(e); } });
+      server.registerTool('manage_ticket', {
+        description: "Add, change or remove a ticket. The primary agent adds, edits, assigns and removes tickets; other agents update the status and notes of tickets assigned to them. Only the user takes tickets out of the Inbox. Pass dispatch: true when assigning an open ticket to immediately queue it for that agent.",
+        inputSchema: {
+          action: z.enum(['add', 'update', 'remove']),
+          id: z.string().optional().describe('Ticket key (REL-12) or id (update/remove)'),
+          project: z.string().nullable().optional().describe('Project name or id. On add, where the ticket goes (none: the Inbox); on update, moves it (new key; null: no project)'),
+          title: z.string().optional().describe('Short, outcome-focused title (required to add)'),
+          notes: z.string().optional().describe('Where things stand: progress, blockers, links'),
+          status: z.enum(['todo', 'doing', 'blocked', 'done']).optional(),
+          type: z.enum(['story', 'bug', 'task']).optional(),
+          priority: z.enum(['urgent', 'high', 'normal', 'low']).optional(),
+          labels: z.array(z.string()).optional().describe('Replaces the labels'),
+          assignee: z.string().nullable().optional().describe('Agent name or id; null unassigns'),
+          dispatch: z.boolean().optional().describe('When true and the ticket is assigned and open, immediately queue it for the assignee'),
+        },
+      }, async p => { try { return text(agents.manageTicket!(agentId, p)); } catch (e) { return fail(e); } });
+    }
     if (agents.listProjectTodos && agents.manageProjectTodo) {
       server.registerTool('list_project_tasks', {
-        description: "List Relay projects' task lists: each task's id, title, status, assigned agent and notes. youManage says whether you keep the lists.",
+        description: "Older name for list_tickets, one project at a time: each ticket's key, title, status, assigned agent and notes. youManage says whether you keep the tickets.",
         inputSchema: { project: z.string().optional().describe('Project name or id; omit for all projects') },
         annotations: { readOnlyHint: true },
       }, async ({ project }) => { try { return text(agents.listProjectTodos!(agentId, project)); } catch (e) { return fail(e); } });
       server.registerTool('manage_project_task', {
-        description: "Change a project's task list. The primary agent adds, edits, assigns and removes tasks; other agents update the status and notes of tasks assigned to them. Pass dispatch: true when assigning an open task to immediately queue the task brief for that agent.",
+        description: "Older name for manage_ticket, within one project. The primary agent adds, edits, assigns and removes; other agents update the status and notes of tickets assigned to them. Pass dispatch: true when assigning an open ticket to immediately queue it for that agent.",
         inputSchema: {
           project: z.string().describe('Project name or id'),
           action: z.enum(['add', 'update', 'remove']),
-          id: z.string().optional().describe('Task id from list_project_tasks (update/remove)'),
+          id: z.string().optional().describe('Ticket key (REL-12) or id (update/remove)'),
           title: z.string().optional().describe('Short, outcome-focused title (required to add)'),
           notes: z.string().optional().describe('Where things stand: progress, blockers, links'),
           status: z.enum(['todo', 'doing', 'blocked', 'done']).optional(),
           assignee: z.string().nullable().optional().describe('Agent name or id; null unassigns'),
-          dispatch: z.boolean().optional().describe('When true and the task is assigned and not done, immediately queue the task brief for the assignee'),
+          dispatch: z.boolean().optional().describe('When true and the ticket is assigned and open, immediately queue it for the assignee'),
         },
       }, async p => { try { return text(agents.manageProjectTodo!(agentId, p)); } catch (e) { return fail(e); } });
     }

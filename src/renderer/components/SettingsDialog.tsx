@@ -11,6 +11,7 @@ import { MemorySettings } from './Memory';
 import { ConnectDialog } from './ConnectApps';
 import { SkillBrowser } from './Skills';
 import { SandboxDebug } from './SandboxDebug';
+import { CaptureShortcutSetting } from './Tickets';
 
 export type SettingsSection = 'general' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'updates';
 type Section = SettingsSection;
@@ -146,6 +147,12 @@ function General({ state, onChoosePrimary }: { state: AppState; onChoosePrimary?
                 onChange={notificationSound => { api().updateSettings({ notificationSound }); if (notificationSound) playChime(); }} />
             </span>
           </div>
+        </div>
+      </section>
+      <section className="settings-section">
+        <h3 className="settings-section__title">Tickets</h3>
+        <div className="settings-card">
+          <CaptureShortcutSetting settings={s} />
         </div>
       </section>
       <section className="settings-section">

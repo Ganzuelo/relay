@@ -14,6 +14,7 @@ import { SkillBrowser, SkillViewer } from './components/Skills';
 import { Onboarding } from './components/Onboarding';
 import { PrimaryAgentDialog } from './components/PrimaryAgent';
 import { ProjectPage, useMissingFolders } from './components/Projects';
+import { matchesShortcut, QuickCapture, WorkView } from './components/Tickets';
 import type { ProjectTask } from '../shared/projectActivity';
 
 const NO_PROJECTS: Project[] = [];
@@ -35,6 +36,10 @@ export function App() {
   const [primaryDialog, setPrimaryDialog] = useState<'intro' | 'choose' | null>(null);
   // The project page in the main pane, opened from the Projects section.
   const [projectId, setProjectId] = useState<string | null>(null);
+  // The Work view (tickets across projects) in the main pane.
+  const [work, setWork] = useState(false);
+  // Quick capture, defaulting to the project on screen.
+  const [capture, setCapture] = useState<{ projectId?: string } | null>(null);
 
   // Default to the most recent Bot; fall back when the selected one is deleted.
   useEffect(() => {
@@ -69,8 +74,9 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); }, []);
-  const openProject = useCallback((id: string) => { setProjectId(id); setNewChat(false); setCreating(null); }, []);
+  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); setWork(false); }, []);
+  const openProject = useCallback((id: string) => { setProjectId(id); setNewChat(false); setCreating(null); setWork(false); }, []);
+  const openWork = useCallback(() => { setWork(true); setProjectId(null); setNewChat(false); setCreating(null); }, []);
   // A task row opens its agent's chat at that task; switching only applies to a different, idle task.
   const openTask = useCallback((task: ProjectTask) => {
     if (task.bot.activeSessionId !== task.session.id && task.bot.status === 'idle') api().switchTask(task.bot.id, task.session.id).catch(() => {});
@@ -79,6 +85,17 @@ export function App() {
   const project = state?.projects.find(p => p.id === projectId) ?? null;
   const missingFolders = useMissingFolders(state?.projects ?? NO_PROJECTS);
   useEffect(() => api().onEvent(e => { if (e.type === 'open-bot') openBot(e.botId); }), [openBot]);
+  // What's on screen decides the capture's default project: the open project page, or the open chat's project task.
+  const onScreen = useRef<() => string | undefined>(() => undefined);
+  onScreen.current = () => {
+    if (work || creating || newChat) return undefined;
+    if (projectId) return projectId;
+    return bot?.sessions?.find(s => s.id === bot.activeSessionId)?.projectId;
+  };
+  const openCapture = useCallback(() => setCapture(c => c ?? { projectId: onScreen.current() }), []);
+  useEffect(() => api().onEvent(e => { if (e.type === 'open-capture') openCapture(); }), [openCapture]);
+  const captureShortcut = useRef('');
+  captureShortcut.current = state?.settings.captureShortcut || 'CommandOrControl+Shift+K';
   const soundOn = useRef(true);
   soundOn.current = state?.settings.notificationSound !== false;
   useEffect(() => api().onEvent(e => { if (e.type === 'notification-alert' && soundOn.current) playChime(); }), []);
@@ -90,13 +107,14 @@ export function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setOverlay({ kind: 'search' }); }
+      if (matchesShortcut(e, captureShortcut.current)) { e.preventDefault(); openCapture(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); setOverlay({ kind: 'search' }); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); setNewChat(true); }
       if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); setOverlay({ kind: 'settings' }); }
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, []);
+  }, [openCapture]);
 
   if (!state) return <div className="app app--loading" />;
 
@@ -116,13 +134,16 @@ export function App() {
   return (
     <div className="app">
         <div className="titlebar" aria-hidden />
-      <Sidebar state={state} selectedId={newChat || creating || project ? null : selectedId} onSelect={openBot}
-        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { setProjectId(null); setNewChat(false); setCreating({ name: '' }); }}
+      <Sidebar state={state} selectedId={newChat || creating || project || work ? null : selectedId} onSelect={openBot}
+        workSelected={work && !newChat && !creating} onOpenWork={openWork}
+        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { setProjectId(null); setWork(false); setNewChat(false); setCreating({ name: '' }); }}
         onSettings={() => setOverlay({ kind: 'settings' })}
         onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog}
         selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
       <main className="main">
-        {project && !creating && !newChat ? (
+        {work && !creating && !newChat ? (
+          <WorkView state={state} onOpenAgent={openBot} onOpenProject={openProject} onCapture={openCapture} />
+        ) : project && !creating && !newChat ? (
           <ProjectPage key={project.id} state={state} project={project} folderMissing={missingFolders.has(project.id)} onOpenTask={openTask} onOpenAgent={openBot} />
         ) : creating ? (
           <Onboarding mode="new-agent" initialName={creating.name} state={state} onDone={id => id && openBot(id)} onCancel={() => setCreating(null)}
@@ -136,7 +157,7 @@ export function App() {
             onReviewMemory={() => setOverlay({ kind: 'settings', section: 'memory' })} />
         )}
       </main>
-      {detailsOpen && bot && !newChat && !creating && !project && (
+      {detailsOpen && bot && !newChat && !creating && !project && !work && (
         <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []}
           onChoosePrimary={setPrimaryDialog}
           onOpenConnect={() => setOverlay({ kind: 'connect', view: 'providers', initial: bot.runtime })}
@@ -149,6 +170,7 @@ export function App() {
       {overlay?.kind === 'connect' && <ConnectDialog key={overlay.view} state={state} view={overlay.view} initial={overlay.initial} onClose={() => setOverlay(null)} />}
       {skillBrowser && <SkillBrowser state={state} botId={skillBrowser.botId} onClose={() => setSkillBrowser(null)} onView={id => setSkillView({ id, botId: skillBrowser.botId })} />}
       {skillView && <SkillViewer state={state} skillId={skillView.id} botId={skillView.botId} onClose={() => setSkillView(null)} />}
+      {capture && <QuickCapture state={state} projectId={capture.projectId} onClose={() => setCapture(null)} />}
       {primaryDialog && <PrimaryAgentDialog state={state} mode={primaryDialog} onClose={() => setPrimaryDialog(null)} onOpenBot={openBot} />}
     </div>
   );

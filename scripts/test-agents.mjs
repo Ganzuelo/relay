@@ -585,64 +585,103 @@ try {
     assert.deepEqual(pairHistory(c.state.messages, bea, dee), pairs, 'and reads the same from either agent');
   });
 
-  await check('project task lists: the primary agent manages them, other agents update only their own tasks', async () => {
+  await check('tickets: the primary agent manages them, other agents update only their own, the Inbox is the user\'s', async () => {
     const project = await c.projects.save({ name: 'Site', path: dir, instructions: '', instructionFilePolicy: 'ask' });
     const call = (id, name, args) => new Promise(resolve => {
       models.set(id, async () => { resolve(await (await bridge(id)).callTool({ name, arguments: args })); });
       void c.sendPrompt(id, 'go');
     }).then(async r => { await new Promise(res => setTimeout(res, 20)); return r; });
+    const ticketsOf = () => c.state.tickets.filter(t => t.projectId === project.id);
     assert.equal(c.state.settings.primaryAgentId, A.id);
     let r = await call(A.id, 'manage_project_task', { project: 'site', action: 'add', title: 'Build the pricing page', assignee: 'Bea' });
     assert.ok(!r.isError, textOf(r));
-    const todo = c.state.projects.find(p => p.id === project.id).todos[0];
-    assert.deepEqual([todo.title, todo.assigneeId, todo.createdBy], ['Build the pricing page', B.id, A.id]);
-    assert.match(prompts.get(A.id).relay.instructions, /You keep each project's task list[\s\S]*- Site: 0 open/, 'composed when the turn starts');
+    const todo = ticketsOf()[0];
+    assert.deepEqual([todo.title, todo.assigneeId, todo.createdBy, todo.status, todo.key], ['Build the pricing page', B.id, A.id, 'todo', 'SIT-1']);
+    assert.match(textOf(r), /Added SIT-1 to Site/);
+    assert.match(prompts.get(A.id).relay.instructions, /You keep the tickets[\s\S]*- Site \(no tickets yet\): 0 open/, 'composed when the turn starts');
     r = await call(C.id, 'manage_project_task', { project: 'Site', action: 'add', title: 'Sneaky' });
     assert.ok(r.isError); assert.match(textOf(r), /Ada \(the primary agent\) keeps/);
     r = await call(C.id, 'manage_project_task', { project: 'Site', action: 'update', id: todo.id, status: 'done' });
     assert.ok(r.isError, 'not assigned to Cy'); assert.match(textOf(r), /assigned to you/);
-    r = await call(B.id, 'manage_project_task', { project: 'Site', action: 'update', id: todo.id, status: 'doing', notes: 'Layout done' });
+    r = await call(B.id, 'manage_ticket', { action: 'update', id: 'sit-1', status: 'doing', notes: 'Layout done' });
     assert.ok(!r.isError, textOf(r));
-    assert.match(prompts.get(B.id).relay.instructions, /update its status and notes with manage_project_task/);
+    assert.match(prompts.get(B.id).relay.instructions, /update its status and notes with manage_ticket/);
     r = await call(B.id, 'manage_project_task', { project: 'Site', action: 'update', id: todo.id, assignee: 'Cy' });
     assert.ok(r.isError, "assignees can't reassign");
+    r = await call(B.id, 'manage_ticket', { action: 'update', id: 'SIT-1', priority: 'high' });
+    assert.ok(r.isError, "assignees can't reprioritize");
     r = await call(B.id, 'list_project_tasks', { project: 'Site' });
     const listed = JSON.parse(textOf(r));
     assert.equal(listed.youManage, false);
-    assert.deepEqual(listed.projects[0].tasks.map(t => [t.status, t.assignee, t.notes, t.addedBy]), [['doing', 'Bea', 'Layout done', 'Ada']]);
+    assert.deepEqual(listed.projects[0].tasks.map(t => [t.key, t.status, t.assignee, t.notes, t.addedBy]), [['SIT-1', 'doing', 'Bea', 'Layout done', 'Ada']]);
+    r = await call(B.id, 'list_tickets', { assignee: 'Bea', text: 'pricing' });
+    assert.deepEqual(JSON.parse(textOf(r)).tickets.map(t => [t.key, t.project]), [['SIT-1', 'Site']]);
+
+    // A ticket without a project waits in the Inbox; agents can't triage it.
+    r = await call(A.id, 'manage_ticket', { action: 'add', title: 'Look into flaky login', type: 'bug' });
+    assert.ok(!r.isError, textOf(r)); assert.match(textOf(r), /Added RLY-\d+ to no project's Inbox for Josh to triage/);
+    const inbox = c.state.tickets.find(t => t.title === 'Look into flaky login');
+    assert.deepEqual([inbox.status, inbox.type, inbox.projectId], ['inbox', 'bug', undefined]);
+    r = await call(A.id, 'manage_ticket', { action: 'update', id: inbox.key, status: 'todo' });
+    assert.ok(r.isError); assert.match(textOf(r), /Inbox is Josh's to triage/);
+    r = await call(A.id, 'manage_ticket', { action: 'update', id: 'SIT-1', status: 'inbox' });
+    assert.ok(r.isError, "can't send a ticket back to the Inbox");
+    // The user accepts it into the project: new key, the old one still resolves.
+    const oldKey = inbox.key;
+    const accepted = c.updateTicket(inbox.id, { status: 'todo', projectId: project.id });
+    assert.deepEqual([accepted.key, accepted.aliases], ['SIT-2', [oldKey]]);
+    r = await call(A.id, 'manage_ticket', { action: 'update', id: oldKey, notes: 'Repro on Safari' });
+    assert.ok(!r.isError, textOf(r));
+    assert.equal(c.tickets.get('SIT-2').notes, 'Repro on Safari');
+
     r = await call(A.id, 'manage_project_task', { project: 'Site', action: 'remove', id: todo.id });
     assert.ok(!r.isError);
-    assert.equal(c.state.projects.find(p => p.id === project.id).todos.length, 0);
+    assert.deepEqual(ticketsOf().map(t => t.key), ['SIT-2']);
     assert.throws(() => c.manageProjectTodo(A.id, { project: 'Site', action: 'add', title: 'x' }), /while working/);
     c.projects.remove(project.id);
+    const orphan = c.tickets.get('SIT-2');
+    assert.equal(orphan.projectId, undefined, 'a removed project leaves its tickets without a project');
+    assert.match(orphan.key, /^RLY-/);
+    c.removeTicket(orphan.id);
   });
 
-  await check('assigning a task from the project page messages the agent, who picks it up and reports back', async () => {
+  await check('assigning a ticket messages the agent, who picks it up and reports back', async () => {
     const project = await c.projects.save({ name: 'Shop', path: dir, instructions: '', instructionFilePolicy: 'ask' });
-    const todoOf = id => c.state.projects.find(p => p.id === project.id).todos.find(t => t.id === id);
+    const todoOf = id => c.state.tickets.find(t => t.id === id);
     const bot = id => c.state.bots.find(b => b.id === id);
     const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
     let seen, statusDuringRun;
     models.set(B.id, async ctx => {
       seen = ctx.prompt; statusDuringRun = todoOf(id).status;
-      const r = await (await bridge(B.id)).callTool({ name: 'manage_project_task', arguments: { project: 'Shop', action: 'update', id, status: 'done', notes: 'Shipped' } });
+      const r = await (await bridge(B.id)).callTool({ name: 'manage_ticket', arguments: { action: 'update', id: todoOf(id).key, status: 'done', notes: 'Shipped' } });
       assert.ok(!r.isError, textOf(r));
     });
-    const unassigned = c.addTodo(project.id, { title: 'Nobody yet' });
-    assert.equal(bot(B.id).queue?.length ?? 0, 0, 'an unassigned task sends nothing');
-    const { id } = c.updateTodo(project.id, unassigned.id, { title: 'Add a cart', assigneeId: B.id });
+    const unassigned = c.addTicket({ title: 'Nobody yet', projectId: project.id });
+    assert.equal(unassigned.status, 'todo', "the user's tickets in a project skip the Inbox");
+    assert.equal(bot(B.id).queue?.length ?? 0, 0, 'an unassigned ticket sends nothing');
+    const { id } = c.updateTicket(unassigned.id, { title: 'Add a cart', priority: 'high', assigneeId: B.id });
     assert.deepEqual(bot(B.id).queue.map(q => q.todo), [{ projectId: project.id, todoId: id }], 'assigning queues it for the agent');
-    c.sendTodo(project.id, id); // already queued or running: no duplicate
+    c.sendTicket(id); // already queued or running: no duplicate
     await until(() => todoOf(id).status === 'done' && bot(B.id).status === 'idle');
-    assert.match(seen, /Josh assigned you a task in the Shop project[\s\S]*Task: Add a cart[\s\S]*manage_project_task \(project "Shop", id /);
+    assert.match(seen, /Josh assigned you SHO-\d+ in the Shop project[\s\S]*Task: Add a cart\nPriority: high[\s\S]*manage_ticket \(id SHO-\d+\)/);
     assert.equal(statusDuringRun, 'doing', 'delivery marks it in progress');
     assert.equal(todoOf(id).notes, 'Shipped');
     assert.equal(msgs(B.id).filter(m => m.role === 'user' && /Add a cart/.test(m.text)).length, 1, 'sent once');
-    assert.throws(() => c.sendTodo(project.id, id), /done/);
-    c.updateTodo(project.id, id, { status: 'todo', assigneeId: B.id });
+    assert.throws(() => c.sendTicket(id), /done/);
+    c.updateTicket(id, { status: 'todo', assigneeId: B.id });
     assert.equal(bot(B.id).queue?.length ?? 0, 0, 'reopening without a new assignee sends nothing');
+    // Captured tickets wait in the Inbox and can't be sent until accepted.
+    const captured = c.captureTicket('Idea from chat', project.id, { botId: B.id, sessionId: bot(B.id).activeSessionId });
+    assert.deepEqual([captured.status, captured.links.map(l => l.kind)], ['inbox', ['session']]);
+    c.updateTicket(captured.id, { assigneeId: B.id });
+    assert.equal(bot(B.id).queue?.length ?? 0, 0, 'assigning an Inbox ticket sends nothing');
+    assert.throws(() => c.sendTicket(captured.id), /Inbox/);
+    const merged = c.mergeTicket(captured.id, id);
+    assert.match(merged.notes, /Shipped\n\nFrom SHO-\d+: Idea from chat/);
+    assert.ok(merged.aliases.includes(captured.key));
     models.delete(B.id);
     c.projects.remove(project.id);
+    for (const t of [...c.state.tickets]) c.removeTicket(t.id);
   });
 
   await check('runtime without Relay tools: Relay forwards the mention and passes the reply in', async () => {

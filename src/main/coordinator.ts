@@ -5,11 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
-import type { Project, ProjectTodo, QueueCommand, QueuedMessage, TodoInput, TodoRef, TodoStatus } from '../shared/types';
+import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
+import { TICKET_PRIORITIES, TICKET_STATUSES } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
-import { getKey, loadState, saveState, setKey } from './store';
+import { backupState, getKey, loadState, loadTickets, saveState, saveTickets, setKey } from './store';
+import { TicketService } from './tickets';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI, addOpenAIAccount, selectOpenAIAccount, cancelOpenAISignIn } from './adapters/codex';
 import { claudeChatAdapter, claudeCodeAdapter, detectClaudeCode, readClaudeAccount } from './adapters/claude-code';
@@ -111,7 +113,12 @@ export class Coordinator implements AgentToolHost {
   readonly projects = new ProjectService({
     state: this.state,
     workspaceRoot: path.join(app.getPath('userData'), 'relay', 'project-workspaces'),
-    changed: () => { this.emit({ type: 'projects', projects: this.state.projects }); saveState(this.state, true); },
+    changed: () => { this.tickets.detachRemovedProjects(); this.emit({ type: 'projects', projects: this.state.projects }); saveState(this.state, true); },
+  });
+  readonly tickets = new TicketService({
+    state: this.state, load: loadTickets, save: saveTickets, backup: () => backupState('before-tickets'),
+    changed: () => this.emit({ type: 'tickets', tickets: this.state.tickets }),
+    projectsChanged: () => { this.emit({ type: 'projects', projects: this.state.projects }); saveState(this.state, true); },
   });
   readonly routines = new RoutineService({
     state: this.state,
@@ -1483,9 +1490,9 @@ export class Coordinator implements AgentToolHost {
     return `Notified ${this.state.settings.userName || 'the user'} in the Relay notification inbox (with a desktop alert when Relay is unfocused). Don't send another for the same thing.`;
   }
 
-  // ---- Project task lists: Relay MCP tools list_project_tasks and manage_project_task ----
+  // ---- Tickets: Relay MCP tools list_tickets and manage_ticket (list_project_tasks and manage_project_task are older names) ----
 
-  /** The primary agent keeps project task lists; without one, any agent may. */
+  /** The primary agent keeps the tickets; without one, any agent may. */
   private managesTodos(agentId: string) { return !this.primaryId || this.primaryId === agentId; }
 
   private findProject(target: string) {
@@ -1495,91 +1502,135 @@ export class Coordinator implements AgentToolHost {
     return project;
   }
 
+  private ticketView(t: Ticket) {
+    const name = (id?: string) => id ? this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent' : undefined;
+    return { key: t.key, id: t.id, project: this.state.projects.find(p => p.id === t.projectId)?.name, type: t.type, title: t.title, status: t.status, priority: t.priority,
+      labels: t.labels.length ? t.labels : undefined, assignee: name(t.assigneeId), notes: t.notes || undefined,
+      addedBy: t.createdBy === 'user' ? 'user' : name(t.createdBy), updated: new Date(t.updatedAt).toISOString() };
+  }
+
+  listTickets(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string } = {}) {
+    if (!this.runs.has(agentId)) throw new Error('You can only read tickets while working on a request.');
+    const project = f.project ? this.findProject(f.project) : undefined;
+    const assignee = f.assignee ? this.findAgent(f.assignee) : undefined;
+    if (f.assignee && !assignee) throw new Error(`There's no agent named "${f.assignee}". Call list_agents to see your team.`);
+    const text = f.text?.trim().toLowerCase(), label = f.label?.trim().toLowerCase();
+    const order = (t: Ticket) => TICKET_STATUSES.indexOf(t.status) * 10 + TICKET_PRIORITIES.indexOf(t.priority);
+    const tickets = this.tickets.list().filter(t => (!project || t.projectId === project.id) && (!f.status || t.status === f.status)
+      && (!assignee || t.assigneeId === assignee.id) && (!label || t.labels.includes(label))
+      && (!text || `${t.key} ${t.title} ${t.notes}`.toLowerCase().includes(text)))
+      .sort((a, b) => order(a) - order(b) || b.updatedAt - a.updatedAt);
+    return JSON.stringify({ youManage: this.managesTodos(agentId), total: tickets.length, tickets: tickets.slice(0, 200).map(t => this.ticketView(t)) });
+  }
+
   listProjectTodos(agentId: string, target?: string) {
     if (!this.runs.has(agentId)) throw new Error('You can only read project tasks while working on a request.');
-    const name = (id?: string) => id ? this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent' : undefined;
-    const view = (p: Project) => ({
-      project: p.name, folder: p.path,
-      tasks: p.todos.map(t => ({ id: t.id, title: t.title, status: t.status, assignee: name(t.assigneeId), notes: t.notes || undefined,
-        addedBy: t.createdBy === 'user' ? 'user' : name(t.createdBy), updated: new Date(t.updatedAt).toISOString() })),
-    });
-    const youManage = this.managesTodos(agentId);
-    return JSON.stringify({ youManage, projects: (target ? [this.findProject(target)] : this.state.projects).map(view) });
+    const view = (p: Project) => ({ project: p.name, folder: p.path, tasks: this.tickets.list().filter(t => t.projectId === p.id).map(t => this.ticketView(t)) });
+    return JSON.stringify({ youManage: this.managesTodos(agentId), projects: (target ? [this.findProject(target)] : this.state.projects).map(view) });
   }
 
-  manageProjectTodo(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TodoStatus; assignee?: string | null; dispatch?: boolean }) {
-    if (!this.runs.has(agentId)) throw new Error('You can only change project tasks while working on a request.');
-    const project = this.findProject(p.project);
+  manageTicket(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus;
+    type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean }) {
+    if (!this.runs.has(agentId)) throw new Error('You can only change tickets while working on a request.');
     const manager = this.managesTodos(agentId);
     const primary = this.primaryId ? this.bot(this.primaryId).name : '';
+    const user = this.state.settings.userName || 'the user';
+    const project = p.project ? this.findProject(p.project) : undefined;
     const assigneeId = p.assignee === undefined ? undefined : p.assignee === null || p.assignee === '' ? null : this.findAgent(p.assignee)?.id;
     if (p.assignee && !assigneeId) throw new Error(`There's no agent named "${p.assignee}". Call list_agents to see your team.`);
+    const fields: TicketInput = { title: p.title, notes: p.notes, status: p.status, type: p.type, priority: p.priority, labels: p.labels, assigneeId };
+    const where = (t: Ticket) => this.state.projects.find(x => x.id === t.projectId)?.name ?? 'no project';
     if (p.action === 'add') {
-      if (!manager) throw new Error(`${primary} (the primary agent) keeps the project task lists. Ask them to add it.`);
-      const todo = this.projects.addTodo(project.id, { title: p.title, notes: p.notes, status: p.status, assigneeId }, agentId);
-      if (p.dispatch && todo.assigneeId && todo.status !== 'done') {
-        this.sendTodo(project.id, todo.id);
-        return `Added task ${todo.id} to ${project.name} and dispatched it to ${this.bot(todo.assigneeId).name}.`;
+      if (!manager) throw new Error(`${primary} (the primary agent) keeps the tickets. Ask them to add it.`);
+      const ticket = this.tickets.add({ ...fields, status: p.status ?? (project ? 'todo' : 'inbox'), projectId: project?.id }, agentId);
+      if (p.dispatch && this.sendable(ticket)) {
+        this.sendTicket(ticket.id);
+        return `Added ${ticket.key} to ${where(ticket)} and dispatched it to ${this.bot(ticket.assigneeId!).name}.`;
       }
-      return `Added task ${todo.id} to ${project.name}.`;
+      return `Added ${ticket.key} to ${where(ticket)}${ticket.status === 'inbox' ? `'s Inbox for ${user} to triage` : ''}.`;
     }
-    if (!p.id) throw new Error('Pass the task id from list_project_tasks.');
-    const todo = this.projects.todo(project.id, p.id);
+    if (!p.id) throw new Error('Pass the ticket key or id from list_tickets.');
+    const ticket = this.tickets.get(p.id);
     if (p.action === 'remove') {
-      if (!manager) throw new Error(`Only ${primary} (the primary agent) can remove tasks.`);
-      this.projects.removeTodo(project.id, todo.id);
-      return `Removed task ${todo.id} from ${project.name}.`;
+      if (!manager) throw new Error(`Only ${primary} (the primary agent) can remove tickets.`);
+      this.tickets.remove(ticket.id);
+      return `Removed ${ticket.key} from ${where(ticket)}.`;
     }
-    // Other agents keep their own tasks current: status and notes only.
-    if (!manager && (todo.assigneeId !== agentId || p.title !== undefined || assigneeId !== undefined))
-      throw new Error(`You can only update the status and notes of tasks assigned to you. ${primary} (the primary agent) manages the rest.`);
-    const updated = this.projects.updateTodo(project.id, todo.id, { title: p.title, notes: p.notes, status: p.status, assigneeId }, agentId);
-    if (p.dispatch && updated.assigneeId && updated.status !== 'done') {
-      this.sendTodo(project.id, updated.id);
-      return `Updated task ${updated.id} in ${project.name} and dispatched it to ${this.bot(updated.assigneeId).name}.`;
+    // Other agents keep their own tickets current: status and notes only.
+    if (!manager && (ticket.assigneeId !== agentId || [p.title, p.type, p.priority, p.labels, p.project, assigneeId].some(v => v !== undefined)))
+      throw new Error(`You can only update the status and notes of tickets assigned to you. ${primary} (the primary agent) manages the rest.`);
+    // Only the user takes a ticket out of the Inbox.
+    if ((ticket.status === 'inbox' && ((p.status && p.status !== 'inbox') || p.dispatch)) || (ticket.status !== 'inbox' && p.status === 'inbox'))
+      throw new Error(`The Inbox is ${user}'s to triage: ${ticket.key} ${ticket.status === 'inbox' ? 'is waiting there for them' : "can't be moved back into it"}.`);
+    const updated = this.tickets.update(ticket.id, { ...fields, ...(p.project !== undefined ? { projectId: project?.id ?? null } : {}) }, agentId);
+    if (p.dispatch && this.sendable(updated)) {
+      this.sendTicket(updated.id);
+      return `Updated ${updated.key} and dispatched it to ${this.bot(updated.assigneeId!).name}.`;
     }
-    return `Updated task ${todo.id} in ${project.name}.`;
+    return `Updated ${updated.key}${updated.key !== ticket.key ? ` (was ${ticket.key})` : ''}.`;
   }
 
-  /** User edits from the project page. Giving an open task to an agent messages them with it. */
-  addTodo(projectId: string, input: TodoInput) {
-    const todo = this.projects.addTodo(projectId, input, 'user');
-    if (todo.assigneeId && todo.status !== 'done') this.sendTodo(projectId, todo.id);
-    return todo;
+  /** The older project-scoped tool: same rules, with the project naming where the task is. */
+  manageProjectTodo(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TicketStatus; assignee?: string | null; dispatch?: boolean }) {
+    if (!this.runs.has(agentId)) throw new Error('You can only change project tasks while working on a request.');
+    const project = this.findProject(p.project);
+    if (p.action === 'add') return this.manageTicket(agentId, { ...p, project: project.id });
+    if (p.id && this.tickets.find(p.id) && this.tickets.get(p.id).projectId !== project.id) throw new Error(`${this.tickets.get(p.id).key} isn't in ${project.name}.`);
+    return this.manageTicket(agentId, { ...p, project: undefined });
   }
 
-  updateTodo(projectId: string, id: string, input: TodoInput) {
-    const before = this.projects.todo(projectId, id).assigneeId;
-    const todo = this.projects.updateTodo(projectId, id, input, 'user');
-    if (todo.assigneeId && todo.assigneeId !== before && todo.status !== 'done') this.sendTodo(projectId, todo.id);
-    return todo;
+  private sendable(t: Ticket) { return !!t.assigneeId && t.status !== 'done' && t.status !== 'inbox'; }
+
+  /** User edits. Giving an open ticket to an agent messages them with it. */
+  addTicket(input: TicketInput) {
+    const ticket = this.tickets.add(input, 'user');
+    if (this.sendable(ticket)) this.sendTicket(ticket.id);
+    return ticket;
   }
 
-  /** Queues the task for its assignee, behind anything they're already doing. Delivery marks it in progress. */
-  sendTodo(projectId: string, id: string) {
-    const project = this.projects.get(projectId), todo = this.projects.todo(projectId, id);
-    if (!todo.assigneeId) throw new Error('Assign the task to an agent first.');
-    if (todo.status === 'done') throw new Error('This task is done. Reopen it first.');
-    const bot = this.bot(todo.assigneeId);
-    if (bot.queue?.some(q => q.todo?.todoId === id)) return;
-    this.submitPrompt(bot.id, this.todoBrief(project, todo), [], { projectId, todoId: id });
+  /** Quick capture: straight to the Inbox, linked to the chat it came from. */
+  captureTicket(title: string, projectId?: string, session?: { botId: string; sessionId: string }) {
+    const bot = session && this.state.bots.find(b => b.id === session.botId);
+    const links = bot?.sessions?.some(s => s.id === session!.sessionId) ? [{ kind: 'session' as const, botId: bot.id, sessionId: session!.sessionId }] : [];
+    return this.tickets.add({ title, status: 'inbox', projectId: projectId || undefined }, 'user', links);
   }
 
-  private todoBrief(project: Project, todo: ProjectTodo) {
+  updateTicket(id: string, input: TicketInput) {
+    const before = this.tickets.get(id).assigneeId;
+    const ticket = this.tickets.update(id, input, 'user');
+    if (ticket.assigneeId !== before && this.sendable(ticket)) this.sendTicket(ticket.id);
+    return ticket;
+  }
+
+  removeTicket(id: string) { this.tickets.remove(id); }
+  mergeTicket(id: string, into: string) { return this.tickets.merge(id, into, 'user'); }
+
+  /** Queues the ticket for its assignee, behind anything they're already doing. Delivery marks it in progress. */
+  sendTicket(id: string) {
+    const ticket = this.tickets.get(id);
+    if (!ticket.assigneeId) throw new Error('Assign the ticket to an agent first.');
+    if (ticket.status === 'done') throw new Error('This ticket is done. Reopen it first.');
+    if (ticket.status === 'inbox') throw new Error('Accept the ticket from the Inbox first.');
+    const bot = this.bot(ticket.assigneeId);
+    if (bot.queue?.some(q => q.todo?.todoId === ticket.id)) return;
+    this.submitPrompt(bot.id, this.ticketBrief(ticket), [], { todoId: ticket.id, ...(ticket.projectId ? { projectId: ticket.projectId } : {}) });
+  }
+
+  private ticketBrief(ticket: Ticket) {
     const user = this.state.settings.userName || 'The user';
+    const project = this.state.projects.find(p => p.id === ticket.projectId);
+    const kind = ticket.type[0].toUpperCase() + ticket.type.slice(1);
     return [
-      `${user} assigned you a task in the ${project.name} project (folder: ${project.path}).`,
-      '', `Task: ${todo.title}`, ...(todo.notes ? ['', todo.notes] : []), '',
-      `Keep it current with manage_project_task (project "${project.name}", id ${todo.id}): add a short note when you learn something or change course, and mark it done, or blocked with what you need, when you stop.`,
+      `${user} assigned you ${ticket.key}${project ? ` in the ${project.name} project (folder: ${project.path})` : ''}.`,
+      '', `${kind}: ${ticket.title}`, ...(ticket.priority !== 'normal' ? [`Priority: ${ticket.priority}`] : []), ...(ticket.notes ? ['', ticket.notes] : []), '',
+      `Keep it current with manage_ticket (id ${ticket.key}): add a short note when you learn something or change course, and mark it done, or blocked with what you need, when you stop.`,
     ].join('\n');
   }
 
-  /** The assignee has picked the task up: move it to in progress unless someone already moved it on. */
+  /** The assignee has picked the ticket up: move it to in progress unless someone already moved it on. */
   private startedTodo(bot: Bot, ref: TodoRef) {
-    try {
-      const todo = this.projects.todo(ref.projectId, ref.todoId);
-      if (todo.status === 'todo' && todo.assigneeId === bot.id) this.projects.updateTodo(ref.projectId, ref.todoId, { status: 'doing' }, bot.id);
-    } catch { /* the task or project was removed while queued */ }
+    const ticket = this.tickets.find(ref.todoId);
+    if (ticket?.status === 'todo' && ticket.assigneeId === bot.id) this.tickets.update(ticket.id, { status: 'doing' }, bot.id);
   }
 
   listAgents(agentId: string) {
@@ -1625,18 +1676,22 @@ export class Coordinator implements AgentToolHost {
     ].filter(Boolean).join('\n');
   }
 
-  /** How an agent uses the project task lists; the managing agent also gets a one-line overview of each project. */
+  /** How an agent uses tickets; the managing agent also gets a one-line overview of each project and the Inbox. */
   private todoInstructions(manager: boolean): string {
-    if (!this.state.projects.length) return '';
-    if (!manager) return 'Projects have task lists (list_project_tasks). When you start, finish or get blocked on a task assigned to you, update its status and notes with manage_project_task.';
+    const tickets = this.tickets.list();
+    if (!this.state.projects.length && !tickets.length) return '';
+    if (!manager) return 'Relay keeps tickets: stories, bugs and tasks with keys like REL-12 (list_tickets). When you start, finish or get blocked on a ticket assigned to you, update its status and notes with manage_ticket.';
+    const user = this.state.settings.userName || 'the user';
     const overview = this.state.projects.slice(0, 20).map(p => {
-      const open = p.todos.filter(t => t.status !== 'done');
+      const open = tickets.filter(t => t.projectId === p.id && t.status !== 'done' && t.status !== 'inbox');
       const unassigned = open.filter(t => !t.assigneeId).length;
-      return `- ${p.name}: ${open.length} open${unassigned ? `, ${unassigned} unassigned` : ''}`;
+      return `- ${p.name} (${p.ticketPrefix ?? 'no tickets yet'}): ${open.length} open${unassigned ? `, ${unassigned} unassigned` : ''}`;
     });
+    const inbox = tickets.filter(t => t.status === 'inbox').length;
     return [
-      `You keep each project's task list (the user reads it on the project page to see where things stand when switching between projects). Projects:`, ...overview,
-      'When work is planned, add it with manage_project_task and assign the best-fitting agent (pass dispatch: true to immediately queue the task for them, or hand it over with message_agent / handoff_task); mark tasks doing/blocked/done as they move, with a short note on where things stand. Keep titles short and outcome-focused; check list_project_tasks before adding so you don\'t duplicate.',
+      `You keep the tickets (${user} reads them on the Work page and project pages to see where things stand when switching between work). Projects:`, ...overview,
+      ...(inbox ? [`Inbox: ${inbox} ticket${inbox === 1 ? '' : 's'} waiting for ${user} to triage. Leave those to them.`] : []),
+      "When work is planned, add tickets with manage_ticket and assign the best-fitting agent (pass dispatch: true to immediately queue the ticket for them, or hand it over with message_agent / handoff_task); mark tickets doing/blocked/done as they move, with a short note on where things stand. Keep titles short and outcome-focused, set type (story, bug, task) and priority when they aren't a normal task; check list_tickets before adding so you don't duplicate.",
     ].join('\n');
   }
 

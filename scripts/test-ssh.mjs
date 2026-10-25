@@ -18,7 +18,7 @@ else if(command.includes('FIXTURE_TRANSPORT_ERROR')){process.stderr.write('Host 
 else {const r=spawnSync('/bin/sh',['-c',command],{encoding:'utf8'});process.stdout.write(r.stdout||'');process.stderr.write(r.stderr||'');process.exitCode=r.status??1;}
 `);
 await build({
-  stdin: { contents: "export * from './src/main/ssh'; export {ConnectionService} from './src/main/connections'; export {ProjectService} from './src/main/projects'; export * from './src/main/projectSsh';", resolveDir: process.cwd() },
+  stdin: { contents: "export * from './src/main/ssh'; export {ConnectionService} from './src/main/connections'; export {ProjectService} from './src/main/projects'; export * from './src/main/projectSsh'; export {parseKeyscan, knownHostsLine, isUnknownHostKey} from './src/main/sshHostKeys';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
   plugins: [{ name: 'ssh-fixture', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'fixture' }));
@@ -28,7 +28,7 @@ await build({
       : `import cp from 'child_process'; export const spawn=(exe,args,opts)=>{globalThis.__sshSpawns.push({exe,args,opts}); return cp.spawn(process.execPath,[globalThis.__sshFixture,...args],opts)};` }));
   } }],
 });
-const { sshArguments, runSsh, ConnectionService, ProjectService, createSshProject, removeProjectWithConnection } = createRequire(import.meta.url)(path.join(dir, 'test.cjs'));
+const { sshArguments, runSsh, ConnectionService, ProjectService, createSshProject, removeProjectWithConnection, checkSshProject, parseKeyscan, knownHostsLine, isUnknownHostKey } = createRequire(import.meta.url)(path.join(dir, 'test.cjs'));
 const server = { host: 'example.test', username: 'josh', port: 2222, identityFile: '~/keys/with spaces' };
 const ac = new AbortController();
 let service;
@@ -133,6 +133,9 @@ try {
   assert.match(approvalDetail, /cwd/);
   await service.test(remote.location.connectionId);
   assert.ok(globalThis.__sshSpawns.at(-1).args.at(-1).includes('cd --'), 'Project connection test checks its remote folder');
+  await projects.update(remote.id, { path: path.join(cwd, 'missing-folder') });
+  await assert.rejects(service.test(remote.location.connectionId), /project folder .*missing-folder doesn't exist on the server/);
+  await projects.update(remote.id, { path: cwd });
   await removeProjectWithConnection(projects, service, remote.id);
   assert.equal(state.projects.length, 0);
   assert.equal(state.mcpConnections.length, connectionCount - 1);
@@ -143,7 +146,30 @@ try {
   await assert.rejects(service.remove(c.id), /Wait for the connection/);
   await assert.rejects(service.save({ name: 'Changed', transport: 'ssh', ssh: server, enabled: true }, c.id), /Wait for the connection/);
   await service.close(); await assert.rejects(active, /cancelled/);
-  console.log('PASS: SSH execution, access/approval/cancel controls, remote project creation and rollback, local-filesystem guards, remote folder defaults, connection test, rename preservation, cleanup, mutation guard and shutdown.');
+  // First-connection host keys: strongest key first, OpenSSH fingerprints, known_hosts names, and changed keys never offered.
+  const blob = Buffer.from('fixture-ed25519-key').toString('base64');
+  const keys = parseKeyscan(`# 10.0.0.5:22 SSH-2.0\n10.0.0.5 ssh-rsa ${Buffer.from('rsa').toString('base64')}\n10.0.0.5 ssh-ed25519 ${blob}\nnot a key line`);
+  assert.deepEqual(keys.map(k => k.label), ['ED25519', 'RSA']);
+  assert.equal(keys[0].fingerprint, 'SHA256:' + (await import('node:crypto')).createHash('sha256').update('fixture-ed25519-key').digest('base64').replace(/=+$/, ''));
+  assert.equal(knownHostsLine({ hostname: '10.0.0.5', port: 22, hash: false }, keys[0]), `10.0.0.5 ssh-ed25519 ${blob}`);
+  assert.equal(knownHostsLine({ hostname: '10.0.0.5', port: 2222, hash: false }, keys[0]), `[10.0.0.5]:2222 ssh-ed25519 ${blob}`);
+  assert.equal(knownHostsLine({ hostname: '10.0.0.5', port: 2222, alias: 'box', hash: false }, keys[0]), `box ssh-ed25519 ${blob}`);
+  assert.match(knownHostsLine({ hostname: '10.0.0.5', port: 22, hash: true }, keys[0]), /^\|1\|[A-Za-z0-9+/]+=*\|[A-Za-z0-9+/]+=* ssh-ed25519 /);
+  assert.equal(isUnknownHostKey('No ED25519 host key is known for 10.0.0.5 and you have requested strict checking.\nHost key verification failed.'), true);
+  assert.equal(isUnknownHostKey('WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.'), false);
+  // Setup check: absolute and ~/ folders resolve on the "server", and a missing /X that exists as ~/X is suggested.
+  const home = fs.mkdtempSync(path.join(dir, 'home-')); fs.mkdirSync(path.join(home, 'Projects', 'app'), { recursive: true });
+  const appFolder = fs.realpathSync(path.join(home, 'Projects', 'app'));
+  const oldHome = process.env.HOME; process.env.HOME = home;
+  try {
+    assert.deepEqual(await checkSshProject(server, '~/Projects/app'), { path: appFolder });
+    assert.deepEqual(await checkSshProject(server, appFolder + '/'), { path: appFolder });
+    await assert.rejects(checkSshProject(server, '/Projects/app'), /doesn't exist on the server\. Did you mean ~\/Projects\/app\?/);
+    await assert.rejects(checkSshProject(server, '~/projects/APP'), /Did you mean ~\/Projects\/app\?/);
+    await assert.rejects(checkSshProject(server, '/no/such/folder'), err => !/Did you mean/.test(err.message));
+    await assert.rejects(checkSshProject(server, 'Projects/app'), /Enter a remote folder/);
+  } finally { process.env.HOME = oldHome; }
+  console.log('PASS: SSH execution, access/approval/cancel controls, remote project creation and rollback, local-filesystem guards, remote folder defaults, connection test, host key trust helpers, setup folder check, rename preservation, cleanup, mutation guard and shutdown.');
 } finally {
   await service?.close(); fs.rmSync(dir, { recursive: true, force: true });
   delete globalThis.__sshProfile; delete globalThis.__sshSpawns; delete globalThis.__sshFixture; delete process.env.RELAY_SSH_TEST_SECRET;
