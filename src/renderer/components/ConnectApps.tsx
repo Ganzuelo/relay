@@ -32,7 +32,8 @@ export function ConnectDialog({ state, view, onClose, initial, embedded }: { sta
   const connected = all.filter(status);
   const match = (k: RuntimeKind) => !query || (RUNTIME_INFO[k].title + ' ' + RUNTIME_INFO[k].description).toLowerCase().includes(query.toLowerCase());
   const title = view === 'providers' ? 'Models' : 'Extensions';
-  const connectedCount = view === 'providers' ? connected.length : state.mcpConnections.filter(c => c.status === 'connected').length;
+  const projectConnections = new Set(state.projects.flatMap(p => p.location ? [p.location.connectionId] : []));
+  const connectedCount = view === 'providers' ? connected.length : state.mcpConnections.filter(c => c.status === 'connected' && !projectConnections.has(c.id)).length;
 
   return (
     <Shell embedded={embedded} className={"connect" + (view === 'connectors' ? ' connect--extensions' : '')} onClose={onClose} ariaLabel={title}>

@@ -9,6 +9,7 @@ import { Modal } from './Modal';
 import { ProjectsSection } from './Projects';
 import { SidebarSection } from './SidebarSection';
 import { agentProject, type ProjectTask } from '../../shared/projectActivity';
+import { activityOrder, sortSidebarAgents } from '../../shared/sidebarOrder';
 import { useReorderAnimation } from '../lib/useReorderAnimation';
 import { agentPhase } from '../../shared/agentPhase';
 
@@ -44,9 +45,10 @@ interface Props {
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
 export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask }: Props) {
-  // Grok Bot pins the primary Bot; pinned agents follow it, then the rest by recent activity.
+  // Grok Bot: pinned agents sit in a compact tile grid (primary is auto-pinned); everyone else is a recency list.
   const primary = state.settings.primaryAgentId;
-  const rank = (b: Bot) => (b.id === primary ? 2 : b.pinned ? 1 : 0);
+  const pins = state.settings.pinnedAgentIds ?? [];
+  const pinned = (id: string) => pins.includes(id);
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Bot | null>(null);
@@ -56,14 +58,12 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
   const [focusIn, setFocusIn] = useState(false);
   const held = useRef<Map<string, number> | null>(null);
   const holding = pointerIn || focusIn || !!menu || !!renaming;
-  const byActivity = [...state.bots].sort((a, b) => b.lastActivityAt - a.lastActivityAt).map(b => b.id);
+  const byActivity = activityOrder(state.bots);
   if (!holding) held.current = null;
-  else if (!held.current) held.current = new Map(byActivity.map((id, i) => [id, i]));
-  const order = held.current ?? new Map(byActivity.map((id, i) => [id, i]));
-  // Agents added while held go to the top, where activity would put them.
-  const position = (b: Bot) => order.get(b.id) ?? -1 - b.lastActivityAt / 1e15;
-  const bots = [...state.bots].sort((a, b) => rank(b) - rank(a) || position(a) - position(b));
-  const lastPinned = bots.findLastIndex(b => rank(b) > 0);
+  else if (!held.current) held.current = byActivity;
+  const ordered = sortSidebarAgents(state.bots, pins, held.current ?? byActivity);
+  const pinnedBots = ordered.filter(b => pinned(b.id));
+  const listBots = ordered.filter(b => !pinned(b.id));
   // Agents slide to their new place when recent activity reorders them.
   const listRef = useRef<HTMLElement>(null);
   useReorderAnimation(listRef);
@@ -82,7 +82,8 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
   const items = (bot: Bot): MenuItem[] => {
     const isPrimary = bot.id === primary;
     const busy = bot.status === 'working' || bot.status === 'waiting';
-    const pin: MenuItem[] = isPrimary ? [] : [{ icon: bot.pinned ? 'pin-off' : 'pin', label: bot.pinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateBot(bot.id, { pinned: !bot.pinned }); } }];
+    const isPinned = pinned(bot.id);
+    const pin: MenuItem[] = [{ icon: isPinned ? 'pin-off' : 'pin', label: isPinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateBot(bot.id, { pinned: !isPinned }); } }];
     const makePrimary: MenuItem[] = isPrimary ? [] : [{ icon: 'star', label: 'Make primary agent', onSelect: () => { api().setPrimaryAgent(bot.id); } }];
     return [
       ...pin,
@@ -112,6 +113,31 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
       </div>
       <div className="sidebar__list">
+        {pinnedBots.length > 0 && (
+          <div className="pin-grid" role="group" aria-label="Pinned agents">
+            {pinnedBots.map(bot => {
+              const selected = bot.id === selectedId;
+              if (renaming === bot.id) return (
+                <div key={bot.id} className={'pin-tile is-renaming' + (selected ? ' is-selected' : '')}>
+                  <span className="pin-tile__avatar"><BotAvatar bot={bot} messages={state.messages[bot.id]} size={60} /></span>
+                  <RenameField bot={bot} className="field pin-tile__rename" onDone={() => setRenaming(null)} />
+                </div>
+              );
+              return (
+                <button key={bot.id} type="button" className={'pin-tile' + (selected ? ' is-selected' : '') + (menu?.botId === bot.id ? ' is-menu-open' : '')}
+                  onClick={() => onSelect(bot.id)} onContextMenu={e => openMenu(bot, e)} onKeyDown={e => menuKey(bot, e)}
+                  aria-haspopup="menu" aria-label={agentAria(bot, primary, true)}>
+                  <span className="pin-tile__avatar">
+                    <BotAvatar bot={bot} messages={state.messages[bot.id]} size={60} />
+                    {bot.id === primary && <span className="pin-tile__primary" title="Primary agent"><Icon name="star" size={10} filled /></span>}
+                    {bot.unread && (!selected || bot.status === 'idle') && <span className="unread-dot pin-tile__unread" />}
+                  </span>
+                  <span className="pin-tile__name">{bot.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
         <SidebarSection name="Agents" storageKey="relay.sidebar.agents.collapsed" action={
           <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="New agent" title="New agent" onClick={onNewAgent}><Icon name="plus" size={16} /></button>
         }>
@@ -119,14 +145,12 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
           onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)}
           // Only keyboard focus holds the order; a clicked row keeps focus after the click and shouldn't freeze it.
           onFocus={e => setFocusIn((e.target as HTMLElement).matches(':focus-visible'))} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusIn(false); }}>
-          {bots.map((bot, i) => {
+          {listBots.map(bot => {
             const avatar = (
               <span className="bot-row__avatar">
                 <BotAvatar bot={bot} messages={state.messages[bot.id]} size={36} />
               </span>
             );
-            // A hairline separates the primary and pinned agents from the rest.
-            const divider = i === lastPinned && i < bots.length - 1 ? <div className="sidebar__divider" role="separator" /> : null;
             const project = agentProject(state, bot);
             if (renaming === bot.id) return (
               <div key={bot.id} data-reorder-key={bot.id}>
@@ -134,22 +158,18 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
                   {avatar}
                   <RenameField bot={bot} onDone={() => setRenaming(null)} />
                 </div>
-                {divider}
               </div>
             );
             return (
               <div key={bot.id} data-reorder-key={bot.id}>
                 <button className={'bot-row' + (bot.id === selectedId ? ' is-selected' : '') + (menu?.botId === bot.id ? ' is-menu-open' : '')} onClick={() => onSelect(bot.id)}
                   onContextMenu={e => openMenu(bot, e)} onKeyDown={e => menuKey(bot, e)} aria-haspopup="menu"
-                  aria-label={bot.name + (bot.id === primary ? ', Primary agent' : bot.pinned ? ', Pinned' : '') + (project ? `, in ${project.name}` : '') + (bot.unread ? ', Unread activity' : '')}>
+                  aria-label={agentAria(bot, primary, false, project?.name)}>
                   {avatar}
                   <span className="bot-row__text">
                     <span className="bot-row__title">
                       <span className="bot-row__name">{bot.name}</span>
-                      {/* The primary agent's role chip is gold; it reads "Primary" if the agent has no role. */}
-                      {bot.id === primary
-                        ? <span className="chip chip--primary">{bot.label || 'Primary'}</span>
-                        : bot.label && <span className="chip">{bot.label}</span>}
+                      {bot.label && <span className="chip">{bot.label}</span>}
                       {project && (
                         // A span, not a button: the row is already a button. Clicking it opens the project instead of the chat.
                         <span className="chip chip--project" role="link" tabIndex={-1} title={`Open ${project.name}`}
@@ -160,11 +180,10 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
                   </span>
                   {bot.unread && (bot.id !== selectedId || bot.status === 'idle') && <span className="unread-dot" />}
                 </button>
-                {divider}
               </div>
             );
           })}
-          {bots.length === 0 && <p className="sidebar__hint">No agents yet. Press + to create one.</p>}
+          {state.bots.length === 0 && <p className="sidebar__hint">No agents yet. Press + to create one.</p>}
         </nav>
         </SidebarSection>
         <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
@@ -191,8 +210,12 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
   );
 }
 
+function agentAria(bot: Bot, primary: string | undefined, isPinned: boolean, project?: string) {
+  return bot.name + (bot.id === primary ? ', Primary agent' : '') + (isPinned ? ', Pinned' : '') + (project ? `, in ${project}` : '') + (bot.unread ? ', Unread activity' : '');
+}
+
 /** Renames an agent in place: Enter or leaving the field saves, Escape cancels. */
-function RenameField({ bot, onDone }: { bot: Bot; onDone(): void }) {
+function RenameField({ bot, onDone, className = 'field bot-row__rename' }: { bot: Bot; onDone(): void; className?: string }) {
   const [name, setName] = useState(bot.name);
   const [done, setDone] = useState(false);
   const finish = (save: boolean) => {
@@ -203,7 +226,7 @@ function RenameField({ bot, onDone }: { bot: Bot; onDone(): void }) {
     onDone();
   };
   return (
-    <input className="field bot-row__rename" autoFocus value={name} maxLength={40} aria-label={`Rename ${bot.name}`}
+    <input className={className} autoFocus value={name} maxLength={40} aria-label={`Rename ${bot.name}`}
       onFocus={e => e.currentTarget.select()} onChange={e => setName(e.target.value)} onBlur={() => finish(true)}
       onKeyDown={e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') { e.preventDefault(); finish(false); } }} />
   );

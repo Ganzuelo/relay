@@ -35,9 +35,13 @@ can be viewed but cannot be sent until that account is selected; start a new tas
 to work without its context. Relay memory remains shared across the local Relay team.
 
 The OAuth store uses atomic encrypted replacement and a cross-process lock; the
-desktop also enforces one instance per profile. Refresh happens before a turn near
-token expiry. Every run starts its own child with the current access token, then
-closes it. An uncertain interrupted refresh requires reconnection instead of
+desktop also enforces one instance per profile. Each run owns a loopback model
+transport and its own child. Relay checks credentials before each model request
+and refreshes near expiry, including after overnight idle or a long tool wait.
+An explicit HTTP 401 `token_expired` response triggers one generation-aware refresh
+and one retry of that HTTP request. Concurrent rejections share the vault rotation;
+other authorization errors, network failures and started streams are not retried.
+Completed tools and the model turn are never replayed by this recovery. An uncertain interrupted refresh requires reconnection instead of
 replaying a possibly consumed refresh token. Transient HTTP failures preserve
 credentials; confirmed terminal refresh failures clear the unusable token set.
 
@@ -49,10 +53,15 @@ or connection error selects it automatically.
 ## Runtime boundaries
 
 Relay passes an explicit private `CODEX_HOME`, `sqlite_home`, log directory and
-ephemeral Codex credential policy. The custom provider uses
-`https://api.openai.com/v1`, Responses, and HTTP/SSE. Refresh tokens stay in Relay;
-only the access token reaches the child environment. The token is excluded from
-shell-tool environments and scrubbed from server notifications/errors. Parent
+ephemeral Codex credential policy. The custom provider uses a per-run
+`127.0.0.1` endpoint with a random capability token, forwarding Responses HTTP/SSE
+only to `https://api.openai.com/v1` (plus model listing). Both OAuth access and
+refresh tokens stay in Relay; the child receives only the local capability.
+The capability is excluded from shell-tool environments and scrubbed from server
+notifications/errors. Cancellation closes the endpoint and aborts upstream requests.
+Account binding is checked before forwarding. This transport deliberately renews
+credentials without the child restart described in the official app-server guide,
+so active tool turns can continue safely. Parent
 provider credentials and app-control environment variables are not inherited.
 
 The executable is resolved without shell interpolation. An explicit absolute
@@ -70,7 +79,8 @@ containment. Outside-home paths remain blocked before inference.
 ## Verification and release status
 
 Run `npm run test:chatgpt` for synthetic OAuth/JWT validation, concurrent token
-rotation, consent, cancellation, account/queue boundaries, encrypted restart,
+rotation, synthetic 12-hour renewal, single expired-token retry, streamed responses,
+transport cancellation, consent, account/queue boundaries, encrypted restart,
 legacy backup/migration, and actual-adapter isolation fixtures. No real tokens or
 remote inference are used. Existing session, permission, model, memory, delegation,
 connector, routine, setup and queue suites remain relevant.

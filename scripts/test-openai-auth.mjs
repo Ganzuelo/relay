@@ -81,6 +81,17 @@ assert.equal(refreshes, before + 1, 'One rotating refresh across service instanc
 assert.equal(first.accessToken, second.accessToken);
 assert.equal(first.generation, second.generation);
 const generation = first.generation;
+const beforeRejected = refreshes;
+const [renewed, sharedRenewal] = await Promise.all([service.credentials(a, generation), restarted.credentials(a, generation)]);
+assert.equal(refreshes, beforeRejected + 1, 'Concurrent expired-token rejections rotate one generation only once');
+assert.equal(renewed.accessToken, sharedRenewal.accessToken);
+assert.ok(renewed.generation > generation);
+await service.credentials(a, generation);
+assert.equal(refreshes, beforeRejected + 1, 'A late rejection of an older generation reuses the replacement');
+const beforeOvernight = refreshes;
+now += 12 * 60 * 60 * 1000;
+assert.ok((await restarted.credentials(a)).generation > renewed.generation);
+assert.equal(refreshes, beforeOvernight + 1, 'First request after overnight idle renews credentials');
 now += 3_500_000; mode = 'transient';
 await assert.rejects(service.credentials(a), /HTTP 503/); assert.equal(service.status().signedIn, true);
 mode = ''; assert.ok((await service.credentials(a)).generation > generation);

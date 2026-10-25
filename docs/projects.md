@@ -1,6 +1,16 @@
 # Projects
 
+## Remote project locations
+
+The Create project location picker offers **This computer**, **GitHub**, and **Remote server (SSH)**. The SSH option collects host, optional username/port/local identity-file path, and an absolute remote folder. Creating it only saves local metadata, without contacting the server. The project page shows its remote location, a **Test connection** action that checks that folder, and per-agent access controls. Assigned agents use SSH commands with that folder as their default working directory, subject to approval on every command.
+
+Remote paths are never passed to local folder openers, local Git/doc readers, or local worktree preparation. Remote Git/file browsing and full remote project execution remain future work; the page currently offers remote command access and the project's planning/task list. Removing the project also removes its SSH connection and agent assignments. See [SSH connection details](mcp-connections.md#ssh-servers). Offline checks: `npm run test:ssh` and `npm run test:ssh-ui` (isolated Electron profile).
+
 Projects associate a folder and instructions with a task. Agents retain their own identity and default folder. The approved implementation sequence begins with metadata, task context and isolated workspace preparation.
+
+## Editing projects
+
+Open a project and select **Edit project** to change its name or local/remote folder. Local folders support a directory picker. Location changes are blocked while affected agents are working. Existing workspace records and files are preserved; new local tasks use the new location, and SSH commands default to the updated remote folder. No files are moved.
 
 ## Implemented foundation
 

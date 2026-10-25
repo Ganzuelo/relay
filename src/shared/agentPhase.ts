@@ -94,6 +94,11 @@ export interface PeerRun {
   outgoing: boolean;
 }
 
+/** An incoming report whose text is already shown as the reply on this chat's exchange line with that agent. */
+export function reportOnExchange(m: Message, messages: Message[]): boolean {
+  return !!m.fromAgent && m.role === 'user' && messages.some(x => x.exchange?.agent.id === m.fromAgent!.id && x.exchange.reply === m.text && x.createdAt <= m.createdAt);
+}
+
 /** Group explicit peer output, or old transcripts from a fromAgent request to the next user/task boundary. */
 export function peerRuns(messages: Message[]): PeerRun[] {
   const groups: PeerRun[] = [];
@@ -105,7 +110,7 @@ export function peerRuns(messages: Message[]): PeerRun[] {
   for (const m of messages) {
     if (m.sessionId !== sessionId) requester = undefined;
     sessionId = m.sessionId;
-    if (m.fromAgent && !isReport(m)) requester = m.fromAgent;
+    if (m.fromAgent && !isReport(m) && !m.peerHandoff) requester = m.fromAgent;
     if (requester && m.runId && /(?:^mcp__relay__|^relay · )send_report$/.test(m.tool?.name ?? '')) reportRuns.set(m.runId, requester);
   }
   let legacy: PeerRun | undefined;
@@ -113,7 +118,8 @@ export function peerRuns(messages: Message[]): PeerRun[] {
     if (legacy && m.sessionId !== legacy.anchor.sessionId) legacy = undefined;
     if (m.role === 'user') {
       legacy = undefined;
-      if (m.fromAgent && !isReport(m)) {
+      // A handed-off task belongs to the receiving agent and the user, so its turns aren't hidden behind the line.
+      if (m.fromAgent && !isReport(m) && !m.peerHandoff) {
         const group: PeerRun = { anchor: m, peer: m.peerRunOf ?? m.fromAgent, messages: [m], outgoing: false };
         groups.push(group);
         if (m.runId) byRun.set(m.runId, group);

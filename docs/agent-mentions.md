@@ -27,6 +27,16 @@ Built 2026-10-13, modeled on Grok Bot 0.70.2.
 - Old saved messages are grouped without rewriting them: after an untagged `fromAgent` request, output belongs to it until the next user message or task boundary. Existing `runId`s still group tool/assistant output. Old received reports are recognized by a matching local exchange reply, preserving their recipient's answer; old `send_report` tool runs use the latest requester's identity in the same task. Explicit ownership takes precedence. Orphaned requests and replies are recovered into pair history without duplicating canonical exchanges.
 - Verification: `test:agents` covers ownership across emitted message types, approval updates, legacy boundaries, missing pair text and report turns. `test:queue-ui` seeds a legacy asked chat and uses a scripted offline peer runtime with real coordinator approvals to verify hidden bubbles, pair text, and both Allow and Decline through Review. Captures: `scratch/captures/queue-04-*`, `queue-05-*`, `queue-06-*`.
 
+### Who a handed-off task talks to (2026-10-25)
+
+A live handoff (Dwight → Jim, a continuity bug) stayed a conversation between the agents: Jim's progress, findings and full design went to Dwight, who echoed them back in a checkpoint, and Josh could only read it behind "Message from ● Dwight". Now:
+- `message_agent` is for questions the asker needs answered to continue; giving another agent ownership of work is `handoff_task` (`DELEGATION_INSTRUCTIONS`, tool descriptions). Handoffs carry what the receiver doesn't know, not its own findings.
+- The receiving agent owns a handed-off task and works on it with the user. Its turns aren't peer work: no `peerRunOf`, and the request is marked `peerHandoff`, so `peerRuns()` doesn't hide the run. The request shows as "Task from ● X" and the work as normal bubbles. `TaskSession.requestedBy.handoff` records the handoff.
+- When the task is done, the receiver calls `send_report` with a short note (outcome, where results are, what the delegator must do). For a handoff, `send_report` doesn't re-tag the turn. Relay no longer sends the final reply of the first turn as the report, because the task may take several turns with the user. Agents without Relay tools are the exception: their final reply is still the report.
+- The delegator's report turn is told the user already worked with the receiver, so it shouldn't repeat the findings.
+- Inferred handoff `files` come only from file tools (`FILE_TOOL`). Commands and tool arguments (a `message_agent` JSON blob, `/bin/bash -lc …`) used to leak in through a match on any slash.
+- Timed-out `message_agent` calls keep the earlier behavior: the run is peer work, and `send_report` re-tags it.
+
 ## Interaction cues (one phase, shown the same everywhere)
 
 `agentPhase()` (`src/shared/agentPhase.ts`) derives what an agent is doing from its status, `Bot.waitingOn` and whether its last message is streaming: idle, working (composing), streaming, **checking** (a `message_agent(s)` call is in flight), approval (its own prompt) or error. The sidebar preview, the chat header pill ("Ada · Checking with Bea"), the typing dots and the avatar's motion all read it, and exchange lines use the same states (`exchangeView()` → `exchangeLine()`).

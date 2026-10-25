@@ -4,6 +4,7 @@ import type { AgentRef, AppState, Attachment, Bot, Message } from '../../shared/
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
+import { displayTool, ToolActivityLine, ToolOutline } from './ToolActivity';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
@@ -17,7 +18,7 @@ import { TaskSessions } from './TaskSessions';
 import { Menu, type MenuItem as MenuItemType } from './Menu';
 import { AskCard, SetupProposalCard } from './SetupCards';
 import { MessageQueue } from './MessageQueue';
-import { agentPhase, exchangeLine, pairFocus, pairHistory, peerRuns, type PeerRun } from '../../shared/agentPhase';
+import { agentPhase, exchangeLine, pairFocus, pairHistory, peerRuns, reportOnExchange, type PeerRun } from '../../shared/agentPhase';
 
 const GAP_FOR_TIMESTAMP = 60 * 60 * 1000;
 /** Where the reader was in each chat/task ("agentId:taskId"), for the life of the window. */
@@ -58,6 +59,8 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   // Each chat and task remembers where the reader was: coming back restores that spot, or the bottom if they were
   // following along. (This view is reused across agents, so the key, not a remount, marks the switch.)
   const place = `${bot.id}:${bot.activeSessionId ?? ''}`;
+  const [outline, setOutline] = useState<{ place: string; focusId: string } | null>(null);
+  useEffect(() => setOutline(null), [place]);
   const placeRef = useRef(place);
   placeRef.current = place;
   useLayoutEffect(() => {
@@ -132,8 +135,8 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     if (hidden.has(m.id) && !peerRun) continue;
     if (m.createdAt - prevTs > GAP_FOR_TIMESTAMP) items.push(<div key={'t' + m.id} className="timestamp">{dayLabel(m.createdAt)}</div>);
     prevTs = entry.kind === 'stack' ? entry.messages.at(-1)!.createdAt : m.createdAt;
-    if (entry.kind === 'stack' && entry.messages.length > 1) {
-      items.push(<ToolDeck key={m.id} messages={entry.messages} />); continue;
+    if (entry.kind === 'stack') {
+      items.push(<ToolActivityLine key={m.id} messages={entry.messages} onOpen={() => setOutline({ place, focusId: entry.messages.at(-1)!.id })} />); continue;
     }
     items.push(peerRun
       ? <PeerLine key={m.id} message={m} bot={bot} state={state} onOpenPair={openPair} run={peerRun} active={peerRun === activePeerRun} />
@@ -162,6 +165,8 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
         {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
         <Composer key={place} bot={bot} agents={otherAgents} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? () => setHandoffDraft({}) : undefined} />
       </div>
+      {outline?.place === place && !pair && <ToolOutline key={place} agentName={bot.name} focusId={outline.focusId}
+        messages={messages.filter(m => !hidden.has(m.id) && !anchors.has(m.id) && visibleTool(m))} onClose={() => setOutline(null)} />}
       {pair && <PairView key={pair.peer.id + (pair.focus ?? '')} bot={bot} peer={pair.peer} focus={pair.focus} state={state} onClose={closePair} onOpenBot={onOpenBot} />}
       {menu && <Menu anchor={menu.anchor} point={menu.point} placement="below-start" className="context-menu" width={200}
         items={menuItems(menu.message, menu.selection)} onClose={() => setMenu(null)} />}
@@ -198,7 +203,8 @@ function retryTarget(bot: Bot, messages: Message[]): { prompt: Message; answerId
 function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onOpenBot, onReviewMemory, onMenu, onOpenPair }: { message: Message; bot: Bot; accent: string; neutral: boolean; state: AppState; onViewSkill(id: string): void; onOpenBot(id: string): void; onReviewMemory(): void; onMenu(m: Message, e: MouseEvent<HTMLElement>): void; onOpenPair(peer: AgentRef, focus?: string): void }) {
   switch (m.role) {
     case 'user':
-      if (m.fromAgent) return <PeerLine message={m} bot={bot} state={state} onOpenPair={onOpenPair} />;
+      // The exchange line already reads "Report from ● X" for a delivered report; a second line would repeat it.
+      if (m.fromAgent) return reportOnExchange(m, state.messages[bot.id] ?? []) ? null : <PeerLine message={m} bot={bot} state={state} onOpenPair={onOpenPair} />;
       return <div className="msg msg--user"><div className="user-message" onContextMenu={e => onMenu(m, e)}>
         {!!m.attachments?.length && <Attachments files={m.attachments} />}
         {!!m.text && <div className={'bubble bubble--user' + (neutral ? ' is-neutral' : '')} style={{ background: accent, color: 'var(--chat-accent-fg, var(--sand-text-on-primary))' }}><MentionText text={m.text} mentions={m.mentions} bot={bot} state={state} /></div>}
@@ -233,62 +239,17 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
   }
 }
 
-/** Friendly names for Relay's own tools, which arrive as mcp__relay__x (Claude) or "relay · x" (Codex). */
-const RELAY_TOOL_LABELS: Record<string, string> = {
-  list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked extensions', list_app_tools: 'Discovered extension tools', call_app_tool: 'Used an extension',
-  recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
-  list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
-  list_skill_catalog: 'Browsed skills', handoff_task: 'Handed off task',
-};
-function displayTool(t: NonNullable<Message['tool']>) {
-  const relay = t.name.match(/^(?:mcp__relay__|relay · )(\w+)$/);
-  if (!relay) return t;
-  // The arguments are the view's HTML; never dump them into the card.
-  if (relay[1] === 'render_ui') return { ...t, name: t.status === 'error' ? "Couldn't build the view" : 'Building an interactive view…', detail: '', output: t.status === 'error' ? t.output : undefined };
-  if (relay[1] === 'show_table' || relay[1] === 'show_form') {
-    const what = relay[1] === 'show_table' ? 'table' : 'form';
-    return { ...t, name: t.status === 'error' ? `Couldn't show the ${what}` : `Preparing a ${what}…`, detail: '', output: t.status === 'error' ? t.output : undefined };
-  }
-  let detail = t.detail;
-  try { const a = JSON.parse(t.detail); detail = [a.tool ?? a.name, a.file].filter(Boolean).join(' · ') || ''; } catch { /* keep raw */ }
-  return { ...t, name: RELAY_TOOL_LABELS[relay[1]] ?? relay[1], detail };
-}
-
-function ToolDeck({ messages }: { messages: Message[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const deck = useRef<HTMLDivElement>(null);
-  const wasExpanded = useRef(false);
-  useEffect(() => {
-    if (!expanded && !wasExpanded.current) return;
-    wasExpanded.current = expanded;
-    deck.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
-  }, [expanded]);
-  return <div ref={deck} className={'tool-deck' + (expanded ? ' is-expanded' : '')}>
-    {expanded ? <>
-      <button className="tool-deck__collapse" onClick={() => setExpanded(false)} aria-expanded="true">
-        <Icon name="chevron-down" size={12} /> {messages.length} completed cards · Stack cards
-      </button>
-      <div className="tool-deck__spread">{messages.map(m => <ToolCard key={m.id} message={m} />)}</div>
-    </> : <div className="tool-deck__pile">
-      {messages.length > 2 && <span className="tool-deck__back tool-deck__back--far" aria-hidden="true" />}
-      <span className="tool-deck__back tool-deck__back--near" aria-hidden="true" />
-      <ToolCard message={messages.at(-1)!} reveal={() => setExpanded(true)} count={messages.length} />
-    </div>}
-  </div>;
-}
-
-function ToolCard({ message: m, reveal, count }: { message: Message; reveal?(): void; count?: number }) {
+function ToolCard({ message: m }: { message: Message }) {
   const [open, setOpen] = useState(false);
   const t = displayTool(m.tool!);
   return (
     <div className="msg msg--bot">
       <div className={'tool-card is-' + t.status}>
-        <button className="tool-card__head" onClick={() => reveal ? reveal() : setOpen(o => !o)} disabled={!reveal && !t.output} aria-expanded={reveal ? false : open} aria-label={reveal ? `Show ${count} completed cards. Latest: ${t.name}, ${t.detail}` : undefined}>
+        <button className="tool-card__head" onClick={() => setOpen(o => !o)} disabled={!t.output} aria-expanded={open}>
           <span className="tool-card__status">{t.status === 'running' ? <span className="spinner" /> : <Icon name={t.status === 'done' ? 'check' : 'close'} size={12} />}</span>
           <span className="tool-card__name">{t.name}</span>
           <span className="tool-card__detail">{t.detail}</span>
-          {reveal && <span className="tool-deck__count">{count} cards</span>}
-          {(t.output || reveal) && <Icon name={!reveal && open ? 'chevron-down' : 'chevron-right'} size={12} />}
+          {t.output && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />}
         </button>
         {open && t.output && <pre className="tool-card__output">{t.output}</pre>}
       </div>
@@ -345,7 +306,7 @@ function PeerLine({ message: m, bot, state, onOpenPair, run, active = false }: {
   const approvals = run?.messages.filter(x => x.approval?.status === 'pending') ?? [];
   const working = active && (bot.status === 'working' || bot.status === 'waiting');
   const status = approvals.length ? 'needs your approval' : working ? 'working…' : '';
-  const lead = run?.outgoing ? 'Messaged' : 'Message from';
+  const lead = run?.outgoing ? 'Messaged' : m.peerHandoff ? 'Task from' : 'Message from';
   const open = () => onOpenPair(from, run?.peer.exchangeId ? run.peer.exchangeId + (run.outgoing ? ':reply' : ':request')
     : pairFocus(pairHistory(state.messages, { id: bot.id, name: bot.name }, from), run?.outgoing ? bot.id : from.id, m.createdAt));
   return (
@@ -408,7 +369,7 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
         </div>
       )}
       {done && (
-        <button className="exchange-line__row is-reply" onClick={() => onOpenPair(x.agent, m.id + ':reply')} aria-label={label(`Message from ${name}`)}>
+        <button className="exchange-line__row is-reply" onClick={() => onOpenPair(x.agent, m.id + ':reply')} aria-label={label(`${handoff ? 'Report from' : 'Message from'} ${name}`)}>
           <span>{handoff ? 'Report from' : 'Message from'}</span><LineAgent state={state} agent={x.agent} />
           <Icon name="chevron-right" size={12} className="exchange-line__chevron" />
         </button>

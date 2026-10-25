@@ -85,6 +85,7 @@ export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
             <button aria-label={`Move queued message ${index + 1} up`} disabled={!!editor || index === 0} onClick={() => void command({ action: 'move', id: item.id, index: index - 1 })}><Icon name="arrow-up" size={12} /></button>
             <button aria-label={`Move queued message ${index + 1} down`} disabled={!!editor || index === queue.length - 1} onClick={() => void command({ action: 'move', id: item.id, index: index + 1 })}><span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><Icon name="arrow-up" size={12} /></span></button>
             <button disabled={!!editor || index === 0} onClick={() => void command({ action: 'move', id: item.id, index: 0 })}>Run next</button>
+            <button disabled={!!editor || !!bot.queueEditing} title="Stop the current turn and send this message in the same task" onClick={() => void command({ action: 'send-now', id: item.id })}>Send now</button>
           </div>
         </>}
       </li>)}

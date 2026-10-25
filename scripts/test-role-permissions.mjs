@@ -34,6 +34,8 @@ globalThis.__fakeSpawn=()=>{
 await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {riskyCommand} from './src/main/risk';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
   b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
   b.onResolve({filter:/^@anthropic-ai\/claude-agent-sdk$/},()=>({path:'sdk',namespace:'fixture'}));
+  b.onResolve({filter:/^electron$/},()=>({path:'electron',namespace:'fixture'}));
+  b.onLoad({filter:/^electron$/,namespace:'fixture'},()=>({contents:`export const app={getPath:()=>${JSON.stringify(dir)}}; export const protocol={};`,loader:'js'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options}) { globalThis.__permissionOptions.push(options);return (async function*(){yield {type:"result",subtype:"success"}})(); }',loader:'js'}));
 }}]});
 const require=createRequire(import.meta.url);

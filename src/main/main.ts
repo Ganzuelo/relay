@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Coordinator } from './coordinator';
 import { cloneRepository, trustRepository } from './projects';
+import { createSshProject, removeProjectWithConnection } from './projectSsh';
 import { saveState } from './store';
 import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
@@ -173,8 +174,9 @@ function registerIpc() {
   // Projects
   handle('listProjects', () => coordinator.projects.list());
   handle('createProject', input => coordinator.projects.save(input));
+  handle('createSshProject', (input, server) => createSshProject(coordinator.projects, coordinator.connections, input, server));
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
-  handle('removeProject', id => coordinator.projects.remove(id));
+  handle('removeProject', id => removeProjectWithConnection(coordinator.projects, coordinator.connections, id));
   handle('addTodo', (projectId, input) => coordinator.addTodo(projectId, input));
   handle('updateTodo', (projectId, id, input) => coordinator.updateTodo(projectId, id, input));
   handle('removeTodo', (projectId, id) => coordinator.projects.removeTodo(projectId, id));
@@ -190,7 +192,7 @@ function registerIpc() {
   handle('trustRepository', folder => trustRepository(folder));
   handle('cloneRepository', (source, parent) => cloneRepository(source, parent));
   handle('openProjectFolder', async id => {
-    const error = await shell.openPath(coordinator.projects.get(id).path);
+    const error = await shell.openPath(coordinator.projects.localPath(id));
     if (error) throw new Error(error);
   });
   // Skills

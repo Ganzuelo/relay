@@ -12,12 +12,12 @@ export function visibleTool(m: Message): boolean {
 
 export type ToolStackEntry = { kind: 'message'; message: Message } | { kind: 'stack'; messages: Message[] };
 
-/** Stack only adjacent successful tools. Running actions, failures and user-facing messages remain exposed. */
+/** Group adjacent live/completed activity. Failures, approvals and written messages remain exposed. */
 export function toolStacks(messages: Message[], peerAnchors: Set<string>): ToolStackEntry[] {
   const entries: ToolStackEntry[] = [];
   for (const message of messages) {
     if (!peerAnchors.has(message.id) && message.role === 'tool' && !visibleTool(message)) continue;
-    if (!peerAnchors.has(message.id) && visibleTool(message) && message.tool?.status === 'done') {
+    if (!peerAnchors.has(message.id) && visibleTool(message) && (message.tool?.status === 'done' || message.tool?.status === 'running')) {
       const last = entries.at(-1);
       const previous = last?.kind === 'stack' ? last.messages.at(-1) : undefined;
       if (last?.kind === 'stack' && previous && previous.runId === message.runId && previous.sessionId === message.sessionId

@@ -32,3 +32,19 @@ export function Toggle({ checked, onChange, ariaLabel }: { checked: boolean; onC
     </button>
   );
 }
+
+/** A tinted status banner: an icon, a short title, and optional detail underneath. */
+export type CalloutTone = 'neutral' | 'success' | 'warn' | 'danger';
+const CALLOUT_ICONS = { neutral: 'info', success: 'circle-check', warn: 'circle-alert', danger: 'circle-alert' } as const;
+
+export function Callout({ tone, title, children }: { tone: CalloutTone; title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className={'callout is-' + tone} role={tone === 'danger' || tone === 'warn' ? 'alert' : 'status'}>
+      <Icon name={CALLOUT_ICONS[tone]} size={16} className="callout__icon" />
+      <div className="callout__body">
+        <div className="callout__title">{title}</div>
+        {children && <div className="callout__detail">{children}</div>}
+      </div>
+    </div>
+  );
+}

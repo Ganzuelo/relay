@@ -185,7 +185,7 @@ export class OpenAIAccounts {
       return { ...this.status(), showPlanWelcome };
     } finally { clearTimeout(timer); if (listener.listening) listener.close(); this.pending = undefined; }
   }
-  async credentials(expectedId?: string): Promise<RuntimeCredentials> {
+  async credentials(expectedId?: string, rejectedGeneration?: number): Promise<RuntimeCredentials> {
     return this.transaction(async v => {
       const a = v.registrations.find(r => r.id === v.active);
       if (!a?.idToken) throw new Error('Connect ChatGPT to Relay in Models. Existing Codex credentials are not used.');
@@ -193,11 +193,11 @@ export class OpenAIAccounts {
       if (!a.scopes.includes(DIRECT)) throw new Error('ChatGPT plan use is not authorized. Reconnect with plan permission or explicitly choose a separately billed API key.');
       if (a.refreshPending) throw new Error('The last token renewal was interrupted. Reconnect ChatGPT to Relay before continuing; the saved token will not be replayed.');
       if (!a.accessToken || !a.refreshToken) throw new Error('Reconnect ChatGPT to Relay to renew inference access.');
-      if (a.expiresAt - this.now() < 120_000) {
+      if (a.expiresAt - this.now() < 120_000 || a.generation === rejectedGeneration) {
         a.refreshPending = true; this.save(v);
         try { const tokens = await this.token({ grant_type: 'refresh_token', client_id: a.clientId, refresh_token: a.refreshToken, resource: RESOURCE }); this.tokens(a, tokens); this.save(v); }
         catch (e) {
-          if (terminalRefresh.has((e as any).code)) { delete a.accessToken; delete a.refreshToken; delete a.idToken; this.save(v); }
+          if (terminalRefresh.has((e as any).code)) { delete a.accessToken; delete a.refreshToken; delete a.idToken; delete a.refreshPending; this.save(v); }
           else if ((e as any).status) { delete a.refreshPending; this.save(v); }
           throw e;
         }

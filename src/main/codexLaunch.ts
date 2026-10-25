@@ -16,7 +16,7 @@ export function codexExecutable(): string {
 }
 
 /** No shell interpolation; credentials only in the child environment, never argv/config. */
-export function codexLaunch(credentials: RuntimeCredentials) {
+export function codexLaunch(credentials: RuntimeCredentials, baseUrl = 'https://api.openai.com/v1') {
   fs.mkdirSync(credentials.home, { recursive: true, mode: 0o700 });
   const env: NodeJS.ProcessEnv = {};
   // Start from OS necessities, not the parent application's credentials/control environment.
@@ -27,7 +27,7 @@ export function codexLaunch(credentials: RuntimeCredentials) {
     sqlite_home: path.join(credentials.home, 'sqlite'), log_dir: path.join(credentials.home, 'logs'),
     cli_auth_credentials_store: 'ephemeral', model_provider: 'openai_chatgpt_plan',
     'model_providers.openai_chatgpt_plan.name': 'ChatGPT plan',
-    'model_providers.openai_chatgpt_plan.base_url': 'https://api.openai.com/v1',
+    'model_providers.openai_chatgpt_plan.base_url': baseUrl,
     'model_providers.openai_chatgpt_plan.env_key': 'ACCESS_TOKEN',
     'model_providers.openai_chatgpt_plan.wire_api': 'responses',
     'model_providers.openai_chatgpt_plan.requires_openai_auth': false,

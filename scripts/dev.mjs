@@ -12,5 +12,7 @@ await new Promise((resolve, reject) => {
 });
 
 const electronBin = (await import('electron')).default;
-const app = spawn(electronBin, ['.'], { stdio: 'inherit', env: { ...process.env, VITE_DEV_URL: url } });
+// Linux's chrome-sandbox is not setuid here; Chromium then aborts as if it were root.
+const flags = process.platform === 'linux' ? ['--no-sandbox'] : [];
+const app = spawn(electronBin, ['.', ...flags], { stdio: 'inherit', env: { ...process.env, VITE_DEV_URL: url } });
 app.on('exit', async code => { await server.close(); process.exit(code ?? 0); });

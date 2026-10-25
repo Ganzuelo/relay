@@ -60,6 +60,7 @@ const api: RelayApi = {
   pathForFile: file => webUtils.getPathForFile(file),
   listProjects: call('listProjects') as RelayApi['listProjects'],
   createProject: call('createProject') as RelayApi['createProject'],
+  createSshProject: call('createSshProject') as RelayApi['createSshProject'],
   updateProject: call('updateProject') as RelayApi['updateProject'],
   trustRepository: call('trustRepository') as RelayApi['trustRepository'],
   cloneRepository: call('cloneRepository') as RelayApi['cloneRepository'],

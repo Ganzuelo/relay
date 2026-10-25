@@ -209,6 +209,14 @@ export class ProjectService {
     if (!['allow', 'ask', 'never'].includes(input.instructionFilePolicy)) throw new Error('Invalid instruction-file policy.');
     if (input.icon !== undefined && (typeof input.icon !== 'string' || !/^[a-z0-9-]{1,40}$/.test(input.icon))) throw new Error('Invalid project icon.');
     if (input.color !== undefined && !isAvatarColor(input.color)) throw new Error('Invalid project color.');
+    let remote: Project['location'];
+    if (input.location !== undefined) {
+      if (input.location?.type !== 'ssh' || typeof input.location.connectionId !== 'string') throw new Error('Invalid project location.');
+      const connection = this.host.state.mcpConnections.find(c => c.id === input.location!.connectionId && c.transport === 'ssh');
+      if (!connection) throw new Error('The SSH server for this project is unavailable.');
+      if (typeof input.path !== 'string' || !input.path.startsWith('/') || /[\x00-\x1f]/.test(input.path) || input.path.length > 2048) throw new Error('Enter an absolute remote folder, such as /srv/app.');
+      remote = { type: 'ssh', connectionId: connection.id };
+    }
     const existing = id ? this.host.state.projects.find(p => p.id === id) : undefined;
     if (id && !existing) throw new Error('Project not found.');
     const reservation = id ?? name.toLowerCase();
@@ -217,16 +225,18 @@ export class ProjectService {
     try {
       // An unchanged folder was validated when it was added; skipping discovery lets a project whose folder
       // went missing still be renamed or restyled.
-      const location = existing && input.path === existing.path ? { folder: existing.path } : await projectLocation(input.path);
+      const location = remote ? { folder: path.posix.normalize(input.path) } : existing && !existing.location && input.path === existing.path ? { folder: existing.path } : await projectLocation(input.path);
       // Revalidate after async repository discovery, so concurrent saves/renames cannot race.
       this.validateName(name, id);
-      if (this.host.state.projects.some(p => p.id !== id && identity(p.path) === identity(location.folder))) throw new Error('This project folder has already been added.');
-      if (existing && identity(existing.path) !== identity(location.folder) && this.host.state.bots.some(b => b.sessions?.some(s => s.projectId === id))) throw new Error('This project has tasks. Add the new folder as a separate project.');
+      const key = this.folderKey(location.folder, remote);
+      if (this.host.state.projects.some(p => p.id !== id && this.folderKey(p.path, p.location) === key)) throw new Error('This project folder has already been added.');
+      if (existing && this.folderKey(existing.path, existing.location) !== key && this.host.state.bots.some(b => (b.status === 'working' || b.status === 'waiting') && (b.sessions?.some(s => s.projectId === id) || (existing.location && b.mcpConnectionIds?.includes(existing.location.connectionId))))) throw new Error('Stop agents working in this project before changing its location.');
       const now = Date.now();
-      const project: Project = { id: id ?? randomUUID(), name, path: location.folder, instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
+      const project: Project = { id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
         icon: input.icon ?? existing?.icon ?? 'folder', color: input.color ?? existing?.color ?? 'black', pinned: existing?.pinned ?? false,
         lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, todos: existing?.todos ?? [] };
       if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
+      if (existing && !remote) delete existing.location;
       this.host.changed();
       return existing ?? project;
     } finally { this.creatingProjects.delete(reservation); }
@@ -238,8 +248,20 @@ export class ProjectService {
     return project;
   }
 
+  private folderKey(folder: string, remote?: Project['location']) {
+    if (!remote) return 'local:' + identity(folder);
+    const server = this.host.state.mcpConnections.find(c => c.id === remote.connectionId)?.ssh;
+    return JSON.stringify(['ssh', server?.host.toLowerCase() ?? remote.connectionId, server?.username ?? '', server?.port ?? 22, path.posix.normalize(folder)]);
+  }
+
+  localPath(id: string): string {
+    const project = this.get(id);
+    if (project.location) throw new Error('This project is on an SSH server. Use its remote command connection.');
+    return project.path;
+  }
+
   list(): ProjectInfo[] {
-    return this.host.state.projects.map(p => ({ ...p, folderMissing: !isFolder(p.path) }));
+    return this.host.state.projects.map(p => ({ ...p, folderMissing: !p.location && !isFolder(p.path) }));
   }
 
   /** Pinning applies directly; other fields go through save's validation. */
@@ -248,16 +270,19 @@ export class ProjectService {
     const { pinned, ...fields } = patch ?? {};
     if (pinned !== undefined && typeof pinned !== 'boolean') throw new Error('Invalid pinned value.');
     const project = Object.keys(fields).length ? await this.save({ name: existing.name, path: existing.path, instructions: existing.instructions,
-      instructionFilePolicy: existing.instructionFilePolicy, icon: existing.icon, color: existing.color, ...fields }, id) : existing;
+      instructionFilePolicy: existing.instructionFilePolicy, icon: existing.icon, color: existing.color, location: existing.location, ...fields }, id) : existing;
     if (pinned !== undefined && project.pinned !== pinned) { project.pinned = pinned; this.host.changed(); }
     return project;
   }
 
   /** Forgets the project in Relay. Its folder, branches and task worktrees are never touched. */
-  remove(id: string) {
+  assertRemovable(id: string) {
     this.get(id);
     if (this.host.state.bots.some(b => (b.status === 'working' || b.status === 'waiting') && b.sessions?.find(s => s.id === b.activeSessionId)?.projectId === id))
       throw new Error('An agent is working in this project. Stop it before removing the project.');
+  }
+  remove(id: string) {
+    this.assertRemovable(id);
     this.host.state.projects = this.host.state.projects.filter(p => p.id !== id);
     this.host.changed();
   }
@@ -335,6 +360,7 @@ export class ProjectService {
 
   async gitOverview(projectId: string): Promise<ProjectGit> {
     const empty: ProjectGit = { repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] };
+    if (this.get(projectId).location) return { ...empty, error: 'Remote Git browsing is not available yet. Ask an assigned agent to inspect Git over SSH.' };
     const folder = this.get(projectId).path;
     if (!isFolder(folder)) return { ...empty, error: 'The project folder wasn’t found.' };
     try {
@@ -369,7 +395,7 @@ export class ProjectService {
   }
 
   async branchCommits(projectId: string, branch: string): Promise<GitCommit[]> {
-    const folder = this.get(projectId).path;
+    const folder = this.localPath(projectId);
     if (typeof branch !== 'string' || !branch || branch.startsWith('-')) throw new Error('Invalid branch name.');
     const names = new Set((await git(folder, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).split('\n').filter(Boolean));
     if (!names.has(branch)) throw new Error(`There's no branch ${branch} any more.`);
@@ -379,7 +405,7 @@ export class ProjectService {
 
   /** The files `gitOverview` counts as uncommitted, read with `git status --porcelain=v2 -z` (paths are repository-relative). */
   async uncommittedChanges(projectId: string): Promise<{ changes: GitChange[]; total: number }> {
-    const folder = this.get(projectId).path;
+    const folder = this.localPath(projectId);
     const parts = (await git(folder, ['status', '--porcelain=v2', '-z', '--untracked-files=normal', '--', '.'])).split('\0');
     const changes: GitChange[] = [];
     for (let i = 0; i < parts.length; i++) {
@@ -400,13 +426,14 @@ export class ProjectService {
   }
 
   docs(projectId: string): ProjectDoc[] {
+    if (this.get(projectId).location) return [];
     const folder = this.get(projectId).path;
     return isFolder(folder) ? findDocs(folder) : [];
   }
 
   /** The absolute path of one of the project's Markdown files; refuses anything outside the folder. */
   docPath(projectId: string, rel: string): string {
-    const folder = this.get(projectId).path;
+    const folder = this.localPath(projectId);
     if (typeof rel !== 'string' || !/\.md$/i.test(rel)) throw new Error('Only Markdown files can be opened.');
     const full = path.resolve(folder, rel);
     if (!folderContains(folder, full) || !fs.existsSync(full)) throw new Error(`${rel} isn't in this project any more.`);
@@ -430,6 +457,7 @@ export class ProjectService {
   private async prepareWorkspace(projectId: string, taskId: string, readOnly: boolean, existing?: ProjectWorkspace): Promise<ProjectWorkspace> {
     if (typeof taskId !== 'string' || !taskId) throw new Error('A task ID is required.');
     const project = this.get(projectId);
+    this.localPath(projectId);
     const selectedPath = project.path;
     const location = await projectLocation(selectedPath);
     if (this.get(projectId).path !== selectedPath) throw new Error('The project folder changed during workspace preparation.');

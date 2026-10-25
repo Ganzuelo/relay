@@ -88,6 +88,7 @@ await c.applySetup(nova.id, card.id, { role: 'Product Designer', instructions: '
 assert.equal(nova.setup, 'done');
 assert.equal(nova.label, 'Product Designer');
 assert.equal(nova.role.id, 'starter-product-designer', 'Matches an existing role by title');
+assert.equal(nova.role.instructions, '', 'Setup apply keeps the role as a label; the proposal is the agent\'s own instructions');
 assert.equal(nova.instructions, 'Review designs for clarity and accessibility.');
 assert.deepEqual(nova.skills, ['figma-review']);
 assert.equal(nova.runtime, 'codex');
@@ -97,7 +98,13 @@ assert.match(msgs(nova.id).at(-1).text, /Nova is set up as Product Designer with
 await assert.rejects(c.applySetup(nova.id, card.id, { role: '', instructions: 'x', skillKeys: [] }), /already handled/);
 assert.equal(c.setupTools.pending(nova.id), false);
 await assert.rejects(c.setupTools.proposeSetup(nova.id, { summary: 's', role: 'r', instructions: 'i', skills: [] }), /already done/);
-globalThis.__turn = async ctx => assert.doesNotMatch(ctx.relay.instructions, /hasn't been set up yet/);
+globalThis.__turn = async ctx => {
+  assert.doesNotMatch(ctx.relay.instructions, /hasn't been set up yet/);
+  assert.doesNotMatch(ctx.bot.instructions, /Clarify the user need/);
+  assert.match(ctx.bot.instructions, /Review designs for clarity and accessibility/);
+  assert.match(ctx.bot.instructions, /You are Nova, the Product Designer/);
+  assert.match(ctx.bot.instructions, /Never refer to yourself in the third person/);
+};
 await c.sendPrompt(nova.id, 'Hello');
 
 // 4. Skipping from the card ends setup without changing anything; a new role title becomes an ad-hoc role.
@@ -123,9 +130,11 @@ assert.equal(sage.setup, undefined);
 assert.equal(globalThis.__runs.length, before);
 assert.ok(msgs(sage.id).some(m => m.role === 'assistant' && /glad to be on the team/.test(m.text)));
 
-// 6. Without the setup flag (Skip, set up later) nothing runs.
+// 6. Without the setup flag (Skip, set up later) nothing runs. Relay-capable agents get an event, not a fake greeting.
 const plain = c.createBot({ name: 'Plain', runtime: 'codex' });
 assert.equal(plain.setup, undefined); assert.equal(globalThis.__runs.length, before);
+assert.ok(msgs(plain.id).some(m => m.role === 'event' && m.text === 'Plain is ready.'));
+assert.ok(!msgs(plain.id).some(m => m.role === 'assistant'));
 
 // 7. Over Relay's real MCP server: ask_user always, the catalog and proposal tools only while setup is pending.
 const mcp = new RelayMcp(c.skills, c.connections, c.ui, c, c.memoryTools, c.setupTools); await mcp.start();

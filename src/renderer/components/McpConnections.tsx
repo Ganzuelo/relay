@@ -2,8 +2,9 @@ import { useState } from 'react';
 import type { AppState, McpConnection, McpConnectionInput, McpCredentials } from '../../shared/types';
 import { MCP_PRESETS, type McpPreset } from '../../shared/mcpPresets';
 import { api, Icon } from '../lib/ui';
-import { Select } from './controls';
+import { Callout, Select, type CalloutTone } from './controls';
 import { connectorLogo } from '../lib/connectorLogos';
+import { SshFields } from './SshFields';
 
 export const presetFor = (id: string | null | undefined) => MCP_PRESETS.find(p => p.id === id);
 
@@ -24,20 +25,38 @@ function statusText(c: McpConnection) {
   return c.status === 'untested' ? 'Not tested' : c.status === 'connecting' ? 'Connecting…' : c.status === 'disabled' ? 'Disabled' : 'Needs attention';
 }
 
+function statusTone(c: McpConnection): CalloutTone {
+  if (c.status === 'connected') return 'success';
+  if (c.status === 'error') return 'danger';
+  return c.auth === 'oauth' && !c.signedIn && c.status !== 'connecting' ? 'warn' : 'neutral';
+}
+
+function ConnectionStatus({ connection: c }: { connection: McpConnection }) {
+  const detail = c.status !== 'connected' ? c.detail : undefined;
+  const target = c.ssh ? `${c.ssh.username ? c.ssh.username + '@' : ''}${c.ssh.host}` : '';
+  const hostKey = c.transport === 'ssh' && !!detail && /host key/i.test(detail);
+  return <div className="mcp-status"><Callout tone={statusTone(c)} title={statusText(c)}>
+    {detail && <p>{detail}</p>}
+    {hostKey && <p className="callout__hint">Connect once from a terminal with <code>ssh {target}</code> to check and save the server's host key, then test again.</p>}
+  </Callout></div>;
+}
+
 export function McpCards({ state, query, onOpen }: { state: AppState; query: string; onOpen(id: string): void }) {
   const q = query.trim().toLowerCase();
-  const connections = state.mcpConnections.filter(c => !q || `${c.name} MCP extensions connectors services`.toLowerCase().includes(q));
+  const projectConnections = new Set(state.projects.flatMap(p => p.location ? [p.location.connectionId] : []));
+  const visible = state.mcpConnections.filter(c => !projectConnections.has(c.id));
+  const connections = visible.filter(c => !q || `${c.name} ${c.transport} ${c.ssh?.host ?? ''} MCP extensions connectors services`.toLowerCase().includes(q));
   const added = new Set(state.mcpConnections.map(c => c.presetId).filter(Boolean));
   const suggested = MCP_PRESETS.filter(p => !added.has(p.id) && (!q || `${p.name} ${p.description} MCP extensions connectors services`.toLowerCase().includes(q)));
   return <>
     <section className="connect__section">
-      <div className="mcp-section-head"><h3 className="connect__section-title">Your extensions</h3><span className="mcp-section-count">{state.mcpConnections.length}</span></div>
+      <div className="mcp-section-head"><h3 className="connect__section-title">Your extensions</h3><span className="mcp-section-count">{visible.length}</span></div>
       <div className="connect__grid">{connections.map(c => <div className="app-card" key={c.id}>
         <button className="app-card__main" aria-label={`Open ${c.name}`} onClick={() => onOpen(c.id)}>
           <PresetMark preset={presetFor(c.presetId)} /><span className="app-card__text"><span className="app-card__name">{c.name}</span><span className={"app-card__desc mcp-card-status" + (c.status === 'connected' ? ' is-connected' : '')}><Icon name={c.status === 'connected' ? 'check' : c.status === 'connecting' ? 'refresh-cw' : 'plug'} size={12} />{statusText(c)}</span></span>
         </button><button className="icon-button icon-button--ghost icon-button--sm" aria-label={`Manage ${c.name}`} title="Manage" onClick={() => onOpen(c.id)}><Icon name="gear" size={14} /></button>
       </div>)}</div>
-      {!state.mcpConnections.length && !q && <div className="mcp-empty"><Icon name="plug" size={22} /><div><strong>Connect your first service</strong><p>Choose a service below, or use the + button to add your own.</p></div></div>}
+      {!visible.length && !q && <div className="mcp-empty"><Icon name="plug" size={22} /><div><strong>Connect your first service</strong><p>Choose a service below, or use the + button to add your own.</p></div></div>}
     </section>
     {suggested.length > 0 && <section className="connect__section">
       <div className="mcp-section-head"><h3 className="connect__section-title">Suggested</h3><span className="mcp-section-count">{suggested.length}</span></div>
@@ -157,12 +176,15 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
   // Settings that change the server or auth mode end the saved OAuth session, so sign-in state only applies to the saved form.
   const unchanged = !!connection && connection.url === draft.url && connection.auth === draft.auth && connection.transport === draft.transport;
   return <>
-    <div className="mcp-preset-head"><PresetMark size={48} /><div className="mcp-preset-head__text"><h2 className="connect-detail__name">{connection ? connection.name : 'Add MCP server'}</h2><span className="text-secondary">Custom extension</span></div></div>
-    <p className="connect-detail__desc">Use the connection details supplied by the service. Credentials stay encrypted on this computer.</p>
+    <div className="mcp-preset-head"><PresetMark size={48} /><div className="mcp-preset-head__text"><h2 className="connect-detail__name">{connection ? connection.name : 'Add connection'}</h2><span className="text-secondary">{draft.transport === 'ssh' ? 'SSH server' : 'Custom extension'}</span></div></div>
+    <p className="connect-detail__desc">{draft.transport === 'ssh' ? 'Connect to a remote server using SSH keys or your local SSH agent.' : 'Use the connection details supplied by the service. Credentials stay encrypted on this computer.'}</p>
     <form className="mcp-form" onSubmit={e => { e.preventDefault(); void perform(() => save(false)); }}>
       <label className="role-field">Name<input className="field" aria-label="Connection name" required maxLength={80} value={draft.name} onChange={e => set({ name: e.target.value })} /></label>
-      <div className="settings-row"><span>Connection type</span><Select ariaLabel="MCP transport" value={draft.transport} options={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local command' }]} onChange={transport => { set({ transport, auth: transport === 'http' ? 'headers' : undefined }); setCredentials(''); setReplaceCredentials(true); }} /></div>
-      {draft.transport === 'http' ? <>
+      <div className="settings-row"><span>Connection type</span><Select ariaLabel="MCP transport" value={draft.transport} options={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local command' }, ...(connection?.transport === 'ssh' ? [{ value: 'ssh' as const, label: 'SSH server' }] : [])]} onChange={transport => { set({ transport, auth: transport === 'http' ? 'headers' : undefined }); setCredentials(''); setReplaceCredentials(true); }} /></div>
+      {draft.transport === 'ssh' ? <>
+        <SshFields value={draft.ssh ?? { host: '' }} onChange={ssh => set({ ssh })} disabled={busy} />
+        <p className="settings-section__note">Save and test connects to the server and runs “true”. Agent commands require approval. Each command starts a new remote shell; cancelling disconnects SSH, but remote processes may continue.</p>
+      </> : draft.transport === 'http' ? <>
         <label className="role-field">Server URL<input className="field" aria-label="MCP server URL" required placeholder="https://service.example/mcp" value={draft.url ?? ''} onChange={e => set({ url: e.target.value })} /></label>
         <div className="settings-row"><span>Authentication</span><Select ariaLabel="MCP authentication" value={draft.auth ?? 'headers'} options={[{ value: 'headers', label: 'Token or headers' }, { value: 'oauth', label: 'Sign in with browser' }]} onChange={auth => set({ auth })} /></div>
       </> : <>
@@ -171,7 +193,7 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
         <label className="role-field">Working folder (optional)<input className="field" aria-label="MCP folder" value={draft.cwd ?? ''} onChange={e => set({ cwd: e.target.value })} /></label>
         <p className="settings-section__note">Testing or using this connection runs the executable on your computer. Put tokens in Environment variables, not arguments.</p>
       </>}
-      {oauth ? <p className="settings-section__note">Relay opens the service's sign-in page in your browser. The server must support OAuth with dynamic client registration.</p> : <>
+      {draft.transport === 'ssh' ? null : oauth ? <p className="settings-section__note">Relay opens the service's sign-in page in your browser. The server must support OAuth with dynamic client registration.</p> : <>
         <label className="role-field">{draft.transport === 'http' ? 'Headers' : 'Environment variables'} (JSON object)
           <textarea className="field field--area mcp-credentials" aria-label="MCP credentials" autoComplete="off" spellCheck={false} value={credentials} onChange={e => setCredentials(e.target.value)} placeholder={connection?.hasCredentials ? 'Saved securely. Leave blank to keep.' : draft.transport === 'http' ? '{"Authorization":"Bearer your-token"}' : '{"SERVICE_TOKEN":"your-token"}'} />
         </label>
@@ -187,10 +209,10 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
   </>;
 }
 
-function ConnectionAccess({ state, connection, busy, perform }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform }) {
+export function ConnectionAccess({ state, connection, busy, perform }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform }) {
   return <>
-    <div className="mcp-status" role="status">{statusText(connection)}{connection.detail && connection.status !== 'connected' ? ` · ${connection.detail}` : ''}</div>
-    <h3 className="detail-group-title">Agent access</h3><p className="settings-section__note">Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.</p>
+    <ConnectionStatus connection={connection} />
+    <h3 className="detail-group-title">Agent access</h3><p className="settings-section__note">{connection.transport === 'ssh' ? 'Choose which agents can run commands on this server. Every command asks for approval, including for Auto agents. Read-only agents cannot run SSH shell commands.' : 'Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.'}</p>
     <div className="settings-card">{state.bots.map(bot => {
       const supported = bot.runtime === 'codex' || bot.runtime === 'claude-code' || (['openai', 'anthropic'].includes(bot.runtime) && (state.providers[bot.runtime as 'openai' | 'anthropic'].authMode ?? 'account') === 'account');
       const grants = bot.appGrants?.[connection.id] ?? [];
@@ -204,6 +226,6 @@ function ConnectionAccess({ state, connection, busy, perform }: { state: AppStat
     })}{!state.bots.length && <p className="role-dialog__note">Create an agent to give it access.</p>}</div>
     <h3 className="detail-group-title">Tools ({connection.tools.length})</h3>
     <div className="settings-card">{connection.tools.map(tool => <details className="mcp-tool" key={tool.name}><summary>{tool.name}{tool.readOnlyHint && <span className="mcp-tool__hint" title="Declared read-only" aria-label="Declared read-only"><Icon name="shield" size={13} /></span>}</summary><p>{tool.description}</p><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>)}</div>
-    <p className="settings-section__note connect-detail__note">Remote servers use Streamable HTTP. Legacy SSE servers and direct API-agent tools are not supported in this version.</p>
+    <p className="settings-section__note connect-detail__note">{connection.transport === 'ssh' ? 'SSH runs commands on the server. Agent conversations and model connections remain on this computer. Remote file browsing and remote agent runtimes are not included yet.' : 'Remote MCP servers use Streamable HTTP. Legacy SSE servers and direct API-agent tools are not supported in this version.'}</p>
   </>;
 }

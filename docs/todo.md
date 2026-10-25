@@ -31,12 +31,21 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 
 ## Features
 
+### Multi-device agent sync — deferred
+- [ ] Revisit shared agents and history across Linux/Windows after Josh finishes related product exploration. Planning only; no implementation scheduled. See [multi-device-agent-sync-plan.md](multi-device-agent-sync-plan.md).
+
 ### Projects ([projects.md](projects.md), [projects-sidebar.md](projects-sidebar.md))
 - [ ] Writer leases, stop/restart reconciliation and adapter boundary verification; runtimes with unverified boundaries serialize project writers.
 - [ ] Structured project/task delegation, live project activity, area claims and a durable inbox for busy agents (`message_agent` currently refuses busy recipients).
 - [ ] `@project` mentions in the composer (one `@` menu with Agents and Projects); project task views; AGENTS.md/CLAUDE.md upkeep policy (Allow / Ask / Never).
 - [ ] One integration owner per repository: review & merge step, conflicts, retained-workspace recovery.
 - [ ] Later: project memory scope and per-project connectors.
+
+### Tickets ([tickets.md](tickets.md))
+- [ ] Phase 1: tickets with keys, types and priority replace project tasks; migration, `tickets.json`, MCP aliases.
+- [ ] Phase 2: cross-project Work view (Now, Needs you, Inbox, Up next) and quick capture.
+- [ ] Phase 3: resume notes, activity history, ticket page.
+- [ ] Phase 4: branch/commit/session links, agents filing tickets into the Inbox.
 
 ### Agents and handoffs
 - [x] Hide entire agent-to-agent runs and report turns behind exchange lines; preserve pair text and approval access through Review (2026-10-14; [agent-mentions.md](agent-mentions.md)).

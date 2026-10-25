@@ -9,6 +9,7 @@ import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
 import { insideFolder, OUTSIDE_FOLDER, riskyCommand, suggestedFolder } from '../risk';
 import { openAIAccounts } from '../openaiAccounts';
 import type { RuntimeCredentials } from '../openaiAuth';
+import { startChatGPTTransport, type ChatGPTTransport } from '../chatgptTransport';
 import { codexExecutable, codexLaunch } from '../codexLaunch';
 import { attachmentText, attachmentPath } from '../attachments';
 
@@ -16,7 +17,7 @@ type Json = Record<string, any>;
 type Listener = (method: string, params: Json, id?: number | string) => void;
 
 class AppServer {
-  constructor(readonly credentials: RuntimeCredentials) {}
+  constructor(readonly credentials: RuntimeCredentials, readonly transport: ChatGPTTransport) {}
   private clean(text: string) { return text.split(this.credentials.accessToken).join('[redacted]'); }
   private proc?: ChildProcessWithoutNullStreams;
   private nextId = 1;
@@ -27,7 +28,7 @@ class AppServer {
   start(): Promise<void> {
     if (this.ready) return this.ready;
     this.ready = (async () => {
-      const launch = codexLaunch(this.credentials);
+      const launch = codexLaunch(this.credentials, this.transport.baseUrl);
       const proc = spawn(codexExecutable(), launch.args, { env: launch.env, cwd: this.credentials.home, stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true });
       this.proc = proc;
       proc.on('error', err => {
@@ -89,6 +90,7 @@ class AppServer {
   respondError(id: number | string, code: number, message: string) { this.write({ id, error: { code, message } }); }
   on(l: Listener) { this.listeners.add(l); return () => this.listeners.delete(l); }
   close() {
+    this.transport.close();
     const proc = this.proc; this.proc = undefined; this.ready = undefined;
     for (const p of this.pending.values()) p.reject(new Error('Relay closed this Codex connection.'));
     this.pending.clear(); proc?.stdin.end(); proc?.kill();
@@ -100,8 +102,10 @@ export function closeCodexServers() { for (const server of servers.values()) ser
 async function acquireServer(registrationId?: string) {
   const credentials = await openAIAccounts().credentials(registrationId);
   const key = `${credentials.registrationId}:${credentials.generation}:${randomUUID()}`;
-  // One child per run: renewed credentials apply on the next turn, and cancellation cannot affect a peer.
-  const server = new AppServer(credentials); servers.set(key, server);
+  // One child/transport per run; the transport renews credentials even after long tool/approval waits.
+  const transport = await startChatGPTTransport({ registrationId: credentials.registrationId,
+    credentials: (id, rejectedGeneration) => openAIAccounts().credentials(id, rejectedGeneration) });
+  const server = new AppServer({ ...credentials, accessToken: transport.token }, transport); servers.set(key, server);
   try { await server.start(); }
   catch (e) { server.close(); servers.delete(key); throw e; }
   return { server, release() { server.close(); servers.delete(key); } };
@@ -181,7 +185,7 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
     // Same dotted keys as `codex -c`; scoped to this thread, nothing is written to the user's config.toml.
     // Asking another agent (message_agent) waits for that agent's whole run; Codex's default tool timeout is 60 s.
     modelProvider: 'openai_chatgpt_plan',
-    config: { ...codexLaunch(server.credentials).config, ...(ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl, 'mcp_servers.relay.tool_timeout_sec': 3600 } : {}) },
+    config: { ...codexLaunch(server.credentials, server.transport.baseUrl).config, ...(ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl, 'mcp_servers.relay.tool_timeout_sec': 3600 } : {}) },
     ...(ctx.ephemeral ? { ephemeral: true } : {}),
   };
   let fresh = false;

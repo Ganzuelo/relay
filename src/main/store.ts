@@ -32,9 +32,30 @@ export function defaultState(): AppState {
     accounts: { openai: { signedIn: false, detail: 'Checking…' }, anthropic: { signedIn: false, detail: 'Checking…' } },
     skills: [],
     skillSources: [],
-    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, primaryIntroSeen: false, memory: true, notificationSound: true },
+    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, primaryIntroSeen: false, pinnedAgentIds: [], memory: true, notificationSound: true },
     memoryCount: 0,
   };
+}
+
+/** Builds Grok Bot's ordered pin list. A saved list wins; older profiles take the primary plus boolean pins. */
+export function migratePinnedAgents(state: AppState, savedIds?: unknown): void {
+  const known = new Set(state.bots.map(b => b.id));
+  let ids: string[];
+  if (Array.isArray(savedIds)) {
+    const seen = new Set<string>();
+    ids = [];
+    for (const id of savedIds) {
+      if (typeof id === 'string' && known.has(id) && !seen.has(id)) { seen.add(id); ids.push(id); }
+    }
+  } else {
+    const primary = state.settings.primaryAgentId;
+    ids = [
+      ...(typeof primary === 'string' && known.has(primary) ? [primary] : []),
+      ...state.bots.filter(b => b.pinned && b.id !== primary).map(b => b.id),
+    ];
+  }
+  state.settings.pinnedAgentIds = ids;
+  for (const bot of state.bots) bot.pinned = ids.includes(bot.id);
 }
 
 export function loadState(): AppState {
@@ -79,6 +100,7 @@ export function loadState(): AppState {
     }
     state.notifications ??= [];
     for (const n of state.notifications) if (n.approval?.status === 'pending') n.approval.status = 'expired';
+    migratePinnedAgents(state, saved.settings?.pinnedAgentIds);
     return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return base;

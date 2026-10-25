@@ -160,32 +160,32 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       annotations: { readOnlyHint: true },
     }, async () => text(JSON.stringify(agents.listAgents(agentId))));
     server.registerTool('message_agent', {
-      description: "Ask another agent on your Relay team and wait for its reply. Use it when the user @mentions an agent. The other agent can't see your chat, so include the context it needs. Messaging an agent the user didn't mention asks the user for approval first.",
+      description: 'Ask another agent on your Relay team and wait for its reply. Use it when the user @mentions an agent, and for questions whose answer you need to continue; to give another agent ownership of work, use handoff_task. Write as yourself and address that agent as "you"; do not talk about them in the third person (not "Ask Bandit to…"). The other agent can\'t see your chat, so include the context they need. Messaging an agent the user didn\'t mention asks the user for approval first.',
       inputSchema: {
         agent: z.string().describe('Agent name (as mentioned, without @) or id from list_agents'),
-        message: z.string().describe('What you need from them, with the relevant context'),
+        message: z.string().describe('What you need from them, written as yourself and addressed to them as "you"'),
       },
     }, async ({ agent, message }, extra) => { try { return text(await agents.messageAgent(agentId, agent, message, extra.signal)); } catch (e) { return fail(e); } });
     server.registerTool('message_agents', {
-      description: 'Ask several agents on your Relay team at once (in parallel) and wait for all their replies. Use it to split work across agents whose roles fit each part. Each message must stand on its own: the agents cannot see your chat or each other.',
+      description: 'Ask several agents on your Relay team at once (in parallel) and wait for all their replies. Use it to split work across agents whose roles fit each part. Write each message as yourself, addressing that agent as "you" — not in the third person. Each message must stand on its own: the agents cannot see your chat or each other.',
       inputSchema: {
         requests: z.array(z.object({
           agent: z.string().describe('Agent name (without @) or id from list_agents'),
-          message: z.string().describe('What you need from this agent, with the relevant context'),
+          message: z.string().describe('What you need from this agent, written as yourself and addressed to them as "you"'),
         })).min(1).max(5).describe('One request per agent (up to 5, each agent once)'),
       },
     }, async ({ requests }, extra) => { try { return text(await agents.messageAgents(agentId, requests, extra.signal)); } catch (e) { return fail(e); } });
     if (agents.handoffTask) {
       server.registerTool('handoff_task', {
-        description: "Hand off a task asynchronously to another agent on your Relay team. Unlike message_agent (which blocks waiting for a reply), handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. If the receiving agent is busy, the handoff is queued and starts when they are free; when they finish, their report arrives in your chat.",
+        description: 'Hand off a task asynchronously to another agent on your Relay team. Unlike message_agent (which blocks waiting for a reply), handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. Write remaining work and the optional message as yourself, addressing the receiving agent as "you". The receiving agent then owns the task and works on it with the user in its own chat. If it is busy, the handoff is queued and starts when it is free; when the task is done, its short report arrives in your chat.',
         inputSchema: {
           agent: z.string().describe('Agent name (without @) or id from list_agents'),
           objective: z.string().describe('What the receiving agent needs to accomplish'),
           decisions: z.string().optional().describe('Constraints, architecture choices, or user preferences already settled'),
           files: z.string().optional().describe('Key files or paths touched or relevant to this work'),
           completed: z.string().optional().describe('What you already finished'),
-          remaining: z.string().optional().describe('Specific next steps for the receiving agent'),
-          message: z.string().optional().describe('Additional instructions or context for the receiving agent'),
+          remaining: z.string().optional().describe('Specific next steps, written as yourself and addressed to the receiving agent as "you"'),
+          message: z.string().optional().describe('Additional context for the receiving agent, written as yourself and addressed to them as "you"'),
         },
       }, async (p, extra) => { try { return text(await agents.handoffTask!(agentId, p, extra.signal)); } catch (e) { return fail(e); } });
     }
@@ -194,8 +194,8 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
     server.registerTool('send_report', {
-      description: "Send your finished report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
-      inputSchema: { report: z.string().describe('What you did, what is left, and any questions for that agent') },
+      description: "Send your report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
+      inputSchema: { report: z.string().describe('The outcome, what is left, and anything that agent must do or answer. For a handed-off task, a short note: the user already read your work.') },
     }, async ({ report }) => { try { return text(agents.sendReport(agentId, report)); } catch (e) { return fail(e); } });
     if (agents.listProjectTodos && agents.manageProjectTodo) {
       server.registerTool('list_project_tasks', {

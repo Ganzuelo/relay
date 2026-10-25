@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import type { AppState, InstructionFilePolicy, Project, ProjectInput, ProjectPatch } from '../../shared/types';
+import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectPatch } from '../../shared/types';
 import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
 import { api, Icon, inkColor } from '../lib/ui';
 import { PROJECT_ICONS, projectIcon } from '../lib/icons';
@@ -7,9 +7,11 @@ import { BotAvatar } from './BotAvatar';
 import { ColorSwatches } from './ColorPicker';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
-import { Select } from './controls';
+import { Callout, Select } from './controls';
 import { SidebarSection } from './SidebarSection';
 import { ProjectDocs, ProjectGitSection, ProjectTodos, useProjectGit } from './ProjectPanels';
+import { SshFields, type SshServer } from './SshFields';
+import { ConnectionAccess } from './McpConnections';
 
 const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
   { value: 'ask', label: 'Ask first' },
@@ -307,6 +309,40 @@ function InstructionsDialog({ project, onClose }: { project: Project; onClose():
   );
 }
 
+function ProjectLocationDialog({ project, connection, onClose }: { project: Project; connection?: McpConnection; onClose(): void }) {
+  const [server, setServer] = useState<SshServer>(connection?.ssh ?? { host: '' });
+  const [name, setName] = useState(project.name);
+  const [folder, setFolder] = useState(project.path);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true); setError('');
+    try {
+      if (project.location) {
+        if (!connection) throw new Error('The SSH connection for this project is unavailable.');
+        if (!server.host.trim()) throw new Error('Enter the remote server host.');
+        if (server.port !== undefined && (!Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) throw new Error('Enter an SSH port between 1 and 65535.');
+        if (!folder.trim().startsWith('/')) throw new Error('Enter an absolute remote folder, such as /srv/app.');
+        if (JSON.stringify(server) !== JSON.stringify(connection.ssh)) {
+          await api().saveMcpConnection({ ...connection, ssh: server }, connection.id);
+        }
+      }
+      await api().updateProject(project.id, { name, path: folder }); onClose();
+    }
+    catch (e) { setError(cleanError(e)); } finally { setSaving(false); }
+  };
+  return <Modal className="confirm-dialog project-dialog" onClose={onClose} ariaLabel="Edit project">
+    <h2 className="confirm-dialog__title">Edit project</h2>
+    <label>Project name<input className="field" aria-label="Project name" value={name} maxLength={40} onChange={e => setName(e.target.value)} /></label>
+    {project.location && <SshFields value={server} onChange={setServer} disabled={saving || !connection} />}
+    <label>{project.location ? 'Remote folder' : 'Project folder'}<input className="field" aria-label="Project location" value={folder} onChange={e => setFolder(e.target.value)} /></label>
+    {!project.location && <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
+    <p className="text-secondary">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
+    {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+    <div className="confirm-dialog__actions"><button className="pill-button" onClick={onClose}>Cancel</button><button className="pill-button pill-button--primary" disabled={saving || !name.trim() || !folder.trim()} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</button></div>
+  </Modal>;
+}
+
 function RemoveProjectDialog({ project, onClose }: { project: Project; onClose(): void }) {
   const [error, setError] = useState('');
   const remove = () => api().removeProject(project.id).then(onClose, e => setError(cleanError(e)));
@@ -331,14 +367,17 @@ function errorField(message: string): 'name' | 'path' | 'instructions' | 'form' 
   return 'form';
 }
 
-type Source = 'folder' | 'clone';
-const SOURCES: Record<Source, { lead: string; place: string; label: string; icon: 'display' | 'git-branch' }> = {
+type Source = 'folder' | 'clone' | 'ssh';
+const SOURCES: Record<Source, { lead: string; place: string; label: string; icon: 'display' | 'git-branch' | 'server' }> = {
   folder: { lead: 'Add a folder on', place: 'this computer', label: 'This computer', icon: 'display' },
   clone: { lead: 'Clone a repository from', place: 'GitHub', label: 'GitHub', icon: 'git-branch' },
+  ssh: { lead: 'Add a folder on a', place: 'remote server', label: 'Remote server (SSH)', icon: 'server' },
 };
 
 export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCreated(id: string): void }) {
-  const [form, setForm] = useState<Required<ProjectInput>>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', color: 'black' });
+  const [form, setForm] = useState<ProjectInput & { icon: string; color: Project['color'] }>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', color: 'black' });
+  const [server, setServer] = useState<SshServer>({ host: '' });
+  const [remoteFolder, setRemoteFolder] = useState('');
   const [nameEdited, setNameEdited] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'repo' | 'instructions' | 'form', string>>>({});
   const [saving, setSaving] = useState(false);
@@ -377,7 +416,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const drop = (e: DragEvent) => {
     if (!isFileDrag(e)) return;
     e.preventDefault(); setDragging(false);
-    if (saving) return;
+    if (saving || source === 'ssh') return;
     const item = Array.from(e.dataTransfer.items).find(i => i.kind === 'file');
     const file = e.dataTransfer.files[0];
     const folder = file && item?.webkitGetAsEntry()?.isDirectory ? api().pathForFile(file) : '';
@@ -395,7 +434,15 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
     setTrustable(false);
     const name = form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.';
     let folder = form.path;
-    if (source === 'clone') {
+    if (source === 'ssh') {
+      const local = { name, path: !remoteFolder.startsWith('/') ? 'Enter an absolute remote folder, such as /srv/app.' : undefined,
+        form: !server.host.trim() ? 'Enter the remote server host.' : undefined };
+      if (local.name || local.path || local.form) { setErrors(local); return; }
+      setSaving(true);
+      try { const project = await api().createSshProject({ ...form, path: remoteFolder, name: form.name.trim() }, server); onCreated(project.id); }
+      catch (e) { setSaving(false); setErrors({ form: cleanError(e) }); }
+      return;
+    } else if (source === 'clone') {
       const local = { repo: repo.trim() ? undefined : 'Enter a repository.', path: parent ? undefined : 'Choose where to put it.', name };
       if (local.repo || local.path || local.name) { setErrors(local); return; }
       setSaving(true); setCloning(true);
@@ -450,13 +497,20 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
       </div>
       {errors.name && <span className="project-field__error" role="alert">{errors.name}</span>}
 
-      <span className="project-create__label">Source folder</span>
+      <span className="project-create__label">Project location</span>
       <div className={'project-drop' + (dragging ? ' is-over' : '') + (errors.path || errors.repo ? ' is-invalid' : '')}
         onDragEnter={e => { if (isFileDrag(e)) { e.preventDefault(); setDragging(true); } }}
         onDragOver={e => { if (isFileDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
         onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
         onDrop={drop}>
-        {source === 'folder' && form.path ? (
+        {source === 'ssh' ? (
+          <div className="project-drop__clone">
+            {sourcePicker}
+            <SshFields value={server} onChange={setServer} disabled={saving} />
+            <label className="role-field">Remote folder<input className="field" aria-label="Remote project folder" value={remoteFolder} disabled={saving} placeholder="/srv/app" onChange={e => { setRemoteFolder(e.target.value); setErrors(x => ({ ...x, path: undefined })); }} /></label>
+            <p className="settings-section__note">Creating the project saves its location. Test the connection and choose which agents can use it from the project page.</p>
+          </div>
+        ) : source === 'folder' && form.path ? (
           <div className="project-drop__chosen">
             <Icon name="folder" size={18} />
             <span className="project-drop__text">
@@ -546,7 +600,13 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
   const [picking, setPicking] = useState<HTMLElement | null>(null);
   const [removing, setRemoving] = useState(false);
   const [editing, setEditing] = useState(false);
-  const git = useProjectGit(project.id, folderMissing);
+  const [editingLocation, setEditingLocation] = useState(false);
+  const remote = project.location?.type === 'ssh';
+  const connection = remote ? state.mcpConnections.find(c => c.id === project.location!.connectionId) : undefined;
+  const git = useProjectGit(project.id, folderMissing || remote);
+  const [busy, setBusy] = useState(false);
+  const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(cleanError(e)); } finally { setBusy(false); } };
+  const sshTarget = connection?.ssh ? `${connection.ssh.username ? connection.ssh.username + '@' : ''}${connection.ssh.host}` : 'Remote server';
   useEffect(() => { setError(''); }, [project.id]);
 
   const update = (patch: ProjectPatch) =>
@@ -560,14 +620,25 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
           <ProjectTile project={project} dot={activity.dot} size={52} onClick={e => setPicking(picking ? null : e.currentTarget)} label="Change icon and color" expanded={!!picking} />
           <div className="project-page__title">
             <h1 className="project-page__name">{project.name}</h1>
-            <span className={'project-page__path' + (folderMissing ? ' is-error' : '')} title={project.path}>{folderMissing ? `Folder not found: ${project.path}` : project.path}</span>
+            <span className={'project-page__path' + (folderMissing ? ' is-error' : '')}>
+              {remote && <span className="project-page__host" aria-label={`Remote server ${sshTarget}`}
+                title={`${sshTarget}\nAgents you allow below can run commands in this folder over SSH. Each command asks for approval.`}><Icon name="server" size={14} /></span>}
+              <span className="project-page__path-text" title={project.path}>{folderMissing ? `Folder not found: ${project.path}` : project.path}</span>
+            </span>
           </div>
           <div className="project-page__actions">
-            <button className={'pill-button pill-button--small' + (project.instructions ? '' : ' is-empty')} title={project.instructions ? 'Project instructions' : 'No instructions yet'}
-              onClick={() => setEditing(true)}>
-              <Icon name="notebook-pen" size={14} />Instructions
+            <button className="icon-button icon-button--small" aria-label="Edit project" title="Edit project" onClick={() => setEditingLocation(true)}>
+              <Icon name="pencil-square" size={14} />
             </button>
-            {folderMissing ? (
+            <button className={'icon-button icon-button--small' + (project.instructions ? '' : ' is-empty')} aria-label="Instructions" title={project.instructions ? 'Project instructions' : 'No instructions yet'}
+              onClick={() => setEditing(true)}>
+              <Icon name="file-text" size={14} />
+            </button>
+            {remote ? (
+              <button className="pill-button pill-button--small" disabled={busy || !connection} onClick={() => void perform(() => api().testMcpConnection(connection!.id))}>
+                <Icon name="plug-zap" size={14} />{busy ? 'Testing…' : 'Test connection'}
+              </button>
+            ) : folderMissing ? (
               <>
                 <button className="pill-button pill-button--small" onClick={locate}>Locate folder…</button>
                 <button className="pill-button pill-button--small" onClick={() => setRemoving(true)}>Remove</button>
@@ -579,11 +650,14 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
             )}
           </div>
         </header>
-        {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
+        {error && <Callout tone="danger" title="Something went wrong"><p>{error}</p></Callout>}
 
-        {!folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
+        {remote && <section className="settings-section project-page__remote" aria-label="Remote project connection">
+          {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>}
+        </section>}
+        {!remote && !folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
         <ProjectTodos state={state} project={project} onOpenAgent={onOpenAgent} />
-        <ProjectDocs project={project} folderMissing={folderMissing} />
+        {!remote && <ProjectDocs project={project} folderMissing={folderMissing} />}
 
 
         {tasks.length > 0 && (
@@ -604,6 +678,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
           </div>
         )}
       </div>
+      {editingLocation && <ProjectLocationDialog key={project.id} project={project} connection={connection} onClose={() => setEditingLocation(false)} />}
       {editing && <InstructionsDialog project={project} onClose={() => setEditing(false)} />}
       {picking && <ProjectIconPopover project={project} anchor={picking} onClose={() => setPicking(null)} />}
       {removing && <RemoveProjectDialog project={project} onClose={() => setRemoving(false)} />}

@@ -166,7 +166,7 @@ export interface TaskSession {
   /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
   folders?: string[];
   /** The agent that handed over this task and is owed a report, with its "Checking with…" card. Cleared once the report is sent. */
-  requestedBy?: AgentRef & { exchangeId?: string };
+  requestedBy?: AgentRef & { exchangeId?: string; handoff?: boolean };
 }
 
 export type InstructionFilePolicy = 'allow' | 'ask' | 'never';
@@ -175,6 +175,8 @@ export interface Project {
   name: string;
   /** Canonical selected folder, which may be a subfolder of the repository. */
   path: string;
+  /** Absent for local folders. Remote paths must never be passed to host filesystem APIs. */
+  location?: { type: 'ssh'; connectionId: string };
   instructions: string;
   instructionFilePolicy: InstructionFilePolicy;
   /** Lucide icon name from the renderer's PROJECT_ICONS; unknown names show `folder`. */
@@ -242,7 +244,7 @@ export interface ProjectGit {
 export interface GitChange { path: string; from?: string; kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict'; staged: boolean }
 /** A Markdown file in the project: in its root or in a docs-like folder. `path` is relative, with forward slashes. */
 export interface ProjectDoc { path: string; title: string; modifiedAt: number }
-export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color'>>;
+export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location'>>;
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
 export interface ProjectInfo extends Project { folderMissing: boolean }
@@ -281,7 +283,7 @@ export interface TodoRef { projectId: string; todoId: string }
 export type QueueCommand =
   | { action: 'resume' }
   | { action: 'clear' }
-  | { action: 'delete' | 'rebind'; id: string }
+  | { action: 'delete' | 'rebind' | 'send-now'; id: string }
   | { action: 'move'; id: string; index: number }
   | { action: 'hold'; id: string; token: string }
   | { action: 'cancel'; id: string; token: string }
@@ -319,7 +321,7 @@ export interface Bot {
   skillSuggestions?: SkillSuggestion[];
   skillScout?: SkillScoutStatus;
   unread: boolean;
-  /** Pinned agents stay at the top of the sidebar, under the primary agent. */
+  /** True when this agent's id is in settings.pinnedAgentIds. Kept in sync for the sidebar and saved profiles. */
   pinned?: boolean;
   /** Guided setup after creation: 'pending' while the agent interviews the user and proposes its setup. */
   setup?: 'pending' | 'done';
@@ -481,6 +483,8 @@ export interface Message {
   peerRunOf?: AgentRef & { exchangeId?: string };
   /** Incoming report: its recipient may answer the user, so this does not start a hidden peer run. */
   peerReport?: boolean;
+  /** Incoming task handoff: the receiving agent now owns the task and works on it with the user, so its run stays visible. */
+  peerHandoff?: boolean;
   /** role 'agent': this agent asking another one. */
   exchange?: AgentExchange;
   /** role 'memory': the agent saved, changed or forgot a memory. */
@@ -541,6 +545,8 @@ export interface Settings {
   onboarded: boolean;
   /** Grok Bot's "primary Bot": the user's main point of contact, which coordinates work with the other agents. */
   primaryAgentId?: string;
+  /** Sidebar pin order (Grok Bot's pinnedAgentIds). Pinned agents stay in this order at the top of the list. */
+  pinnedAgentIds?: string[];
   /** The primary agent may message other agents without asking each time (others always ask). */
   primaryDelegation: boolean;
   /** The "Introducing your primary agent" dialog was shown (or a primary was chosen). */
@@ -562,7 +568,9 @@ export interface McpToolInfo {
 }
 export interface McpConnectionInput {
   name: string;
-  transport: 'http' | 'stdio';
+  transport: 'http' | 'stdio' | 'ssh';
+  /** SSH uses local OpenSSH authentication; only connection metadata is saved. */
+  ssh?: { host: string; username?: string; port?: number; identityFile?: string };
   url?: string;
   command?: string;
   args?: string[];
@@ -722,6 +730,7 @@ export interface RelayApi {
   // Projects
   listProjects(): Promise<ProjectInfo[]>;
   createProject(input: ProjectInput): Promise<Project>;
+  createSshProject(input: ProjectInput, server: NonNullable<McpConnectionInput['ssh']>): Promise<Project>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;
   /** Adds the repository at `folder` to Git's global safe.directory list, for repositories another account owns (usual on network drives). */
   trustRepository(folder: string): Promise<void>;

@@ -13,11 +13,14 @@ const tool = (status = 'done', extra = {}) => message('tool', { tool: { name: 'E
 const group = messages => toolStacks(messages, new Set());
 const first = tool(), second = tool();
 assert.deepEqual(group([first, second])[0].messages, [first, second], 'completed cards retain order and content');
-for (const boundary of [message('assistant'), message('user'), message('approval'), message('question'), message('event'), tool('running'), tool('error')]) {
+for (const boundary of [message('assistant'), message('user'), message('approval'), message('question'), message('event'), tool('error')]) {
   const result = group([first, boundary, second]);
   assert.equal(result.length, 3);
-  assert.equal(result[1].kind, 'message', 'running/error/approval/text remain individually visible');
+  assert.equal(result[1].kind, 'message', 'error/approval/text remain individually visible');
 }
+const running = tool('running');
+assert.deepEqual(group([first, running])[0].messages, [first, running], 'live activity joins its completed actions');
+assert.deepEqual(group([first, { ...running, tool: { ...running.tool, status: 'done' } }])[0].messages.map(m => m.id), [first.id, running.id], 'completion retains stable group identity');
 assert.equal(group([first, tool('done', { runId: 'next' })]).length, 2);
 assert.equal(group([first, tool('done', { sessionId: 'next' })]).length, 2);
 assert.equal(group([first, tool('done', { createdAt: 3600100 })]).length, 2);
@@ -28,4 +31,4 @@ for (const name of ['mcp__relay__show_table', 'relay · show_form']) {
   assert.equal(group([tool('error', { tool: { name, status: 'error' } })]).length, 1, name + ' error stays visible');
 }
 assert.equal(toolStacks([first, second], new Set([first.id]))[0].kind, 'message', 'peer anchor stays an exchange line');
-console.log('PASS: completed-card order, live/error/approval/message boundaries, run/task/time boundaries, hidden tools and peer anchors.');
+console.log('PASS: activity order, stable live/completed grouping, error/approval/message boundaries, run/task/time boundaries, hidden tools and peer anchors.');

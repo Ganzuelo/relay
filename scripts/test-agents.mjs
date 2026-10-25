@@ -19,7 +19,7 @@ export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCode
 export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
-  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions'; export * from './src/shared/agentPhase';", resolveDir: process.cwd() },
+  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions'; export * from './src/shared/agentPhase'; export * from './src/shared/sidebarOrder'; export {defaultState,migratePinnedAgents} from './src/main/store';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
   plugins: [{ name: 'offline', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'offline' }));
@@ -29,7 +29,7 @@ await build({
   } }],
 });
 const require = createRequire(import.meta.url);
-const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents, agentPhase, exchangeView, exchangeLine, pairHistory, pairFocus, peerRuns } = require(path.join(dir, 'test.cjs'));
+const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents, agentPhase, exchangeView, exchangeLine, pairHistory, reportOnExchange, pairFocus, peerRuns, sortSidebarAgents, withPinnedAgent, withoutPinnedAgent, migratePinnedAgents, defaultState } = require(path.join(dir, 'test.cjs'));
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
@@ -85,6 +85,35 @@ await check('exchange lines and the pair view history', () => {
 });
 
 // ---- Coordinator + MCP ----
+await check('sidebar pin order matches Grok Bot: pins stay put, new pins append, unpinned follow activity', () => {
+  const agents = [
+    { id: 'old-pin', lastActivityAt: 1 },
+    { id: 'fresh', lastActivityAt: 300 },
+    { id: 'new-pin', lastActivityAt: 50 },
+    { id: 'mid', lastActivityAt: 200 },
+  ];
+  assert.deepEqual(sortSidebarAgents(agents, ['old-pin', 'new-pin']).map(b => b.id), ['old-pin', 'new-pin', 'fresh', 'mid']);
+  assert.deepEqual(sortSidebarAgents(agents, withPinnedAgent(['old-pin', 'new-pin'], 'fresh')).map(b => b.id), ['old-pin', 'new-pin', 'fresh', 'mid']);
+  assert.deepEqual(sortSidebarAgents(agents, withoutPinnedAgent(['old-pin', 'new-pin'], 'old-pin')).map(b => b.id), ['new-pin', 'fresh', 'mid', 'old-pin']);
+  const held = new Map([['mid', 0], ['fresh', 1], ['old-pin', 2], ['new-pin', 3]]);
+  assert.deepEqual(sortSidebarAgents(agents, [], held).map(b => b.id), ['mid', 'fresh', 'old-pin', 'new-pin'], 'a held activity ranking freezes unpinned order');
+});
+
+await check('older profiles migrate the primary and boolean pins into Grok Bot\'s pin list', () => {
+  const state = defaultState();
+  state.bots = [
+    { id: 'p', name: 'Primary', pinned: false, lastActivityAt: 1 },
+    { id: 'a', name: 'Pinned', pinned: true, lastActivityAt: 2 },
+    { id: 'b', name: 'Loose', pinned: false, lastActivityAt: 3 },
+  ];
+  state.settings.primaryAgentId = 'p';
+  migratePinnedAgents(state);
+  assert.deepEqual(state.settings.pinnedAgentIds, ['p', 'a']);
+  assert.deepEqual(state.bots.map(b => [b.id, b.pinned]), [['p', true], ['a', true], ['b', false]]);
+  migratePinnedAgents(state, ['a', 'missing', 'a', 'b']);
+  assert.deepEqual(state.settings.pinnedAgentIds, ['a', 'b'], 'a saved list wins and drops unknown or duplicate ids');
+});
+
 await check('legacy peer runs stop at user/task boundaries; missing pair text is recovered from either side', () => {
   const a = { id: 'a', name: 'A' }, b = { id: 'b', name: 'B' };
   const seed = (id, role, text, extra = {}) => ({ id, botId: 'b', role, text, createdAt: Number(id), ...extra });
@@ -138,8 +167,12 @@ c.onEvent(e => {
 
 try {
   await check('tools are listed and list_agents excludes the caller', async () => {
-    const tools = (await (await bridge(A.id)).listTools()).tools.map(t => t.name);
-    assert.ok(tools.includes('message_agent') && tools.includes('list_agents'));
+    const catalog = (await (await bridge(A.id)).listTools()).tools;
+    const tools = catalog.map(t => t.name);
+    assert.ok(tools.includes('message_agent') && tools.includes('list_agents') && tools.includes('handoff_task'));
+    assert.match(catalog.find(t => t.name === 'message_agent').description, /address that agent as "you"/);
+    assert.match(catalog.find(t => t.name === 'message_agents').description, /addressing that agent as "you"/);
+    assert.match(catalog.find(t => t.name === 'handoff_task').description, /addressing the receiving agent as "you"/);
     const listed = JSON.parse(textOf(await (await bridge(A.id)).callTool({ name: 'list_agents', arguments: {} })));
     assert.deepEqual(listed.map(a => a.name).sort(), ['Bea', 'Cy', 'Dee']);
   });
@@ -156,13 +189,14 @@ try {
     const userMsg = last(A.id, 'user');
     assert.deepEqual(userMsg.mentions, [{ id: B.id, name: 'Bea' }]);
     assert.match(prompts.get(A.id).prompt, /@mentioned Bea.*message_agent/s);
+    assert.match(prompts.get(A.id).prompt, /addressing that agent as "you"/);
     assert.match(prompts.get(A.id).relay.instructions, /other agents on your Relay team \(not you\).*message_agent tool.*:\n- Dee\n- Cy\n- Bea\n/);
     const ex = last(A.id, 'agent').exchange;
     assert.equal(ex.status, 'done'); assert.equal(ex.initiatedBy, 'user'); assert.equal(ex.reply, 'Four.\n\nDone.'); assert.equal(ex.agent.id, B.id);
     const inbound = last(B.id, 'user');
     assert.deepEqual(inbound.fromAgent, { id: A.id, name: 'Ada' });
     assert.equal(inbound.text, 'What is 2+2? Context: tiny test.');
-    assert.match(prompts.get(B.id).prompt, /^Ada, another agent on your Relay team, is asking you this while working for Josh/);
+    assert.match(prompts.get(B.id).prompt, /^You are Bea\. Speak only as Bea in the first person\. Ada, another agent on your Relay team, is asking you this while working for Josh/);
     assert.equal(c.state.bots.find(b => b.id === B.id).status, 'idle');
     assert.equal(c.state.bots.find(b => b.id === B.id).unread, true, "the asked agent's chat shows unread");
     // The exchange card sits between A's own messages, in order.
@@ -317,9 +351,31 @@ try {
     const created = c.createPrimaryAgent();
     assert.equal(created.name, 'Relay Agent'); assert.deepEqual(created.avatar, { shape: 'circle', color: 'black' });
     assert.equal(c.state.settings.primaryAgentId, created.id);
+    assert.ok(c.state.settings.pinnedAgentIds.includes(created.id), 'Grok Bot auto-pins the primary Bot');
     assert.equal(c.createPrimaryAgent().name, 'Relay Agent 2');
     c.setPrimaryAgent(A.id);
     c.deleteBot(created.id); // no longer primary, so it can be deleted
+    assert.ok(!c.state.settings.pinnedAgentIds.includes(created.id));
+  });
+
+  await check('pinning agents follows Grok Bot\'s append-only pin list', async () => {
+    const pins = () => c.state.settings.pinnedAgentIds;
+    assert.ok(pins().includes(A.id), 'the current primary stays pinned');
+    const before = pins().slice();
+    c.updateBot(B.id, { pinned: true });
+    c.updateBot(C.id, { pinned: true });
+    assert.deepEqual(pins(), [...before, B.id, C.id], 'new pins append');
+    assert.equal(c.state.bots.find(b => b.id === B.id).pinned, true);
+    B.lastActivityAt = Date.now() + 1e9;
+    assert.deepEqual(sortSidebarAgents(c.state.bots, pins()).filter(b => pins().includes(b.id)).map(b => b.id), pins(), 'activity does not reorder pins');
+    c.updateBot(B.id, { pinned: false });
+    assert.deepEqual(pins(), [...before, C.id]);
+    assert.equal(c.state.bots.find(b => b.id === B.id).pinned, false);
+    c.updateBot(A.id, { pinned: false });
+    assert.ok(!pins().includes(A.id), 'the primary can be unpinned');
+    c.setPrimaryAgent(A.id);
+    assert.ok(pins().includes(A.id), 'choosing a primary pins it again');
+    c.updateBot(C.id, { pinned: false });
   });
 
   await check('invalid mentions are rejected', async () => {
@@ -388,7 +444,7 @@ try {
     assert.equal(c.state.bots.find(b => b.id === A.id).waitingOn, undefined, 'after the handoff Ada is no longer shown checking with Bea');
     await until(() => aPrompts.length === 2);
     assert.equal(bSignal.aborted, false, "Bea wasn't stopped when Ada's tool call gave up");
-    assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Built it\. Two questions for Ada\.$/);
+    assert.match(aPrompts[1], /^You are Ada\. Speak only as Ada in the first person\. Bea finished the work you handed over[\s\S]*Built it\. Two questions for Ada\.$/);
     const card = msgs(A.id).filter(m => m.exchange?.agent.id === B.id).at(-1).exchange;
     assert.equal(card.status, 'done'); assert.equal(card.reply, 'Built it. Two questions for Ada.');
     assert.deepEqual(msgs(A.id).filter(m => m.role === 'user').at(-1).fromAgent, { id: B.id, name: 'Bea' });
@@ -440,7 +496,7 @@ try {
     assert.equal(aPrompts.length, 1, 'the report waits while Ada is busy');
     releaseA(); await aBusy;
     await until(() => aPrompts.length === 2);
-    assert.match(aPrompts[1], /^Bea finished the work you handed over[\s\S]*Page built\.$/);
+    assert.match(aPrompts[1], /^You are Ada\. Speak only as Ada in the first person\. Bea finished the work you handed over[\s\S]*Page built\.$/);
     await until(() => c.state.bots.find(b => b.id === A.id).status !== 'working');
     assert.equal(last(A.id, 'user').peerReport, true);
     assert.equal(last(A.id, 'user').peerRunOf, undefined);
@@ -596,7 +652,8 @@ try {
     models.set(b.id, async ctx => ctx.emit({ type: 'text-delta', text: 'Bo here: 42' }));
     await plain.sendPrompt(a.id, '@Bo what is the answer?', [b.id]);
     assert.match(prompts.get(a.id).prompt, /Relay asked them[\s\S]*Bo replied:\nBo here: 42/);
-    assert.equal(plain.state.messages[b.id].filter(m => m.role === 'user').at(-1).text, '@Bo what is the answer?');
+    assert.equal(plain.state.messages[b.id].filter(m => m.role === 'user').at(-1).text, 'what is the answer?');
+    assert.match(prompts.get(b.id).prompt, /^You are Bo\. Speak only as Bo in the first person\. Api, another agent[\s\S]*\n\nwhat is the answer\?/);
     assert.equal(plain.state.messages[a.id].find(m => m.role === 'agent').exchange.status, 'done');
     plain.closeMemory();
   });
@@ -641,20 +698,60 @@ try {
     assert.ok(card.exchange.handoff.folders?.includes(sharedDir), 'working folder carried over into handoff session');
 
     // Now configure Bea's handler for the queued handoff turn and release her prior run.
+    // Bea's first turn works with the user (visible, no report yet); her second turn finishes and sends a short report.
     let bHandoffCtx;
     let aReportSeen;
     models.set(A.id, async ctx => { aReportSeen = ctx.prompt; ctx.emit({ type: 'text-delta', text: 'Reviewed Bea report.' }); });
     models.set(B.id, async ctx => {
       bHandoffCtx = ctx;
-      ctx.emit({ type: 'text-delta', text: 'Callback route and PKCE tests are complete.' });
+      ctx.emit({ type: 'text-delta', text: 'Here is the callback design. Should state live in a cookie?' });
     });
     releaseB();
     await bInitialRun;
+    await until(() => c.state.bots.find(b => b.id === B.id).status === 'idle' && !!bHandoffCtx);
+    const handoffSession = c.state.bots.find(b => b.id === B.id).activeSessionId;
+    const request = msgs(B.id).find(m => m.role === 'user' && m.peerHandoff);
+    assert.ok(request && request.fromAgent.id === A.id, 'the handoff request is marked as a handoff');
+    assert.ok(msgs(B.id).filter(m => m.runId === request.runId).every(m => !m.peerRunOf), "Bea's handoff turn isn't filed under the peer line");
+    assert.ok(!peerRuns(msgs(B.id)).some(g => g.anchor.id === request.id), "the chat doesn't hide Bea's handoff work");
+    assert.equal(last(A.id, 'agent').exchange.status, 'running', 'a turn that asks the user a question is not the report');
+    assert.equal(aReportSeen, undefined);
+    assert.match(bHandoffCtx.prompt, /You own it now and work on it directly with Josh, who reads this chat/);
+    assert.match(bHandoffCtx.relay.instructions, /Ada handed you this task; you own it and work on it with Josh[\s\S]*short note for Ada/);
+
+    let sent;
+    models.set(B.id, async ctx => {
+      ctx.emit({ type: 'text-delta', text: 'Done: callback route and PKCE tests are in.' });
+      sent = textOf(await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'Callback route and PKCE tests are complete.' } }));
+    });
+    await c.sendPrompt(B.id, 'Yes, use a cookie and finish it.');
     await until(() => last(A.id, 'agent').exchange.status === 'done' && aReportSeen);
+    assert.match(sent, /Delivered to Ada/);
+    assert.ok(msgs(B.id).filter(m => m.sessionId === handoffSession && m.role !== 'user').every(m => !m.peerRunOf), 'send_report keeps the handoff work visible');
     assert.equal(last(A.id, 'agent').exchange.reply, 'Callback route and PKCE tests are complete.');
+    assert.match(aReportSeen, /has already worked with Bea on it[\s\S]*without repeating Bea's findings/);
+    const incoming = msgs(A.id).find(m => m.peerReport && m.fromAgent.id === B.id);
+    assert.ok(reportOnExchange(incoming, msgs(A.id)), 'the report is shown once, on the handoff line');
+    const aSession = c.state.bots.find(b => b.id === A.id).sessions.find(x => x.id === incoming.sessionId);
+    assert.ok(!aSession.title.startsWith('Callback route') && !aSession.checkpoint.objective.startsWith('Callback route'), "the report doesn't rename Ada's task");
     assert.ok(bHandoffCtx.writableFolders().includes(sharedDir), 'Bea inherited writable folder access without an approval prompt');
     assert.match(bHandoffCtx.bot.instructions, /Implement OAuth PKCE callback[\s\S]*Use S256 challenge method/, 'checkpoint injected into Bea session context');
-    assert.match(aReportSeen, /Bea finished the work you handed over and sent this report/);
+    assert.match(bHandoffCtx.prompt, /^You are Bea\. Speak only as Bea in the first person\. Ada, another agent on your Relay team, handed this task off to you/);
+    assert.match(aReportSeen, /You are Ada\. Speak only as Ada in the first person\. Bea finished the work you handed over and sent this report/);
+  });
+
+  await check('handoff_task: inferred files list only file tools, never commands or tool arguments', async () => {
+    const until = async cond => { for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(cond()); };
+    models.set(B.id, async () => {});
+    models.set(A.id, async ctx => {
+      const tools = [['relay · message_agent', '{"agent":"Bea","message":"Look at src/x.ts"}'], ['Ran command', '/bin/bash -lc "rg --files ."'],
+        ['Edited files', 'src/a.ts, src/b.ts'], ['Read', '/repo/docs/notes.md']];
+      tools.forEach(([name, detail], i) => ctx.emit({ type: 'tool', id: 't' + i, name, detail, status: 'done' }));
+      await (await bridge(A.id)).callTool({ name: 'handoff_task', arguments: { agent: 'Bea', objective: 'Check the files' } });
+    });
+    await c.sendPrompt(A.id, 'New task: look around, then hand it to Bea');
+    await until(() => c.state.bots.find(b => b.id === B.id).status === 'idle');
+    assert.equal(last(A.id, 'agent').exchange.handoff.checkpoint.files, 'src/a.ts, src/b.ts, /repo/docs/notes.md');
   });
 
   await check('RoleTemplate.handoffTargets pre-authorizes message_agent and handoff_task without approval prompts', async () => {
@@ -678,6 +775,7 @@ try {
 
     // Also verify userHandoffTask and manage_project_task dispatch: true
     models.set(C.id, async ctx => ctx.emit({ type: 'text-delta', text: 'Ack report' }));
+    models.set(B.id, async ctx => { await (await bridge(B.id)).callTool({ name: 'send_report', arguments: { report: 'Regression suite passed.' } }); ctx.emit({ type: 'text-delta', text: 'Regression suite passed.' }); });
     const uiHandoff = await c.userHandoffTask(C.id, B.id, { objective: 'Run regression suite', remaining: 'Check checkout flow' });
     assert.ok(uiHandoff.sessionId);
     await until(() => c.state.bots.find(b => b.id === B.id).status === 'idle' && last(C.id, 'agent').exchange.status === 'done');

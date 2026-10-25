@@ -46,9 +46,21 @@ Testing or first use starts that executable under your account. Put secrets in E
 
 ## Using a connection
 
+### SSH servers
+
+SSH belongs to **Projects**, rather than the Extensions setup. In **Create project**, open the location picker and choose **Remote server (SSH)**. Enter the host (hostname, IP address, or local SSH config alias) and absolute remote folder, such as `/srv/app`. Username and port can be left blank to use your SSH configuration/defaults. Optionally enter an absolute local identity-file path, including `~/…`. Relay saves metadata only; private keys and passwords are never imported. OpenSSH must be installed locally. Encrypted keys must already be unlocked in your SSH agent. Relay requires an existing verified host key: connect in a terminal first to verify a new host or resolve a changed key.
+
+**Create project** does not connect. On the project page, **Test connection** connects and runs `true` in the selected remote folder on the POSIX host. Select agents under **Agent access** there. Assigned agents discover `ssh_exec` using `list_app_tools`, then call it through `call_app_tool` with `command`, optional literal remote `cwd`, and optional `timeoutMs` (1–300 seconds, default 60). Commands default to the project's remote folder. Discovery itself never contacts the SSH server. Every command requires approval, including for Auto agents; arbitrary shell execution is unavailable to read-only agents and cannot receive an Always allow grant. The underlying connection is hidden from Extensions and is removed with the project.
+
+Each command gets an independent remote shell, with stdout, stderr, exit code and a truncation flag returned to the agent. Output is capped at 256 KiB combined while remaining output is drained. Agent interruption, timeout and Relay shutdown terminate the local SSH client. Remote processes may continue after disconnection: commands are never retried automatically. Connection edits/removal are blocked while an SSH operation is active.
+
+Relay uses local OpenSSH configuration (including aliases and configured jump hosts) with batch authentication, strict host-key checking, no agent/X11 forwarding, no configured port forwarding or local commands, and no shared multiplexed connection. The SSH process receives a limited local environment including the SSH-agent socket and OS paths, excluding app/provider tokens. Local SSH configuration remains trusted local configuration. This phase supports remote commands only; remote file browsing/editing and remote agent runtimes are future work.
+
+### MCP services
+
 Codex, Claude Code, ChatGPT-account and Claude-account agents discover assigned tools through Relay's existing MCP endpoint (`list_apps`, `list_app_tools`, `call_app_tool`). Ask the agent to use the connected service normally. Tool calls show a Relay approval card with the service, tool and exact arguments. Decline prevents forwarding the call. Read-only agents can only request tools declared read-only by the server; annotations are not a security guarantee, so these calls still require approval.
 
-Headers and environment values are encrypted using Electron safeStorage in Relay's own profile and omitted from prompts and normal app state. Agent/runtime configuration files are not edited. Removing a connection also removes its agent assignments. Changing app access starts a task continuation, preserving the current checkpoint and recent excerpts. Stop an active agent before changing its connections.
+Headers and environment values are encrypted using Electron safeStorage in Relay's own profile and omitted from prompts and normal app state. Agent/runtime configuration files are not edited. Removing a connection also removes its agent assignments. Changing app access keeps the current task and visible transcript. The next turn starts a fresh runtime thread using the task checkpoint and recent excerpts so updated tools and instructions take effect. Stop an active agent before changing its connections.
 
 Discovery does not call service tools. Servers connect lazily, share one connection per configured service, and report status/tool counts. Testing after restart reconnects using saved credentials. Calls have a 60-second timeout, discovery requests a 15-second timeout, and connection setup a 15-second timeout. Relay does not retry a tool call after an uncertain failure: check the service before repeating a write. Discovery/results are bounded to 1 MB and 1,000 tools; requests are bounded to 32,000 argument characters.
 

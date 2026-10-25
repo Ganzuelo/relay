@@ -83,6 +83,48 @@ try {
   c.interrupt(a.id);command({action:'resume'});assert.equal(calls.at(-1),'stop me');release();await poll(idle);assert.equal(bot().lastRun.outcome,'stopped');assert.ok(bot().queuePaused);assert.equal(bot().queue.length,1);
   behavior=async()=>{};command({action:'resume'});await poll(drained);
  });
+ await check('Send now interrupts once, waits for cleanup, prioritizes selected follow-up and preserves task',async()=>{
+  let release;let signal;behavior=async ctx=>{signal=ctx.signal;await new Promise(r=>{release=r;});};
+  submit('redirect active');await poll(()=>calls.at(-1)==='redirect active');
+  const session=bot().activeSessionId;submit('retained earlier');submit('steer now');
+  command({action:'send-now',id:bot().queue[1].id});assert.ok(signal.aborted);
+  await tick();assert.equal(calls.at(-1),'redirect active');
+  behavior=async()=>{};release();await poll(drained);
+  assert.deepEqual(calls.slice(-3),['redirect active','steer now','retained earlier']);
+  assert.equal(bot().activeSessionId,session);assert.equal(users().filter(m=>m.text==='steer now').length,1);
+ });
+ await check('Send now rejects stale bindings and edit holds without interrupting',async()=>{
+  let release;let signal;behavior=async ctx=>{signal=ctx.signal;await new Promise(r=>{release=r;});};
+  submit('validation active');await poll(()=>calls.at(-1)==='validation active');submit('validation queued');
+  const item=bot().queue[0];command({action:'hold',id:item.id,token:'redirect-editor'});
+  assert.throws(()=>command({action:'send-now',id:item.id}),/edit/);assert.equal(signal.aborted,false);
+  command({action:'cancel',id:item.id,token:'redirect-editor'});
+  bot().queue[0].sessionId='stale';assert.throws(()=>command({action:'send-now',id:item.id}),/task changed/);assert.equal(signal.aborted,false);
+  behavior=async()=>{};release();await poll(idle);clear();
+ });
+ await check('Send now exits an approval wait and starts the follow-up',async()=>{
+  behavior=async ctx=>{if(ctx.prompt==='redirect approval')await ctx.requestApproval({title:'Redirect approval',detail:'offline'});};
+  submit('redirect approval');await poll(()=>bot().status==='waiting');submit('approval steering');
+  command({action:'send-now',id:bot().queue[0].id});await poll(drained);
+  assert.equal(calls.at(-1),'approval steering');
+  assert.ok(c.state.messages[a.id].some(m=>m.approval?.title==='Redirect approval'&&m.approval.status==='expired'));
+ });
+ await check('plain Stop overrides a pending Send now',async()=>{
+  let release;behavior=()=>new Promise(r=>{release=r;});submit('override active');await poll(()=>calls.at(-1)==='override active');submit('override retained');
+  command({action:'send-now',id:bot().queue[0].id});c.interrupt(a.id);
+  behavior=async()=>{};release();await poll(idle);await tick();
+  assert.equal(calls.at(-1),'override active');assert.ok(bot().queuePaused);assert.equal(bot().queue.length,1);
+  command({action:'resume'});await poll(drained);
+ });
+ await check('failed Send now persistence preserves queue order and leaves the run active',async()=>{
+  let release;let signal;behavior=async ctx=>{signal=ctx.signal;await new Promise(r=>{release=r;});};
+  submit('durable redirect active');await poll(()=>calls.at(-1)==='durable redirect active');submit('durable first');submit('durable selected');
+  const old=fs.renameSync;fs.renameSync=()=>{throw Error('redirect disk failure');};
+  try { assert.throws(()=>command({action:'send-now',id:bot().queue[1].id}),/disk failure/); }
+  finally { fs.renameSync=old; }
+  assert.equal(signal.aborted,false);assert.deepEqual(bot().queue.map(q=>q.text),['durable first','durable selected']);
+  c.interrupt(a.id);behavior=async()=>{};release();await poll(idle);clear();
+ });
  await check('runtime error and preflight start failure pause without replay or loss',async()=>{
   behavior=async()=>{throw Error('fixture error');};submit('will fail');submit('retained');await poll(()=>idle()&&bot().queuePaused);
   assert.equal(users().filter(m=>m.text==='will fail').length,1);assert.equal(bot().queue[0].text,'retained');
