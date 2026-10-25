@@ -14,7 +14,7 @@ import { SkillBrowser, SkillViewer } from './components/Skills';
 import { Onboarding } from './components/Onboarding';
 import { PrimaryAgentDialog } from './components/PrimaryAgent';
 import { ProjectPage, useMissingFolders } from './components/Projects';
-import { matchesShortcut, QuickCapture, WorkView } from './components/Tickets';
+import { matchesShortcut, QuickCapture, TicketsPage } from './components/Tickets';
 import type { ProjectTask } from '../shared/projectActivity';
 
 const NO_PROJECTS: Project[] = [];
@@ -36,8 +36,8 @@ export function App() {
   const [primaryDialog, setPrimaryDialog] = useState<'intro' | 'choose' | null>(null);
   // The project page in the main pane, opened from the Projects section.
   const [projectId, setProjectId] = useState<string | null>(null);
-  // The Work view (tickets across projects) in the main pane.
-  const [work, setWork] = useState(false);
+  // The Tickets page (tickets across projects) in the main pane.
+  const [ticketsPage, setTicketsPage] = useState(false);
   // Quick capture, defaulting to the project on screen.
   const [capture, setCapture] = useState<{ projectId?: string } | null>(null);
 
@@ -74,9 +74,9 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); setWork(false); }, []);
-  const openProject = useCallback((id: string) => { setProjectId(id); setNewChat(false); setCreating(null); setWork(false); }, []);
-  const openWork = useCallback(() => { setWork(true); setProjectId(null); setNewChat(false); setCreating(null); }, []);
+  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); setTicketsPage(false); }, []);
+  const openProject = useCallback((id: string) => { setProjectId(id); setNewChat(false); setCreating(null); setTicketsPage(false); }, []);
+  const openTickets = useCallback(() => { setTicketsPage(true); setProjectId(null); setNewChat(false); setCreating(null); }, []);
   // A task row opens its agent's chat at that task; switching only applies to a different, idle task.
   const openTask = useCallback((task: ProjectTask) => {
     if (task.bot.activeSessionId !== task.session.id && task.bot.status === 'idle') api().switchTask(task.bot.id, task.session.id).catch(() => {});
@@ -88,7 +88,7 @@ export function App() {
   // What's on screen decides the capture's default project: the open project page, or the open chat's project task.
   const onScreen = useRef<() => string | undefined>(() => undefined);
   onScreen.current = () => {
-    if (work || creating || newChat) return undefined;
+    if (ticketsPage || creating || newChat) return undefined;
     if (projectId) return projectId;
     return bot?.sessions?.find(s => s.id === bot.activeSessionId)?.projectId;
   };
@@ -134,15 +134,15 @@ export function App() {
   return (
     <div className="app">
         <div className="titlebar" aria-hidden />
-      <Sidebar state={state} selectedId={newChat || creating || project || work ? null : selectedId} onSelect={openBot}
-        workSelected={work && !newChat && !creating} onOpenWork={openWork}
-        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { setProjectId(null); setWork(false); setNewChat(false); setCreating({ name: '' }); }}
+      <Sidebar state={state} selectedId={newChat || creating || project || ticketsPage ? null : selectedId} onSelect={openBot}
+        ticketsSelected={ticketsPage && !newChat && !creating} onOpenTickets={openTickets} onNewTicket={openCapture}
+        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { setProjectId(null); setTicketsPage(false); setNewChat(false); setCreating({ name: '' }); }}
         onSettings={() => setOverlay({ kind: 'settings' })}
         onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog}
         selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
       <main className="main">
-        {work && !creating && !newChat ? (
-          <WorkView state={state} onOpenAgent={openBot} onOpenProject={openProject} onCapture={openCapture} />
+        {ticketsPage && !creating && !newChat ? (
+          <TicketsPage state={state} onOpenAgent={openBot} onOpenProject={openProject} onCapture={openCapture} />
         ) : project && !creating && !newChat ? (
           <ProjectPage key={project.id} state={state} project={project} folderMissing={missingFolders.has(project.id)} onOpenTask={openTask} onOpenAgent={openBot} />
         ) : creating ? (
@@ -157,7 +157,7 @@ export function App() {
             onReviewMemory={() => setOverlay({ kind: 'settings', section: 'memory' })} />
         )}
       </main>
-      {detailsOpen && bot && !newChat && !creating && !project && !work && (
+      {detailsOpen && bot && !newChat && !creating && !project && !ticketsPage && (
         <DetailsPanel state={state} bot={bot} messages={state.messages[bot.id] ?? []}
           onChoosePrimary={setPrimaryDialog}
           onOpenConnect={() => setOverlay({ kind: 'connect', view: 'providers', initial: bot.runtime })}

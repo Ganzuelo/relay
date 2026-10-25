@@ -1,4 +1,4 @@
-// Tickets (docs/tickets.md): the rows shared by the project page and the Work view, the Work view itself,
+// Tickets (docs/tickets.md): the rows shared by the project page and the Tickets page, the Tickets page itself,
 // and quick capture. Agents keep tickets with the Relay tools; the user edits everything here.
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { AppState, Bot, Project, Settings, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType } from '../../shared/types';
@@ -51,8 +51,8 @@ function needsYou(state: AppState, t: Ticket) {
   return t.status === 'doing' && !!t.assigneeId && state.bots.find(b => b.id === t.assigneeId)?.status === 'waiting';
 }
 
-/** The Work entry's badge: what needs you plus what waits in the Inbox. */
-export function workCount(state: AppState): number {
+/** The Tickets button's badge: what needs you plus what waits in the Inbox. */
+export function ticketsBadge(state: AppState): number {
   return state.tickets.filter(t => t.status === 'inbox' || needsYou(state, t)).length;
 }
 
@@ -111,7 +111,7 @@ interface RowProps {
   agentOptions: SelectOption[];
   onError(message: string): void;
   onOpenAgent(botId: string): void;
-  /** Work view: show which project the ticket is in. */
+  /** Tickets page: show which project the ticket is in. */
   onOpenProject?(projectId: string): void;
 }
 
@@ -316,8 +316,8 @@ export function ProjectTickets({ state, project, onOpenAgent }: { state: AppStat
   );
 }
 
-/** Everything in flight across projects: Now, Needs you, Inbox, Up next, and the last week's done. */
-export function WorkView({ state, onOpenAgent, onOpenProject, onCapture }: { state: AppState; onOpenAgent(botId: string): void; onOpenProject(id: string): void; onCapture(): void }) {
+/** The Tickets page, opened from the sidebar header: Now, Needs you, Inbox, Up next and the last week's done, across projects. */
+export function TicketsPage({ state, onOpenAgent, onOpenProject, onCapture }: { state: AppState; onOpenAgent(botId: string): void; onOpenProject(id: string): void; onCapture(): void }) {
   const [error, setError] = useState('');
   const [project, setProject] = useState(ANY);
   const [assignee, setAssignee] = useState(ANY);
@@ -345,21 +345,21 @@ export function WorkView({ state, onOpenAgent, onOpenProject, onCapture }: { sta
   const any = (text: string) => ({ value: ANY, label: text });
 
   return (
-    <section className="project-page work-page" aria-label="Work">
+    <section className="project-page tickets-page" aria-label="Tickets">
       <div className="project-page__content">
         <header className="project-page__header">
-          <span className="work-page__icon" aria-hidden><Icon name="target" size={24} /></span>
+          <span className="tickets-page__icon" aria-hidden><Icon name="circle-check" size={24} /></span>
           <div className="project-page__title">
-            <h1 className="project-page__name">Work</h1>
+            <h1 className="project-page__name">Tickets</h1>
             <span className="text-secondary">What's moving, what needs you, and what's next, across every project.</span>
           </div>
           <div className="project-page__actions">
-            <button className="pill-button pill-button--small" onClick={onCapture} title={`Capture a thought (${shortcutLabel(state.settings.captureShortcut || 'CommandOrControl+Shift+K')})`}>
-              <Icon name="plus" size={14} />Capture
+            <button className="pill-button pill-button--small" onClick={onCapture} title={`New ticket (${shortcutLabel(state.settings.captureShortcut || 'CommandOrControl+Shift+K')})`}>
+              <Icon name="plus" size={14} />New ticket
             </button>
           </div>
         </header>
-        <div className="work-page__filters" role="group" aria-label="Filters">
+        <div className="tickets-page__filters" role="group" aria-label="Filters">
           <Select ariaLabel="Project" value={project} options={[any('All projects'), ...projectOptions(state)]} onChange={setProject} menuClassName="assignee-menu" />
           <Select ariaLabel="Assignee" value={assignee} options={[any('Anyone'), ...agentOptions]} onChange={setAssignee} menuClassName="assignee-menu" />
           <Select ariaLabel="Type" value={type} options={[any('Any type'), ...TYPE_OPTIONS]} onChange={setType} />
@@ -369,16 +369,16 @@ export function WorkView({ state, onOpenAgent, onOpenProject, onCapture }: { sta
         {error && <div className="confirm-dialog__error" role="alert">{error}</div>}
 
         {state.tickets.length === 0 ? (
-          <div className="settings-card"><div className="settings-row text-tertiary work-page__empty">
+          <div className="settings-card"><div className="settings-row text-tertiary tickets-page__empty">
             Nothing tracked yet. Press {shortcutLabel(state.settings.captureShortcut || 'CommandOrControl+Shift+K')} anywhere, or type /ticket in a chat, to catch a thought without leaving what you're doing. It waits in the Inbox until you sort it.
           </div></div>
         ) : <>
-          <WorkSection title="Now" note="Tickets in progress." empty={filtered ? 'Nothing matches.' : 'Nothing in progress.'} count={current.length}>{current.map(row)}</WorkSection>
-          <WorkSection title="Needs you" note="Blocked, or waiting for your approval." count={needs.length}>{needs.map(row)}</WorkSection>
-          <WorkSection title="Inbox" note="Sort these when you have a minute: accept into a project, merge, or dismiss." count={inbox.length}>
+          <TicketSection title="Now" note="Tickets in progress." empty={filtered ? 'Nothing matches.' : 'Nothing in progress.'} count={current.length}>{current.map(row)}</TicketSection>
+          <TicketSection title="Needs you" note="Blocked, or waiting for your approval." count={needs.length}>{needs.map(row)}</TicketSection>
+          <TicketSection title="Inbox" note="Sort these when you have a minute: accept into a project, merge, or dismiss." count={inbox.length}>
             {inbox.map(t => <InboxRow key={t.id} state={state} ticket={t} onError={setError} onOpenAgent={onOpenAgent} />)}
-          </WorkSection>
-          <WorkSection title="Up next" count={next.length}>
+          </TicketSection>
+          <TicketSection title="Up next" count={next.length}>
             {nextGroups.map(g => {
               const open = expanded.has(g.id);
               const items = open ? g.items : g.items.slice(0, UP_NEXT_SHOWN);
@@ -387,14 +387,14 @@ export function WorkView({ state, onOpenAgent, onOpenProject, onCapture }: { sta
                   {/* Grouped by project already, so the rows leave out the project chip. */}
                   {items.map(t => <TicketRow key={t.id} state={state} ticket={t} agentOptions={agentOptions} onError={setError} onOpenAgent={onOpenAgent} />)}
                   {g.items.length > UP_NEXT_SHOWN && (
-                    <button className="settings-row work-page__more" onClick={() => setExpanded(s => { const n = new Set(s); if (open) n.delete(g.id); else n.add(g.id); return n; })}>
+                    <button className="settings-row tickets-page__more" onClick={() => setExpanded(s => { const n = new Set(s); if (open) n.delete(g.id); else n.add(g.id); return n; })}>
                       {open ? 'Show fewer' : `Show ${g.items.length - UP_NEXT_SHOWN} more`}
                     </button>
                   )}
                 </Group>
               );
             })}
-          </WorkSection>
+          </TicketSection>
           {done.length > 0 && (
             <div className="settings-card project-todos">
               <Group label="Done this week" count={done.length} folded={!showDone} onToggle={() => setShowDone(v => !v)}>{done.map(row)}</Group>
@@ -406,7 +406,7 @@ export function WorkView({ state, onOpenAgent, onOpenProject, onCapture }: { sta
   );
 }
 
-function WorkSection({ title, note, count, empty, children }: { title: string; note?: string; count: number; empty?: string; children: ReactNode }) {
+function TicketSection({ title, note, count, empty, children }: { title: string; note?: string; count: number; empty?: string; children: ReactNode }) {
   if (!count && !empty) return null;
   return (
     <div className="settings-section">
@@ -420,14 +420,13 @@ function WorkSection({ title, note, count, empty, children }: { title: string; n
   );
 }
 
-/** One line, straight to the Inbox. Defaults to the project on screen; the user can clear it. */
+/** One line, straight to the Inbox. Defaults to the project on screen; the user can pick another or none. */
 export function QuickCapture({ state, projectId, session, onClose }: { state: AppState; projectId?: string; session?: { botId: string; sessionId: string }; onClose(): void }) {
   const [title, setTitle] = useState('');
   const [project, setProject] = useState(projectId);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const name = state.projects.find(p => p.id === project)?.name;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim() || saving) return;
@@ -443,9 +442,8 @@ export function QuickCapture({ state, projectId, session, onClose }: { state: Ap
             onChange={e => { setTitle(e.target.value); setError(''); }} />
         </div>
         <div className="quick-capture__foot">
-          {name
-            ? <span className="chip quick-capture__project">{name}<button type="button" aria-label={`Don't put it in ${name}`} onClick={() => { setProject(undefined); input.current?.focus(); }}><Icon name="close" size={10} /></button></span>
-            : <span className="text-tertiary">No project</span>}
+          <Select ariaLabel="Project" value={project ?? NO_PROJECT} options={projectOptions(state)} menuClassName="assignee-menu"
+            onChange={id => { setProject(id || undefined); input.current?.focus(); }} />
           <span className="text-tertiary">Goes to the Inbox. Enter to save, Esc to cancel.</span>
         </div>
         {error && <div className="confirm-dialog__error" role="alert">{error}</div>}
@@ -476,7 +474,7 @@ export function CaptureShortcutSetting({ settings }: { settings: Settings }) {
     <div className="settings-row">
       <span className="settings-row__stack">
         <span>Quick capture shortcut</span>
-        <span className="text-secondary">Works from any app: Relay comes forward with a box to note a thought, which waits in the Inbox on the Work page.</span>
+        <span className="text-secondary">Works from any app: Relay comes forward with a box to note a thought, which waits in the Inbox on the Tickets page.</span>
         {error && <span className="text-danger">{error}</span>}
       </span>
       <span className="settings-row__controls">

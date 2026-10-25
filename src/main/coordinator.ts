@@ -1689,7 +1689,7 @@ export class Coordinator implements AgentToolHost {
     });
     const inbox = tickets.filter(t => t.status === 'inbox').length;
     return [
-      `You keep the tickets (${user} reads them on the Work page and project pages to see where things stand when switching between work). Projects:`, ...overview,
+      `You keep the tickets (${user} reads them on the Tickets page and project pages to see where things stand when switching between work). Projects:`, ...overview,
       ...(inbox ? [`Inbox: ${inbox} ticket${inbox === 1 ? '' : 's'} waiting for ${user} to triage. Leave those to them.`] : []),
       "When work is planned, add tickets with manage_ticket and assign the best-fitting agent (pass dispatch: true to immediately queue the ticket for them, or hand it over with message_agent / handoff_task); mark tickets doing/blocked/done as they move, with a short note on where things stand. Keep titles short and outcome-focused, set type (story, bug, task) and priority when they aren't a normal task; check list_tickets before adding so you don't duplicate.",
     ].join('\n');

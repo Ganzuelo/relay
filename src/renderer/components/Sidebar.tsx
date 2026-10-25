@@ -6,8 +6,8 @@ import { BotAvatar } from './BotAvatar';
 import { UserAvatar } from './UserAvatar';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
-import { ProjectsSection } from './Projects';
-import { workCount } from './Tickets';
+import { NewProjectDialog, ProjectsSection } from './Projects';
+import { ticketsBadge } from './Tickets';
 import { SidebarSection } from './SidebarSection';
 import { agentProject, type ProjectTask } from '../../shared/projectActivity';
 import { activityOrder, sortSidebarAgents } from '../../shared/sidebarOrder';
@@ -41,14 +41,15 @@ interface Props {
   missingFolders: Set<string>;
   onOpenProject(id: string): void;
   onOpenTask(task: ProjectTask): void;
-  /** The Work view (tickets across projects) is open. */
-  workSelected: boolean;
-  onOpenWork(): void;
+  /** The Tickets page (tickets across projects) is open. */
+  ticketsSelected: boolean;
+  onOpenTickets(): void;
+  onNewTicket(): void;
 }
 
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask, workSelected, onOpenWork }: Props) {
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask, ticketsSelected, onOpenTickets, onNewTicket }: Props) {
   // Grok Bot: pinned agents sit in a compact tile grid (primary is auto-pinned); everyone else is a recency list.
   const primary = state.settings.primaryAgentId;
   const pins = state.settings.pinnedAgentIds ?? [];
@@ -56,6 +57,8 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Bot | null>(null);
+  const [adding, setAdding] = useState<HTMLElement | null>(null);
+  const [newProject, setNewProject] = useState(false);
   // While the pointer or keyboard focus is in the list (or a row menu is open), activity doesn't reorder it, so
   // the row about to be clicked stays put; pinning still applies at once. The held order is released on leave.
   const [pointerIn, setPointerIn] = useState(false);
@@ -113,11 +116,19 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
         <div className="sidebar__brand" role="img" aria-label="Relay">
           <span className="sidebar__logo"><Icon name="workflow" size={16} /></span>
         </div>
+        <TicketsButton state={state} selected={ticketsSelected} onOpen={onOpenTickets} />
         <NotificationBell state={state} onOpenBot={onSelect} />
         <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
+        <button className={'icon-button icon-button--ghost' + (adding ? ' is-active' : '')} aria-label="Add" title="Add" aria-haspopup="menu" aria-expanded={!!adding}
+          onClick={e => setAdding(adding ? null : e.currentTarget)}><Icon name="plus" size={18} /></button>
       </div>
+      {adding && <Menu anchor={adding} placement="below-end" onClose={() => setAdding(null)} items={[
+        { icon: 'bot', label: 'New agent', onSelect: onNewAgent },
+        { icon: 'circle-check', label: 'New ticket', onSelect: onNewTicket },
+        { icon: 'folder', label: 'New project', onSelect: () => setNewProject(true) },
+      ]} />}
+      {newProject && <NewProjectDialog onClose={() => setNewProject(false)} onCreated={id => { setNewProject(false); onOpenProject(id); }} />}
       <div className="sidebar__list">
-        <WorkLink state={state} selected={workSelected} onOpen={onOpenWork} />
         {pinnedBots.length > 0 && (
           <div className="pin-grid" role="group" aria-label="Pinned agents">
             {pinnedBots.map(bot => {
@@ -272,15 +283,14 @@ export function ProviderMark({ kind, size = 42 }: { kind: string; size?: number 
   );
 }
 
-/** Opens the Work view; the badge counts what needs the user plus what waits in the Inbox. */
-function WorkLink({ state, selected, onOpen }: { state: AppState; selected: boolean; onOpen(): void }) {
-  const count = workCount(state);
+/** Opens the Tickets page; the badge counts what needs the user plus what waits in the Inbox. */
+function TicketsButton({ state, selected, onOpen }: { state: AppState; selected: boolean; onOpen(): void }) {
+  const count = ticketsBadge(state);
   return (
-    <button className={'work-link' + (selected ? ' is-selected' : '')} onClick={onOpen} aria-current={selected ? 'page' : undefined}
-      aria-label={count ? `Work, ${count} need${count === 1 ? 's' : ''} you` : 'Work'}>
-      <Icon name="target" size={16} />
-      <span className="work-link__label">Work</span>
-      {count > 0 && <span className="work-link__count">{count}</span>}
+    <button className={'icon-button icon-button--ghost notification-bell' + (selected ? ' is-active' : '')} onClick={onOpen} aria-current={selected ? 'page' : undefined}
+      aria-label={count ? `Tickets, ${count} need${count === 1 ? 's' : ''} you` : 'Tickets'} title="Tickets">
+      <Icon name="circle-check" size={18} />
+      {count > 0 && <span className="notification-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
     </button>
   );
 }

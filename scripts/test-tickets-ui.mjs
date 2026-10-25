@@ -1,4 +1,4 @@
-// Drive the real ticket components (Work view, project Tickets, Inbox triage, quick capture, shortcut setting) in a
+// Drive the real ticket components (Tickets page, project Tickets, Inbox triage, quick capture, shortcut setting) in a
 // hidden Electron window with a stubbed preload API. Screenshots land in scratch/tickets-ui. No server/model calls.
 import { build } from 'vite';
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ try {
   fs.writeFileSync(path.join(dir, 'fixture.tsx'), `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import '../../src/renderer/styles/tokens.css'; import '../../src/renderer/styles/app.css';
-import {WorkView,ProjectTickets,QuickCapture,CaptureShortcutSetting,workCount} from '../../src/renderer/components/Tickets';
+import {TicketsPage,ProjectTickets,QuickCapture,CaptureShortcutSetting,ticketsBadge} from '../../src/renderer/components/Tickets';
 const calls=[]; const now=Date.now(), h=3600e3;
 const avatar={color:'blue',shape:'circle'};
 const bots=[{id:'b1',name:'Bea',label:'Frontend',status:'working',avatar,queue:[]},{id:'b2',name:'Cy',label:'Backend',status:'waiting',avatar,queue:[]},{id:'b3',name:'Dee',status:'idle',avatar,queue:[]}];
@@ -23,7 +23,7 @@ const projects=[{id:'p1',name:'Relay',path:'/code/relay',ticketPrefix:'REL',icon
   {id:'p2',name:'Site',path:'/code/site',ticketPrefix:'SIT',icon:'globe',color:'green',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1}];
 const t=(key,title,extra)=>({id:key.toLowerCase(),key,aliases:[],type:'task',title,notes:'',status:'todo',priority:'normal',labels:[],links:[],createdBy:'user',createdAt:now-5*h,updatedAt:now-2*h,updatedBy:'user',...extra});
 const tickets=[
-  t('REL-7','Sidebar badge for the Work view',{projectId:'p1',status:'doing',assigneeId:'b1',type:'story',notes:'Count = needs you + inbox. Layout done, wiring the count next.'}),
+  t('REL-7','Badge on the Tickets button',{projectId:'p1',status:'doing',assigneeId:'b1',type:'story',notes:'Count = needs you + inbox. Layout done, wiring the count next.'}),
   t('REL-9','Migrate project task lists',{projectId:'p1',status:'doing',assigneeId:'b2',priority:'high'}),
   t('REL-4','Codex sign-in loops on Linux',{projectId:'p1',status:'blocked',assigneeId:'b3',type:'bug',priority:'urgent',notes:'Needs a ChatGPT account without 2FA to reproduce.'}),
   t('RLY-3','Look at Linear-style keyboard shortcuts',{status:'inbox',createdAt:now-20*60e3}),
@@ -38,10 +38,10 @@ const state={projects,tickets,bots,messages:{},mcpConnections:[],settings:{userN
 const record=name=>async(...args)=>{calls.push([name,...args]);return {...tickets[0],key:'RLY-4'}};
 window.relay={updateTicket:record('updateTicket'),mergeTicket:record('mergeTicket'),removeTicket:record('removeTicket'),captureTicket:record('captureTicket'),
   addTicket:record('addTicket'),sendTicket:record('sendTicket'),setTicketPrefix:record('setTicketPrefix'),updateSettings:record('updateSettings'),onEvent:()=>()=>{}};
-window.__calls=calls; window.__count=workCount(state);
+window.__calls=calls; window.__count=ticketsBadge(state);
 const root=createRoot(document.getElementById('root'));
 window.__render=page=>root.render(<div className="app" style={{height:'100vh'}}><main className="main">{
-  page==='work'?<WorkView state={state} onOpenAgent={id=>calls.push(['openAgent',id])} onOpenProject={id=>calls.push(['openProject',id])} onCapture={()=>calls.push(['capture'])}/>
+  page==='work'?<TicketsPage state={state} onOpenAgent={id=>calls.push(['openAgent',id])} onOpenProject={id=>calls.push(['openProject',id])} onCapture={()=>calls.push(['capture'])}/>
   :page==='project'?<section className="project-page"><div className="project-page__content"><ProjectTickets state={state} project={projects.find(p=>p.id===window.__project)} onOpenAgent={()=>{}}/></div></section>
   :page==='capture'?<QuickCapture state={state} projectId="p1" onClose={()=>calls.push(['closed'])}/>
   :<div className="settings-card" style={{margin:40}}><CaptureShortcutSetting settings={state.settings}/></div>}</main></div>);
@@ -85,7 +85,7 @@ app.whenReady().then(async()=>{
     [...first.querySelectorAll('button')].find(b=>b.textContent.trim()==='Merge…').click();await wait(()=>document.querySelector('.menu'));
     const item=[...document.querySelectorAll('.menu [role=menuitem], .menu button')].find(b=>b.textContent.includes('RLY-1'));item.click();await delay();
     first.querySelector('[aria-label="Dismiss RLY-3"]').click();await delay();click('Delete it');await delay();
-    click('Capture');await delay();
+    click('New ticket');await delay();
     const edit=button('Edit REL-12: Document tickets in the README');edit.click();await wait(()=>document.querySelector('.todo-row.is-editing'));
     return window.__calls;`)});
   assert.deepEqual(calls.find(c=>c[0]==='updateTicket'),['updateTicket','sit-2',{status:'todo',type:'bug',priority:'normal'}],'accepting keeps its project');
@@ -104,17 +104,22 @@ app.whenReady().then(async()=>{
     const call=window.__calls.find(c=>c[0]==='setTicketPrefix');if(call[1]!=='p3'||call[2]!=='GDN')throw Error('Prefix call '+JSON.stringify(call));`)});
 
   const captured=await run(${page(`window.__render('capture');await wait(()=>document.querySelector('.quick-capture'));
-    if(!document.querySelector('.quick-capture__project').textContent.includes('Relay'))throw Error('Missing default project');
+    const picker=document.querySelector('.quick-capture [aria-label="Project"]');
+    if(picker.textContent.trim()!=='Relay')throw Error('Missing default project: '+picker.textContent);
     const field=document.querySelector('.quick-capture__field');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Call the bank about the card');field.dispatchEvent(new Event('input',{bubbles:true}));await delay();
     return null;`)});
   await shot('capture');
   const afterCapture=await run(${page(`
-    document.querySelector('.quick-capture__project button').click();await delay();
+    document.querySelector('.quick-capture [aria-label="Project"]').click();await wait(()=>document.querySelector('.menu'));
+    const names=[...document.querySelectorAll('.menu .menu__label')].map(l=>l.textContent);
+    if(names.join()!=='No project,Relay,Garden,Site')throw Error('Project choices: '+names.join());
+    [...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find(b=>b.textContent.includes('Site')).click();await delay();
+    if(document.querySelector('.quick-capture [aria-label="Project"]').textContent.trim()!=='Site')throw Error('Picked project not shown');
     document.querySelector('.quick-capture form').requestSubmit();await wait(()=>window.__calls.some(c=>c[0]==='closed'));
     return window.__calls;`)});
   const capture=afterCapture.find(c=>c[0]==='captureTicket');
-  assert.equal(capture[1],'Call the bank about the card'); assert.equal(capture[2]??null,null,'cleared project: no project');
+  assert.deepEqual(capture.slice(1,3),['Call the bank about the card','p2'],'any existing project can be picked');
 
   const shortcut=await run(${page(`window.__render('settings');await wait(()=>button('Change the quick capture shortcut'));
     const b=button('Change the quick capture shortcut');if(b.textContent!=='Ctrl+Shift+K')throw Error('Shortcut label '+b.textContent);
@@ -122,7 +127,7 @@ app.whenReady().then(async()=>{
     b.dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,altKey:true,bubbles:true}));await delay();
     return window.__calls.filter(c=>c[0]==='updateSettings');`)});
   assert.deepEqual(shortcut,[['updateSettings',{captureShortcut:'CommandOrControl+Alt+J'}]]);
-  console.log('PASS: Work view sections and order, Inbox accept/merge/dismiss, capture button, inline edit, project prefix chip and editor, quick capture default project and clearing, shortcut recording. Screenshots in scratch/tickets-ui.'); app.exit(0);
+  console.log('PASS: Tickets page sections and order, Inbox accept/merge/dismiss, New ticket button, inline edit, project prefix chip and editor, quick capture default project and project picker, shortcut recording. Screenshots in scratch/tickets-ui.'); app.exit(0);
  }catch(e){console.error(e);app.exit(1)}
 });
 `);
