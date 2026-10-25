@@ -10,6 +10,7 @@ try {
   fs.writeFileSync(path.join(dir, 'index.html'), `<div id="root"></div><script type="module" src="/${path.relative(process.cwd(), dir)}/fixture.tsx"></script>`);
   fs.writeFileSync(path.join(dir, 'fixture.tsx'), `
 import React from 'react'; import {createRoot} from 'react-dom/client';
+import '../../src/renderer/styles/tokens.css'; import '../../src/renderer/styles/app.css';
 import {NewProjectDialog,ProjectPage} from '../../src/renderer/components/Projects';
 import {McpCards} from '../../src/renderer/components/McpConnections';
 const calls=[]; const connection={id:'ssh-project',name:'Remote app',transport:'ssh',ssh:{host:'example.test'},enabled:true,status:'untested',hasCredentials:false,tools:[]};
@@ -38,7 +39,13 @@ app.whenReady().then(async()=>{
     const clickText=text=>{const el=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text||b.getAttribute('aria-label')===text);if(!el)throw Error('Missing button '+text);el.click()};
     const input=(label,value)=>{const el=document.querySelector('input[aria-label="'+label+'"]');if(!el)throw Error('Missing input '+label);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))};
     await wait(()=>document.querySelector('.project-drop__source'));
+    const fieldStyle=el=>{const s=getComputedStyle(el);return JSON.stringify(['height','fontSize','borderRadius','paddingLeft','paddingRight','backgroundColor','borderTopWidth'].map(k=>s[k]))};
+    const standardStyle=fieldStyle(document.querySelector('#project-name'));
+    if(getComputedStyle(document.querySelector('#project-name')).height!=='30px')throw Error('Project name must use the standard field height');
+    const checkFields=()=>{for(const el of document.querySelectorAll('[role="dialog"] input.field'))if(fieldStyle(el)!==standardStyle)throw Error('Inconsistent project field: '+(el.getAttribute('aria-label')||el.id))};
+    document.querySelector('.project-drop__source').click();await delay();clickText('GitHub');await wait(()=>document.querySelector('[aria-label="Repository"]'));checkFields();
     document.querySelector('.project-drop__source').click();await delay();clickText('Remote server (SSH)');await wait(()=>document.querySelector('[aria-label="SSH host"]'));
+    checkFields();
     const name=document.querySelector('#project-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(name,'Remote app');name.dispatchEvent(new Event('input',{bubbles:true}));await delay();
     input('SSH host','example.test');await delay();input('SSH username','josh');await delay();input('Remote project folder','~/srv/app');await delay();clickText('Create project');
     await wait(()=>document.body.textContent.includes('Confirm this server'));if(window.__calls.some(c=>c[0]==='createSshProject'))throw Error('Created before the host key was trusted');
@@ -52,7 +59,8 @@ app.whenReady().then(async()=>{
     if([...document.querySelectorAll('.project-page__actions button')].some(b=>b.textContent.includes('Test connection')))throw Error('Test connection should live in Edit project');
     await wait(()=>window.__calls.filter(c=>c[0]==='testMcpConnection').length===2);
     clickText('Edit project');await wait(()=>document.querySelector('input[aria-label="Project location"]'));
-    clickText('Test connection');await wait(()=>document.body.textContent.includes('Connected · /srv/app'));
+    checkFields();
+    clickText('Test connection');await wait(()=>document.querySelector('.project-dialog__test.is-ok')?.textContent.trim()==='Connected');
     await wait(()=>window.__calls.filter(c=>c[0]==='testMcpConnection').length===3);
     if(document.querySelector('[aria-label="SSH host"]').value!=='example.test')throw Error('SSH host not prefilled');
     input('SSH host','changed.test');await delay();input('SSH username','deploy');await delay();input('SSH port','2222');await delay();input('SSH identity file','~/.ssh/deploy');await delay();

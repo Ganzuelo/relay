@@ -355,7 +355,7 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
       validateRemote();
       const check = await api().checkSshProject(server, folder);
       if ('hostKey' in check) { setAfterTrust('test'); setHostKey(check.hostKey); return; }
-      setTested({ ok: true, text: `Connected · ${check.path}` });
+      setTested({ ok: true, text: `Connected to ${check.path}` });
       if (!serverChanged && check.path === project.path) void api().testMcpConnection(connection!.id).catch(() => {});
     }
     catch (e) { setTested({ ok: false, text: cleanError(e) }); } finally { setTesting(false); }
@@ -375,10 +375,17 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
     {hostKey && <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>}
     {!project.location && <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
     <p className="settings-section__note">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
-    {tested && <p className={'project-dialog__tested' + (tested.ok ? ' is-ok' : ' is-error')} role={tested.ok ? 'status' : 'alert'}><Icon name={tested.ok ? 'circle-check' : 'circle-alert'} size={14} />{tested.text}</p>}
+    {tested && !tested.ok && <p className="confirm-dialog__error" role="alert">{tested.text}</p>}
     {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
     <div className="confirm-dialog__actions">
-      {project.location && <button className="pill-button project-dialog__test" disabled={saving || testing || !connection} onClick={() => void test()}><Icon name="plug-zap" size={14} />{testing ? 'Testing…' : 'Test connection'}</button>}
+      {project.location && (
+        // The button reports its own result; edits to the server or folder reset it.
+        <button className={'pill-button project-dialog__test' + (tested ? (tested.ok ? ' is-ok' : ' is-error') : '') + (testing ? ' is-busy' : '')} disabled={saving || testing || !connection}
+          title={tested?.ok ? tested.text : undefined} aria-live="polite" onClick={() => void test()}>
+          <Icon name={testing ? 'refresh-cw' : tested ? (tested.ok ? 'circle-check' : 'circle-alert') : 'plug-zap'} size={14} />
+          {testing ? 'Testing…' : tested ? (tested.ok ? 'Connected' : 'Failed') : 'Test connection'}
+        </button>
+      )}
       <button className="pill-button" onClick={onClose}>Cancel</button><button className="pill-button pill-button--primary" disabled={saving || !name.trim() || !folder.trim()} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</button>
     </div>
   </Modal>;
@@ -549,9 +556,9 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
       </div>
 
       <label className="project-create__label" htmlFor="project-name">Project name</label>
-      <div className={'project-name' + (errors.name ? ' is-invalid' : '')}>
+      <div className="project-name">
         <ProjectTile project={form} size={28} label="Choose icon and color" expanded={!!styling} onClick={e => setStyling(styling ? null : e.currentTarget)} />
-        <input id="project-name" className="project-name__input" value={form.name} maxLength={40} autoFocus aria-invalid={!!errors.name} placeholder="Project name" spellCheck={false}
+        <input id="project-name" className={'field project-name__input' + (errors.name ? ' is-invalid' : '')} value={form.name} maxLength={40} autoFocus aria-invalid={!!errors.name} placeholder="Project name" spellCheck={false}
           onChange={e => { set({ name: e.target.value }); setNameEdited(true); setErrors(x => ({ ...x, name: nameProblem(e.target.value) || undefined })); }}
           onKeyDown={e => { if (e.key === 'Enter' && !saving) void create(); }} />
       </div>
