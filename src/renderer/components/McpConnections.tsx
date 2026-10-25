@@ -73,6 +73,16 @@ function HostKeyPrompt({ connection }: { connection: McpConnection }) {
   return <HostKeyConfirm scan={scan} busy={trusting} error={error} onTrust={trust} />;
 }
 
+const BADGE_ICONS = { success: 'circle-check', warn: 'circle-alert', danger: 'circle-alert', neutral: 'plug' } as const;
+/** A compact status mark for headers: a green check when connected, with the details in its tooltip. */
+export function ConnectionBadge({ connection: c }: { connection: McpConnection }) {
+  const tone = c.status === 'connecting' ? 'neutral' : statusTone(c);
+  const label = statusText(c) + (c.detail && c.status !== 'connected' ? ` · ${c.detail}` : '');
+  return <span className={'connection-badge is-' + tone + (c.status === 'connecting' ? ' is-busy' : '')} role="img" aria-label={label} title={label}>
+    <Icon name={c.status === 'connecting' ? 'refresh-cw' : BADGE_ICONS[tone]} size={16} />
+  </span>;
+}
+
 function ConnectionStatus({ connection: c }: { connection: McpConnection }) {
   const detail = c.status !== 'connected' ? c.detail : undefined;
   const unknownHost = c.transport === 'ssh' && c.status === 'error' && isUnknownHostKey(detail);
@@ -249,9 +259,10 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
   </>;
 }
 
-export function ConnectionAccess({ state, connection, busy, perform }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform }) {
+/** `problemsOnly` hides the status when there is nothing to act on, for pages that show a ConnectionBadge instead. */
+export function ConnectionAccess({ state, connection, busy, perform, problemsOnly }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform; problemsOnly?: boolean }) {
   return <>
-    <ConnectionStatus connection={connection} />
+    {(!problemsOnly || ['warn', 'danger'].includes(statusTone(connection))) && <ConnectionStatus connection={connection} />}
     <h3 className="detail-group-title">Agent access</h3><p className="settings-section__note">{connection.transport === 'ssh' ? 'Choose which agents can run commands on this server. Every command asks for approval, including for Auto agents. Read-only agents cannot run SSH shell commands.' : 'Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.'}</p>
     <div className="settings-card">{state.bots.map(bot => {
       const supported = bot.runtime === 'codex' || bot.runtime === 'claude-code' || (['openai', 'anthropic'].includes(bot.runtime) && (state.providers[bot.runtime as 'openai' | 'anthropic'].authMode ?? 'account') === 'account');

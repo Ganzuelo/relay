@@ -48,8 +48,12 @@ app.whenReady().then(async()=>{
     window.__render('project');await wait(()=>document.querySelector('[aria-label="Remote project connection"]'));
     if([...document.querySelectorAll('button')].some(b=>b.textContent.includes('Open folder')))throw Error('Remote page exposes local folder action');
     if(!document.querySelector('.project-page__host[title^="example.test"]')||document.querySelector('.project-page__path-text').textContent!=='/srv/app')throw Error('Missing remote location');
-    clickText('Test connection');await wait(()=>window.__calls.some(c=>c[0]==='testMcpConnection'));
+    if(!document.querySelector('.connection-badge'))throw Error('Missing connection status badge');
+    if([...document.querySelectorAll('.project-page__actions button')].some(b=>b.textContent.includes('Test connection')))throw Error('Test connection should live in Edit project');
+    await wait(()=>window.__calls.filter(c=>c[0]==='testMcpConnection').length===2);
     clickText('Edit project');await wait(()=>document.querySelector('input[aria-label="Project location"]'));
+    clickText('Test connection');await wait(()=>document.body.textContent.includes('Connected · /srv/app'));
+    await wait(()=>window.__calls.filter(c=>c[0]==='testMcpConnection').length===3);
     if(document.querySelector('[aria-label="SSH host"]').value!=='example.test')throw Error('SSH host not prefilled');
     input('SSH host','changed.test');await delay();input('SSH username','deploy');await delay();input('SSH port','2222');await delay();input('SSH identity file','~/.ssh/deploy');await delay();
     input('Project location','/srv/moved-app');await delay();clickText('Save');
@@ -62,7 +66,7 @@ app.whenReady().then(async()=>{
   assert.equal(result.createCalls.find(c=>c[0]==='trustSshServer')[2],'SHA256:'+'A'.repeat(43));
   const call=result.createCalls.find(c=>c[0]==='createSshProject'); assert.equal(call[1].path,'/home/josh/srv/app');assert.equal(call[2].host,'example.test');assert.equal(call[2].username,'josh');
   assert.equal(result.calls.some(c=>c[0]==='chooseDirectory'||c[0]==='createProject'),false);
-  assert.deepEqual(result.calls.filter(c=>c[0]==='testMcpConnection').map(c=>c[1]),['ssh-project','ssh-project','ssh-project'],'Verified after create, on Test connection, and after editing');
+  assert.deepEqual(result.calls.filter(c=>c[0]==='testMcpConnection').map(c=>c[1]),['ssh-project','ssh-project','ssh-project','ssh-project'],'Verified after create, when the untested page opens, from Edit project, and after saving');
   const saved=result.calls.find(c=>c[0]==='saveMcpConnection');assert.equal(saved[2],'ssh-project');assert.equal(saved[1].enabled,true);assert.deepEqual(saved[1].ssh,{host:'changed.test',username:'deploy',port:2222,identityFile:'~/.ssh/deploy'});
   assert.deepEqual(result.calls.find(c=>c[0]==='updateProject'),['updateProject','p1',{name:'Remote app',path:'/srv/moved-app'}]);
   console.log('PASS: Projects location picker, inline SSH fields, remote project creation, remote page testing, no local folder actions, and SSH projects hidden from Extensions.'); app.exit(0);

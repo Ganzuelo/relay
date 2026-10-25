@@ -1134,6 +1134,17 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .git-section__repo svg { flex: none; }
 .project-page__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .project-page__actions { align-items: center; }
+.connection-badge { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; color: var(--sand-icon-secondary); cursor: help; }
+.connection-badge.is-success { color: var(--sand-icon-success-primary); }
+.connection-badge.is-warn { color: var(--sand-icon-warn-primary); }
+.connection-badge.is-danger { color: var(--sand-icon-danger-primary); }
+.connection-badge.is-busy svg { animation: connection-spin 1s linear infinite; }
+@keyframes connection-spin { to { transform: rotate(360deg); } }
+.project-dialog__test { margin-right: auto; }
+.project-dialog__tested { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.project-dialog__tested svg { flex: none; margin-top: 2px; }
+.project-dialog__tested.is-ok { color: var(--sand-text-success-primary); }
+.project-dialog__tested.is-error { color: var(--sand-text-danger-primary); }
 .project-page__actions .pill-button.is-empty, .project-page__actions .icon-button.is-empty { color: var(--sand-text-secondary); }
 .project-instructions { width: min(560px, calc(100vw - 32px)); }
 .project-instructions__lede { margin: 0; font-size: 13px; line-height: 18px; }

@@ -12,7 +12,7 @@ import { SidebarSection } from './SidebarSection';
 import { ProjectDocs, ProjectGitSection, useProjectGit } from './ProjectPanels';
 import { ProjectTickets } from './Tickets';
 import { SshFields, type SshServer } from './SshFields';
-import { ConnectionAccess, HostKeyConfirm } from './McpConnections';
+import { ConnectionAccess, ConnectionBadge, HostKeyConfirm } from './McpConnections';
 
 const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
   { value: 'ask', label: 'Ask first' },
@@ -317,45 +317,70 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [hostKey, setHostKey] = useState<{ host: string; keys: SshHostKey[] } | null>(null);
+  // Which action resumes once the user trusts a new server.
+  const [afterTrust, setAfterTrust] = useState<'save' | 'test'>('save');
+  const [testing, setTesting] = useState(false);
+  const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null);
+  const serverChanged = !!connection && JSON.stringify(server) !== JSON.stringify(connection.ssh);
+  const validateRemote = () => {
+    if (!connection) throw new Error('The SSH connection for this project is unavailable.');
+    if (!server.host.trim()) throw new Error('Enter the remote server host.');
+    if (server.port !== undefined && (!Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) throw new Error('Enter an SSH port between 1 and 65535.');
+    if (!/^(\/|~\/|~$)/.test(folder.trim())) throw new Error('Enter a remote folder, such as ~/projects/app or /srv/app.');
+  };
   const save = async () => {
     setSaving(true); setError(''); setHostKey(null);
     try {
       let path = folder;
       if (project.location) {
-        if (!connection) throw new Error('The SSH connection for this project is unavailable.');
-        if (!server.host.trim()) throw new Error('Enter the remote server host.');
-        if (server.port !== undefined && (!Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) throw new Error('Enter an SSH port between 1 and 65535.');
-        if (!/^(\/|~\/|~$)/.test(folder.trim())) throw new Error('Enter a remote folder, such as ~/projects/app or /srv/app.');
-        const serverChanged = JSON.stringify(server) !== JSON.stringify(connection.ssh);
+        validateRemote();
         // A new server or folder is checked on the server first, so a typo never gets saved.
         if (serverChanged || folder !== project.path) {
           const check = await api().checkSshProject(server, folder);
-          if ('hostKey' in check) { setHostKey(check.hostKey); return; }
+          if ('hostKey' in check) { setAfterTrust('save'); setHostKey(check.hostKey); return; }
           path = check.path;
         }
-        if (serverChanged) await api().saveMcpConnection({ ...connection, ssh: server }, connection.id);
+        if (serverChanged) await api().saveMcpConnection({ ...connection!, ssh: server }, connection!.id);
       }
       await api().updateProject(project.id, { name, path });
-      if (project.location && connection && (path !== project.path || JSON.stringify(server) !== JSON.stringify(connection.ssh))) void api().testMcpConnection(connection.id).catch(() => {});
+      if (project.location && connection && (path !== project.path || serverChanged)) void api().testMcpConnection(connection.id).catch(() => {});
       onClose();
     }
     catch (e) { setError(cleanError(e)); } finally { setSaving(false); }
   };
+  /** Tests the details as typed, saved or not; when they match what's saved, the project's status updates too. */
+  const test = async () => {
+    setTesting(true); setTested(null); setError(''); setHostKey(null);
+    try {
+      validateRemote();
+      const check = await api().checkSshProject(server, folder);
+      if ('hostKey' in check) { setAfterTrust('test'); setHostKey(check.hostKey); return; }
+      setTested({ ok: true, text: `Connected · ${check.path}` });
+      if (!serverChanged && check.path === project.path) void api().testMcpConnection(connection!.id).catch(() => {});
+    }
+    catch (e) { setTested({ ok: false, text: cleanError(e) }); } finally { setTesting(false); }
+  };
   const trustServer = async (fingerprint: string) => {
     setSaving(true); setError('');
     try { await api().trustSshServer(server, fingerprint); setHostKey(null); } catch (e) { setError(cleanError(e)); setSaving(false); return; }
-    await save();
+    setSaving(false);
+    await (afterTrust === 'test' ? test() : save());
   };
+  const edited = (apply: () => void) => { apply(); setHostKey(null); setTested(null); };
   return <Modal className="confirm-dialog project-dialog" onClose={onClose} ariaLabel="Edit project">
     <h2 className="confirm-dialog__title">Edit project</h2>
-    <label>Project name<input className="field" aria-label="Project name" value={name} maxLength={40} onChange={e => setName(e.target.value)} /></label>
-    {project.location && <SshFields value={server} onChange={next => { setServer(next); setHostKey(null); }} disabled={saving || !connection} />}
-    <label>{project.location ? 'Remote folder' : 'Project folder'}<input className="field" aria-label="Project location" value={folder} placeholder={project.location ? '~/projects/app' : undefined} onChange={e => setFolder(e.target.value)} /></label>
+    <label className="role-field">Project name<input className="field" aria-label="Project name" value={name} maxLength={40} onChange={e => setName(e.target.value)} /></label>
+    {project.location && <SshFields value={server} onChange={next => edited(() => setServer(next))} disabled={saving || !connection} />}
+    <label className="role-field">{project.location ? 'Remote folder' : 'Project folder'}<input className="field" aria-label="Project location" value={folder} placeholder={project.location ? '~/projects/app' : undefined} onChange={e => { const value = e.target.value; edited(() => setFolder(value)); }} /></label>
     {hostKey && <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>}
     {!project.location && <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
-    <p className="text-secondary">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
+    <p className="settings-section__note">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
+    {tested && <p className={'project-dialog__tested' + (tested.ok ? ' is-ok' : ' is-error')} role={tested.ok ? 'status' : 'alert'}><Icon name={tested.ok ? 'circle-check' : 'circle-alert'} size={14} />{tested.text}</p>}
     {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
-    <div className="confirm-dialog__actions"><button className="pill-button" onClick={onClose}>Cancel</button><button className="pill-button pill-button--primary" disabled={saving || !name.trim() || !folder.trim()} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</button></div>
+    <div className="confirm-dialog__actions">
+      {project.location && <button className="pill-button project-dialog__test" disabled={saving || testing || !connection} onClick={() => void test()}><Icon name="plug-zap" size={14} />{testing ? 'Testing…' : 'Test connection'}</button>}
+      <button className="pill-button" onClick={onClose}>Cancel</button><button className="pill-button pill-button--primary" disabled={saving || !name.trim() || !folder.trim()} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</button>
+    </div>
   </Modal>;
 }
 
@@ -650,6 +675,8 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(cleanError(e)); } finally { setBusy(false); } };
   const sshTarget = connection?.ssh ? `${connection.ssh.username ? connection.ssh.username + '@' : ''}${connection.ssh.host}` : 'Remote server';
   useEffect(() => { setError(''); }, [project.id]);
+  // The header badge should show a real result, so an untested connection is checked once when its page opens.
+  useEffect(() => { if (connection?.status === 'untested' && connection.enabled) void api().testMcpConnection(connection.id).catch(() => {}); }, [connection?.id]);
 
   const update = (patch: ProjectPatch) =>
     api().updateProject(project.id, patch).then(() => { setError(''); return true; }, e => { setError(cleanError(e)); return false; });
@@ -677,9 +704,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
               <Icon name="file-text" size={14} />
             </button>
             {remote ? (
-              <button className="pill-button pill-button--small" disabled={busy || !connection} onClick={() => void perform(() => api().testMcpConnection(connection!.id).catch(() => { /* shown in the connection status */ }))}>
-                <Icon name="plug-zap" size={14} />{busy ? 'Testing…' : 'Test connection'}
-              </button>
+              connection && <ConnectionBadge connection={connection} />
             ) : folderMissing ? (
               <>
                 <button className="pill-button pill-button--small" onClick={locate}>Locate folder…</button>
@@ -695,7 +720,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
         {error && <Callout tone="danger" title="Something went wrong"><p>{error}</p></Callout>}
 
         {remote && <section className="settings-section project-page__remote" aria-label="Remote project connection">
-          {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>}
+          {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} problemsOnly /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>}
         </section>}
         {!remote && !folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
         <ProjectTickets state={state} project={project} onOpenAgent={onOpenAgent} />
