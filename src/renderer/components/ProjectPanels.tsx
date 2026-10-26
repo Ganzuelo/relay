@@ -69,7 +69,7 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
     </div>
   );
   if (!git) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">Reading Git…</div></div></div>;
-  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">This folder isn’t a Git repository.</div></div></div>;
+  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.'}</div></div></div>;
   if (git.error) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row"><span className="confirm-dialog__error">{git.error}</span></div></div></div>;
 
   const last = git.recent[0];

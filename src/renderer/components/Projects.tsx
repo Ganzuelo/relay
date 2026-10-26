@@ -677,7 +677,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
   const [editingLocation, setEditingLocation] = useState(false);
   const remote = project.location?.type === 'ssh';
   const connection = remote ? state.mcpConnections.find(c => c.id === project.location!.connectionId) : undefined;
-  const git = useProjectGit(project.id, folderMissing || remote);
+  const git = useProjectGit(project.id, folderMissing);
   const [busy, setBusy] = useState(false);
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(cleanError(e)); } finally { setBusy(false); } };
   const sshTarget = connection?.ssh ? `${connection.ssh.username ? connection.ssh.username + '@' : ''}${connection.ssh.host}` : 'Remote server';
@@ -729,7 +729,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
         {remote && <section className="settings-section project-page__remote" aria-label="Remote project connection">
           {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} problemsOnly /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>}
         </section>}
-        {!remote && !folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
+        {!folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
         <ProjectTickets state={state} project={project} onOpenAgent={onOpenAgent} />
         {!remote && <ProjectDocs project={project} folderMissing={folderMissing} />}
 

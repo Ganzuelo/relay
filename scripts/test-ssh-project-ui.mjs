@@ -16,7 +16,7 @@ import {McpCards} from '../../src/renderer/components/McpConnections';
 const calls=[]; const connection={id:'ssh-project',name:'Remote app',transport:'ssh',ssh:{host:'example.test'},enabled:true,status:'untested',hasCredentials:false,tools:[]};
 const project={id:'p1',name:'Remote app',path:'/srv/app',location:{type:'ssh',connectionId:connection.id},icon:'folder',color:'blue',instructions:'',instructionFilePolicy:'ask',createdAt:1,lastActivityAt:1};
 const state={projects:[project],tickets:[],bots:[],mcpConnections:[connection],messages:{},providers:{}};
-window.relay={saveMcpConnection:async(input,id)=>{calls.push(['saveMcpConnection',input,id]);return {...input,id}},updateProject:async(id,patch)=>{calls.push(['updateProject',id,patch]);return {...project,...patch}},chooseDirectory:async()=>{calls.push(['chooseDirectory']);return '/local/app'},createSshProject:async(input,server)=>{calls.push(['createSshProject',input,server]);return project},createProject:async(input)=>{calls.push(['createProject',input]);return {...project,location:undefined}},testMcpConnection:async(id)=>{calls.push(['testMcpConnection',id])},checkSshProject:async(server,folder)=>{calls.push(['checkSshProject',server,folder]);return window.__trusted?{path:folder.replace(/^~/,'/home/josh')}:{hostKey:{host:server.host,keys:[{type:'ssh-ed25519',label:'ED25519',fingerprint:'SHA256:'+'A'.repeat(43)}]}}},trustSshServer:async(server,fp)=>{calls.push(['trustSshServer',server,fp]);window.__trusted=true}};
+window.relay={projectGit:async(id)=>{calls.push(['projectGit',id]);return {repo:true,current:'main',base:'main',uncommitted:2,branches:[{name:'main',current:true,relayTask:false,last:{hash:'abc1234',subject:'Remote commit',author:'Dev',at:1}}],branchCount:1,recent:[]}},saveMcpConnection:async(input,id)=>{calls.push(['saveMcpConnection',input,id]);return {...input,id}},updateProject:async(id,patch)=>{calls.push(['updateProject',id,patch]);return {...project,...patch}},chooseDirectory:async()=>{calls.push(['chooseDirectory']);return '/local/app'},createSshProject:async(input,server)=>{calls.push(['createSshProject',input,server]);return project},createProject:async(input)=>{calls.push(['createProject',input]);return {...project,location:undefined}},testMcpConnection:async(id)=>{calls.push(['testMcpConnection',id])},checkSshProject:async(server,folder)=>{calls.push(['checkSshProject',server,folder]);return window.__trusted?{path:folder.replace(/^~/,'/home/josh')}:{hostKey:{host:server.host,keys:[{type:'ssh-ed25519',label:'ED25519',fingerprint:'SHA256:'+'A'.repeat(43)}]}}},trustSshServer:async(server,fp)=>{calls.push(['trustSshServer',server,fp]);window.__trusted=true}};
 window.__calls=calls; const root=createRoot(document.getElementById('root'));
 window.__render=(page)=>root.render(page==='project'?<ProjectPage state={state} project={project} folderMissing={false} onOpenTask={()=>{}} onOpenAgent={()=>{}}/>:page==='extensions'?<McpCards state={state} query="" onOpen={()=>{}}/>:<NewProjectDialog onClose={()=>{}} onCreated={id=>calls.push(['created',id])}/>);
 window.__render('create');
@@ -53,6 +53,7 @@ app.whenReady().then(async()=>{
     await wait(()=>window.__calls.some(c=>c[0]==='created'));
     const createCalls=[...window.__calls];
     window.__render('project');await wait(()=>document.querySelector('[aria-label="Remote project connection"]'));
+    await wait(()=>document.body.textContent.includes('2 uncommitted changes'));if(!window.__calls.some(c=>c[0]==='projectGit'&&c[1]==='p1'))throw Error('Remote page did not read Git');
     if([...document.querySelectorAll('button')].some(b=>b.textContent.includes('Open folder')))throw Error('Remote page exposes local folder action');
     if(!document.querySelector('.project-page__host[title^="example.test"]')||document.querySelector('.project-page__path-text').textContent!=='/srv/app')throw Error('Missing remote location');
     if(!document.querySelector('.connection-badge'))throw Error('Missing connection status badge');
@@ -77,7 +78,7 @@ app.whenReady().then(async()=>{
   assert.deepEqual(result.calls.filter(c=>c[0]==='testMcpConnection').map(c=>c[1]),['ssh-project','ssh-project','ssh-project','ssh-project'],'Verified after create, when the untested page opens, from Edit project, and after saving');
   const saved=result.calls.find(c=>c[0]==='saveMcpConnection');assert.equal(saved[2],'ssh-project');assert.equal(saved[1].enabled,true);assert.deepEqual(saved[1].ssh,{host:'changed.test',username:'deploy',port:2222,identityFile:'~/.ssh/deploy'});
   assert.deepEqual(result.calls.find(c=>c[0]==='updateProject'),['updateProject','p1',{name:'Remote app',path:'/srv/moved-app'}]);
-  console.log('PASS: Projects location picker, inline SSH fields, remote project creation, remote page testing, no local folder actions, and SSH projects hidden from Extensions.'); app.exit(0);
+  console.log('PASS: Projects location picker, inline SSH fields, remote project creation, remote page testing, remote Git status, no local folder actions, and SSH projects hidden from Extensions.'); app.exit(0);
  }catch(e){console.error(e);app.exit(1)}
 });
 `);

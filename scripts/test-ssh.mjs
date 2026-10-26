@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 fs.mkdirSync('scratch', { recursive: true });
 const dir = fs.mkdtempSync(path.resolve('scratch', 'ssh-test-'));
 globalThis.__sshProfile = dir;
@@ -113,9 +114,12 @@ try {
   assert.throws(() => projects.localPath(remote.id), /SSH server/);
   assert.deepEqual(projects.docs(remote.id), []);
   assert.throws(() => projects.docPath(remote.id, 'README.md'), /SSH server/);
-  assert.match((await projects.gitOverview(remote.id)).error, /Remote Git/);
-  await assert.rejects(projects.branchCommits(remote.id, 'main'), /SSH server/);
-  await assert.rejects(projects.uncommittedChanges(remote.id), /SSH server/);
+  count = globalThis.__sshSpawns.length;
+  assert.match((await projects.gitOverview(remote.id)).error, /\/srv\/not-on-this-computer wasn’t found on the server/);
+  assert.equal(globalThis.__sshSpawns.length, count + 1, 'The Git overview is one SSH call');
+  await assert.rejects(projects.branchCommits(remote.id, 'main'), /wasn’t found on the server/);
+  await assert.rejects(projects.uncommittedChanges(remote.id), /wasn’t found on the server/);
+  await assert.rejects(projects.branchCommits(remote.id, '--output=x'), /Invalid branch/);
   await assert.rejects(projects.prepare(remote.id, 'task', false), /SSH server/);
   const connectionCount = state.mcpConnections.length;
   await assert.rejects(createSshProject(projects, service, { ...projectInput, name: 'Duplicate folder' }, server), /already been added/);
@@ -123,6 +127,43 @@ try {
   await assert.rejects(createSshProject(projects, service, { ...projectInput, name: 'Invalid remote', path: 'relative/path' }, server), /absolute remote folder/);
   assert.equal(state.mcpConnections.length, connectionCount);
   // Use a local fake-remote directory to exercise the actual command runner's cwd default.
+  await projects.update(remote.id, { path: cwd });
+  // scratch/ is inside this checkout, so the plain-folder case needs a folder outside any repository.
+  const plain = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(), 'relay-plain-'));
+  try {
+    await projects.update(remote.id, { path: plain });
+    assert.equal((await projects.gitOverview(remote.id)).repo, false, 'A plain server folder is not a repository');
+    await assert.rejects(projects.uncommittedChanges(remote.id), /isn’t a Git repository/);
+  } finally { fs.rmSync(plain, { recursive: true, force: true }); }
+  // Remote Git over the fake SSH: branches, ahead/behind against main, uncommitted files, recent commits and origin.
+  const repo = path.join(dir, "remote repo's folder");
+  const run = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=Remote Dev', '-c', 'user.email=dev@example.test', ...args], { encoding: 'utf8' });
+  fs.mkdirSync(repo); run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a'); run('add', '.'); run('commit', '-qm', 'First on main');
+  run('checkout', '-qb', 'feature/x'); fs.writeFileSync(path.join(repo, 'b.txt'), 'b'); run('add', '.'); run('commit', '-qm', 'Feature work');
+  run('checkout', '-q', 'main'); fs.writeFileSync(path.join(repo, 'c.txt'), 'c'); run('add', '.'); run('commit', '-qm', '@@relay:origin');
+  run('checkout', '-q', 'feature/x'); run('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'changed'); fs.writeFileSync(path.join(repo, 'new file.txt'), 'n');
+  await projects.update(remote.id, { path: repo });
+  count = globalThis.__sshSpawns.length;
+  const overview = await projects.gitOverview(remote.id);
+  assert.equal(globalThis.__sshSpawns.length, count + 1, 'The Git overview is one SSH call');
+  assert.equal(overview.error, undefined);
+  assert.equal(overview.repo, true); assert.equal(overview.current, 'feature/x'); assert.equal(overview.base, 'main');
+  assert.equal(overview.uncommitted, 2); assert.equal(overview.branchCount, 2);
+  assert.deepEqual(overview.remote, { url: 'https://github.com/acme/widgets', label: 'acme/widgets', github: true });
+  const feature = overview.branches.find(b => b.name === 'feature/x');
+  assert.equal(feature.current, true); assert.equal(feature.ahead, 1); assert.equal(feature.behind, 1); assert.equal(feature.last.subject, 'Feature work');
+  assert.equal(overview.branches.find(b => b.name === 'main').ahead, undefined);
+  assert.deepEqual(overview.recent.map(c => c.subject), ['Feature work', 'First on main']);
+  assert.equal(overview.recent[0].author, 'Remote Dev'); assert.ok(overview.recent[0].at > 0);
+  assert.deepEqual((await projects.branchCommits(remote.id, 'feature/x')).map(c => c.subject), ['Feature work']);
+  assert.deepEqual((await projects.branchCommits(remote.id, 'main')).map(c => c.subject), ['@@relay:origin', 'First on main']);
+  await assert.rejects(projects.branchCommits(remote.id, 'gone'), /no branch gone any more/);
+  const changes = await projects.uncommittedChanges(remote.id);
+  assert.equal(changes.total, 2);
+  assert.deepEqual(changes.changes.map(c => [c.path, c.kind]).sort(), [['a.txt', 'modified'], ['new file.txt', 'untracked']]);
+  assert.equal(fs.existsSync(path.join(repo, '.git', 'index.lock')), false);
   await projects.update(remote.id, { path: cwd });
   service.setAccess(bot.id, remote.location.connectionId, true);
   const app = service.listApps(bot.id).find(a => a.id === remote.location.connectionId);
@@ -169,7 +210,7 @@ try {
     await assert.rejects(checkSshProject(server, '/no/such/folder'), err => !/Did you mean/.test(err.message));
     await assert.rejects(checkSshProject(server, 'Projects/app'), /Enter a remote folder/);
   } finally { process.env.HOME = oldHome; }
-  console.log('PASS: SSH execution, access/approval/cancel controls, remote project creation and rollback, local-filesystem guards, remote folder defaults, connection test, host key trust helpers, setup folder check, rename preservation, cleanup, mutation guard and shutdown.');
+  console.log('PASS: SSH execution, access/approval/cancel controls, remote project creation and rollback, remote Git overview/branches/changes, local-filesystem guards, remote folder defaults, connection test, host key trust helpers, setup folder check, rename preservation, cleanup, mutation guard and shutdown.');
 } finally {
   await service?.close(); fs.rmSync(dir, { recursive: true, force: true });
   delete globalThis.__sshProfile; delete globalThis.__sshSpawns; delete globalThis.__sshFixture; delete process.env.RELAY_SSH_TEST_SECRET;

@@ -6,6 +6,8 @@ import os from 'node:os';
 import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
 import { isAvatarColor, LEGACY_PROJECT_TINTS } from '../shared/types';
 import { comparablePath, realFolderPath } from './paths';
+import { quote, runSsh } from './ssh';
+import { isUnknownHostKey } from './sshHostKeys';
 
 /** Fills sidebar fields that projects saved before them don't have. */
 export function withProjectDefaults(project: Project): Project {
@@ -151,9 +153,77 @@ function findDocs(root: string): ProjectDoc[] {
   return found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_DOCS);
 }
 
+const parseCommits = (out: string): GitCommit[] =>
+  out.split('\n').filter(Boolean).map(line => { const [hash, subject, author, at] = line.split(SEP); return { hash, subject, author, at: Number(at) * 1000 }; });
+
 async function commits(folder: string, range: string[]): Promise<GitCommit[]> {
-  const out = await git(folder, ['log', `--format=%h${SEP}%s${SEP}%an${SEP}%ct`, ...range, '--']);
-  return out.split('\n').filter(Boolean).map(line => { const [hash, subject, author, at] = line.split(SEP); return { hash, subject, author, at: Number(at) * 1000 }; });
+  return parseCommits(await git(folder, ['log', `--format=%h${SEP}%s${SEP}%an${SEP}%ct`, ...range, '--']));
+}
+
+/** `git status --porcelain=v2 -z` output as changes (paths are repository-relative). */
+function parseStatus(out: string): GitChange[] {
+  const parts = out.split('\0');
+  const changes: GitChange[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (entry.startsWith('? ')) { changes.push({ path: entry.slice(2), kind: 'untracked', staged: false }); continue; }
+    const fields = entry.split(' ');
+    const xy = fields[1] ?? '';
+    const staged = xy[0] !== '.';
+    if (entry.startsWith('1 ')) {
+      changes.push({ path: fields.slice(8).join(' '), kind: xy.includes('D') ? 'deleted' : xy.includes('A') ? 'added' : 'modified', staged });
+    } else if (entry.startsWith('2 ')) {
+      changes.push({ path: fields.slice(9).join(' '), from: parts[++i], kind: 'renamed', staged });
+    } else if (entry.startsWith('u ')) {
+      changes.push({ path: fields.slice(10).join(' '), kind: 'conflict', staged: false });
+    }
+  }
+  return changes;
+}
+
+// Remote projects run the same read-only Git commands over SSH. Each SSH call is a new connection, so every
+// action is one shell script whose output is split into sections by marker lines.
+const MARK = '@@relay:';
+const REMOTE_LOG_FORMAT = '%h%x1f%s%x1f%an%x1f%ct';
+const REMOTE_EXIT: Record<number, string> = {
+  4: 'Git isn’t installed on the server.',
+  5: 'Git on the server doesn’t trust this repository folder because another account owns it. Add it with git config --global --add safe.directory on the server.',
+};
+
+/** Enters the remote folder and defines `g` (git without hooks), `cur` (current branch) and `base` (as `baseBranch`). */
+const remotePrelude = (folder: string) => [
+  `cd -- ${quote(folder)} 2>/dev/null || exit 3`,
+  'command -v git >/dev/null 2>&1 || exit 4',
+  'unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS',
+  'g() { git -c core.hooksPath=/dev/null "$@"; }',
+  'if ! inside=$(g rev-parse --is-inside-work-tree 2>&1); then case $inside in *"dubious ownership"*) exit 5;; esac; inside=false; fi',
+  `[ "$inside" = true ] || { echo ${MARK}norepo; exit 0; }`,
+  'cur=$(g rev-parse --abbrev-ref HEAD 2>/dev/null)',
+  'oh=$(g symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); oh=${oh#origin/}',
+  'base=; for c in "$oh" main master "$cur"; do if [ -n "$c" ] && g show-ref --verify --quiet "refs/heads/$c"; then base=$c; break; fi; done',
+].join('\n');
+
+const REMOTE_OVERVIEW = [
+  `echo ${MARK}current; printf '%s\\n' "$cur"`,
+  `echo ${MARK}base; printf '%s\\n' "$base"`,
+  `echo ${MARK}count; g for-each-ref --format=x refs/heads | wc -l`,
+  `echo ${MARK}refs; g for-each-ref --sort=-committerdate --count=${MAX_BRANCHES} --format='%(refname:short)%1f%(objectname:short)%1f%(subject)%1f%(authorname)%1f%(committerdate:unix)' refs/heads`,
+  `echo ${MARK}counts; if [ -n "$base" ]; then for b in $(g for-each-ref --sort=-committerdate --count=${MAX_BRANCHES} --format='%(refname:short)' refs/heads); do`,
+  `  [ "$b" = "$base" ] || printf '%s\\037%s\\n' "$b" "$(g rev-list --left-right --count "refs/heads/$base...refs/heads/$b" 2>/dev/null)"; done; fi`,
+  `echo ${MARK}uncommitted; g status --porcelain=v1 --untracked-files=normal -- . | wc -l`,
+  `echo ${MARK}recent; g log -n 10 --format='${REMOTE_LOG_FORMAT}' HEAD -- 2>/dev/null`,
+  `echo ${MARK}origin; g remote get-url origin 2>/dev/null`,
+].join('\n');
+
+/** Splits marker-delimited output; refs and log lines always contain SEP, so they never look like a marker. */
+function remoteSections(out: string): Record<string, string[]> {
+  const sections: Record<string, string[]> = {};
+  let current: string[] | undefined;
+  for (const line of out.split('\n')) {
+    if (line.startsWith(MARK)) sections[line.slice(MARK.length)] = current = [];
+    else current?.push(line);
+  }
+  return sections;
 }
 
 /** The branch others are compared with: the remote's default branch when known, else main/master, else the current one. */
@@ -297,7 +367,7 @@ export class ProjectService {
 
   async gitOverview(projectId: string): Promise<ProjectGit> {
     const empty: ProjectGit = { repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] };
-    if (this.get(projectId).location) return { ...empty, error: 'Remote Git browsing is not available yet. Ask an assigned agent to inspect Git over SSH.' };
+    if (this.get(projectId).location) return this.remoteGitOverview(projectId).catch(e => ({ ...empty, repo: true, error: (e as Error).message }));
     const folder = this.get(projectId).path;
     if (!isFolder(folder)) return { ...empty, error: 'The project folder wasn’t found.' };
     try {
@@ -332,8 +402,16 @@ export class ProjectService {
   }
 
   async branchCommits(projectId: string, branch: string): Promise<GitCommit[]> {
-    const folder = this.localPath(projectId);
     if (typeof branch !== 'string' || !branch || branch.startsWith('-')) throw new Error('Invalid branch name.');
+    if (this.get(projectId).location) {
+      const b = quote(branch);
+      return parseCommits(await this.remoteGit(projectId, [
+        `g show-ref --verify --quiet refs/heads/${b} || exit 6`,
+        `if [ -n "$base" ] && [ "$base" != ${b} ]; then g log -n 20 --format='${REMOTE_LOG_FORMAT}' "refs/heads/$base..refs/heads/"${b} --`,
+        `else g log -n 10 --format='${REMOTE_LOG_FORMAT}' refs/heads/${b} --; fi`,
+      ].join('\n'), { 6: `There's no branch ${branch} any more.` }));
+    }
+    const folder = this.localPath(projectId);
     const names = new Set((await git(folder, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).split('\n').filter(Boolean));
     if (!names.has(branch)) throw new Error(`There's no branch ${branch} any more.`);
     const base = await baseBranch(folder, names, await git(folder, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => undefined));
@@ -342,24 +420,53 @@ export class ProjectService {
 
   /** The files `gitOverview` counts as uncommitted, read with `git status --porcelain=v2 -z` (paths are repository-relative). */
   async uncommittedChanges(projectId: string): Promise<{ changes: GitChange[]; total: number }> {
-    const folder = this.localPath(projectId);
-    const parts = (await git(folder, ['status', '--porcelain=v2', '-z', '--untracked-files=normal', '--', '.'])).split('\0');
-    const changes: GitChange[] = [];
-    for (let i = 0; i < parts.length; i++) {
-      const entry = parts[i];
-      if (entry.startsWith('? ')) { changes.push({ path: entry.slice(2), kind: 'untracked', staged: false }); continue; }
-      const fields = entry.split(' ');
-      const xy = fields[1] ?? '';
-      const staged = xy[0] !== '.';
-      if (entry.startsWith('1 ')) {
-        changes.push({ path: fields.slice(8).join(' '), kind: xy.includes('D') ? 'deleted' : xy.includes('A') ? 'added' : 'modified', staged });
-      } else if (entry.startsWith('2 ')) {
-        changes.push({ path: fields.slice(9).join(' '), from: parts[++i], kind: 'renamed', staged });
-      } else if (entry.startsWith('u ')) {
-        changes.push({ path: fields.slice(10).join(' '), kind: 'conflict', staged: false });
-      }
+    if (this.get(projectId).location) {
+      // The count comes first so a very long status, cut off by the SSH output limit, still reports its real total.
+      const out = await this.remoteGit(projectId, `g status --porcelain=v1 --untracked-files=normal -- . | wc -l\ng status --porcelain=v2 -z --untracked-files=normal -- .`);
+      const newline = out.indexOf('\n');
+      const total = Number(out.slice(0, newline).trim()) || 0;
+      const changes = parseStatus(out.slice(newline + 1));
+      return { changes: changes.slice(0, Math.min(MAX_CHANGES, total)), total };
     }
+    const folder = this.localPath(projectId);
+    const changes = parseStatus(await git(folder, ['status', '--porcelain=v2', '-z', '--untracked-files=normal', '--', '.']));
     return { changes: changes.slice(0, MAX_CHANGES), total: changes.length };
+  }
+
+  /** Runs `script` after `remotePrelude` in the remote project's folder; only the overview gets "not a repository" back as output. */
+  private async remoteGit(projectId: string, script: string, exits: Record<number, string> = {}): Promise<string> {
+    const project = this.get(projectId);
+    const server = this.host.state.mcpConnections.find(c => c.id === project.location?.connectionId)?.ssh;
+    if (!server) throw new Error('The SSH connection for this project is unavailable.');
+    const result = await runSsh(server, { command: `${remotePrelude(project.path)}\n${script}`, timeoutMs: 25000 }, AbortSignal.timeout(30000));
+    if (result.exitCode === 0) {
+      if (script !== REMOTE_OVERVIEW && result.stdout.startsWith(`${MARK}norepo`)) throw new Error('This server folder isn’t a Git repository.');
+      return result.stdout;
+    }
+    if (result.exitCode === 3) throw new Error(`The folder ${project.path} wasn’t found on the server.`);
+    const known = result.exitCode === null ? undefined : exits[result.exitCode] ?? REMOTE_EXIT[result.exitCode];
+    if (known) throw new Error(known);
+    if (isUnknownHostKey(result.stderr)) throw new Error('Relay hasn’t confirmed this server’s fingerprint yet. Use Test connection in Edit project.');
+    throw new Error(result.stderr.trim().slice(0, 400) || 'Could not read Git on the SSH server.');
+  }
+
+  private async remoteGitOverview(projectId: string): Promise<ProjectGit> {
+    const s = remoteSections(await this.remoteGit(projectId, REMOTE_OVERVIEW));
+    if (s.norepo) return { repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] };
+    const value = (name: string) => s[name]?.[0]?.trim() || undefined;
+    const current = value('current'), base = value('base');
+    const counts = new Map((s.counts ?? []).filter(Boolean).map(line => line.split(SEP) as [string, string]));
+    const branches: GitBranch[] = (s.refs ?? []).filter(Boolean).map(line => {
+      const [name, hash, subject, author, at] = line.split(SEP);
+      const branch: GitBranch = { name, last: { hash, subject, author, at: Number(at) * 1000 }, current: name === current, relayTask: name.startsWith('relay/task/') };
+      const [behind, ahead] = (counts.get(name) ?? '').split(/\s+/).map(Number);
+      if (Number.isFinite(ahead) && Number.isFinite(behind)) Object.assign(branch, { ahead, behind });
+      return branch;
+    });
+    const origin = value('origin');
+    const remote = origin ? remoteLink(origin) : undefined;
+    return { repo: true, current, base, uncommitted: Number(value('uncommitted')) || 0, branches, branchCount: Number(value('count')) || 0,
+      recent: parseCommits((s.recent ?? []).join('\n')), ...(remote ? { remote } : {}) };
   }
 
   docs(projectId: string): ProjectDoc[] {
