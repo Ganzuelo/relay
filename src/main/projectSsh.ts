@@ -1,5 +1,8 @@
-import type { McpConnectionInput, ProjectInput, SshHostKey } from '../shared/types';
-import { quote, runSsh, sshServerSchema } from './ssh';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { homedir } from 'node:os';
+import type { AppState, McpConnectionInput, ProjectInput, SshHostKey, SshServerChoice } from '../shared/types';
+import { quote, runSsh, sshServerSchema, type SshServer } from './ssh';
 import { isUnknownHostKey, scanHostKeys, trustHostKey } from './sshHostKeys';
 import type { ProjectService } from './projects';
 import type { ConnectionService } from './connections';
@@ -16,6 +19,72 @@ export async function removeProjectWithConnection(projects: ProjectService, conn
   const project = projects.get(id);
   if (project.location?.type === 'ssh') await connections.remove(project.location.connectionId);
   projects.remove(id);
+}
+
+type ConfigHost = { alias: string; hostname?: string; user?: string };
+
+/** Concrete Host aliases from an ssh_config file, with each block's HostName and User; wildcard patterns are left out.
+ *  Each Include records how many hosts came before it, since ssh reads included files in place. */
+export function parseSshConfigHosts(text: string): { hosts: ConfigHost[]; includes: { at: number; pattern: string }[] } {
+  const hosts: ConfigHost[] = [], includes: { at: number; pattern: string }[] = [];
+  let block: ConfigHost[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const match = raw.trim().match(/^([A-Za-z]+)\s*(?:=\s*|\s+)(.+)$/);
+    if (!match) continue;
+    const key = match[1].toLowerCase(), value = match[2].replace(/\s+#.*$/, '').trim();
+    if (key === 'host') {
+      block = value.split(/\s+/).map(a => a.replace(/^"|"$/g, '')).filter(a => !/[*?!]/.test(a) && sshServerSchema.shape.host.safeParse(a).success).map(alias => ({ alias }));
+      hosts.push(...block);
+    } else if (key === 'match') block = [];
+    else if (key === 'include') includes.push(...value.split(/\s+/).map(pattern => ({ at: hosts.length, pattern })));
+    else if (key === 'hostname') block.forEach(h => { h.hostname ??= value; });
+    else if (key === 'user') block.forEach(h => { h.user ??= value; });
+  }
+  return { hosts, includes };
+}
+
+/** Reads ~/.ssh/config and the files it Includes (a `*` is allowed in the last path segment). */
+async function configHosts(file = path.join(homedir(), '.ssh', 'config'), depth = 0): Promise<ConfigHost[]> {
+  const text = await fs.readFile(file, 'utf8').catch(() => '');
+  const { hosts, includes } = parseSshConfigHosts(text);
+  if (depth >= 4) return hosts;
+  for (const { at, pattern } of includes.reverse()) {
+    const full = pattern.startsWith('~/') ? path.join(homedir(), pattern.slice(2)) : path.isAbsolute(pattern) ? pattern : path.join(homedir(), '.ssh', pattern);
+    const dir = path.dirname(full), name = path.basename(full);
+    const files = name.includes('*')
+      ? (await fs.readdir(dir).catch(() => [])).filter(f => new RegExp('^' + name.split('*').map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(f)).sort().map(f => path.join(dir, f))
+      : [full];
+    const included: ConfigHost[] = [];
+    for (const f of files) included.push(...await configHosts(f, depth + 1));
+    hosts.splice(at, 0, ...included);
+  }
+  return hosts;
+}
+
+const serverKey = (s: SshServer) => JSON.stringify([s.host.toLowerCase(), s.username ?? '', s.port ?? '', s.identityFile ?? '']);
+export const serverLabel = (s: SshServer) => (s.username ? s.username + '@' : '') + s.host + (s.port ? ':' + s.port : '');
+
+/** Servers to offer when adding a remote project. Each project keeps its own connection; this only saves retyping. */
+export async function listSshServers(state: AppState): Promise<SshServerChoice[]> {
+  const choices = new Map<string, SshServerChoice & { projects: string[] }>();
+  const remote = (state.projects ?? []).filter(p => p.location?.type === 'ssh').sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  for (const project of remote) {
+    const parsed = sshServerSchema.safeParse(state.mcpConnections.find(c => c.id === project.location!.connectionId)?.ssh);
+    if (!parsed.success) continue;
+    const key = serverKey(parsed.data);
+    const choice = choices.get(key) ?? { server: parsed.data, source: 'project' as const, label: serverLabel(parsed.data), detail: '', projects: [] };
+    choice.projects.push(project.name);
+    choices.set(key, choice);
+  }
+  for (const host of await configHosts()) {
+    const server = { host: host.alias };
+    if (choices.has(serverKey(server))) continue;
+    const target = host.hostname && host.hostname !== host.alias ? (host.user ? host.user + '@' : '') + host.hostname : host.user ? host.user + '@' + host.alias : '';
+    choices.set(serverKey(server), { server, source: 'config', label: host.alias, detail: target ? target + ' · SSH config' : 'SSH config', projects: [] });
+  }
+  return [...choices.values()].map(({ projects, ...choice }) => choice.source === 'config' ? choice : {
+    ...choice, detail: projects.length > 2 ? `Used by ${projects.slice(0, 2).join(', ')} and ${projects.length - 2} more` : `Used by ${projects.join(' and ')}`,
+  });
 }
 
 const folderError = 'Enter a remote folder, such as ~/projects/app or /srv/app.';

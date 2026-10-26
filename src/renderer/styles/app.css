@@ -1085,6 +1085,12 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .project-drop__clone { display: flex; flex-direction: column; gap: 10px; }
 .project-drop__clone .project-drop__lead { align-self: center; }
 .project-drop__clone .field { flex: none; }
+.project-server { display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer; }
+.project-server:disabled { cursor: default; }
+.project-server__name { flex: none; color: var(--sand-text-primary); }
+.project-server__detail { flex: 1; min-width: 0; color: var(--sand-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-server .icon { margin-left: auto; flex: none; color: var(--sand-icon-tertiary); }
+.project-server__edit { align-self: flex-start; margin: -4px 0 0 -6px; }
 .project-drop__into { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .project-drop__into .project-drop__path { flex: 1; font-size: 13px; }
 .project-create__tip { display: flex; gap: 12px; margin-top: 6px; padding: 12px 14px; border-radius: 12px; background: var(--sand-bg-secondary); color: var(--sand-icon-secondary); }

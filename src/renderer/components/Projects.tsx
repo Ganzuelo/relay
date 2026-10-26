@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectPatch, SshHostKey } from '../../shared/types';
+import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectPatch, SshHostKey, SshServerChoice } from '../../shared/types';
 import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
 import { api, Icon, inkColor } from '../lib/ui';
 import { PROJECT_ICONS, projectIcon } from '../lib/icons';
@@ -443,6 +443,10 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const [showInstructions, setShowInstructions] = useState(false);
   // A new SSH server waiting for the user to confirm its fingerprint before the project is created.
   const [hostKey, setHostKey] = useState<{ host: string; keys: SshHostKey[] } | null>(null);
+  // Servers from other remote projects and ~/.ssh/config; picking one fills in the connection details.
+  const [servers, setServers] = useState<SshServerChoice[] | null>(null);
+  const [savedServer, setSavedServer] = useState<number | null>(null);
+  const [serverMenu, setServerMenu] = useState<HTMLElement | null>(null);
   const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
   const repoName = (text: string) => text.trim().replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '') ?? '';
   const target = source === 'clone' && parent && repoName(repo) ? `${parent.replace(/[\\/]+$/, '')}\\${repoName(repo)}` : '';
@@ -482,6 +486,20 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
     catch (e) { setSaving(false); setErrors({ form: cleanError(e) }); }
   };
   const editServer = (next: SshServer) => { setServer(next); setHostKey(null); };
+  const pickServer = (index: number | null) => {
+    setSavedServer(index); editServer(index === null ? { host: '' } : servers![index].server);
+    setErrors(x => ({ ...x, path: undefined, form: undefined }));
+  };
+  useEffect(() => {
+    if (source !== 'ssh' || servers) return;
+    let live = true;
+    api().listSshServers().then(list => {
+      if (!live) return;
+      setServers(list);
+      if (list.length && !server.host.trim()) { setSavedServer(0); setServer(list[0].server); }
+    }, () => { if (live) setServers([]); });
+    return () => { live = false; };
+  }, [source]);
   const trust = () => {
     setSaving(true);
     api().trustRepository(form.path).then(create, e => { setSaving(false); setErrors({ path: cleanError(e) }); });
@@ -574,7 +592,19 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
         {source === 'ssh' ? (
           <div className="project-drop__clone">
             {sourcePicker}
-            <SshFields value={server} onChange={editServer} disabled={saving} />
+            {!!servers?.length && (
+              <div className="role-field">Server
+                <button type="button" className="field project-server" aria-label="SSH server" aria-haspopup="menu" aria-expanded={!!serverMenu} disabled={saving}
+                  onClick={e => setServerMenu(serverMenu ? null : e.currentTarget)}>
+                  <span className="project-server__name">{savedServer === null ? 'New server' : servers[savedServer].label}</span>
+                  {savedServer !== null && <span className="project-server__detail">{servers[savedServer].detail}</span>}
+                  <Icon name="chevron-down" size={12} />
+                </button>
+              </div>
+            )}
+            {savedServer === null
+              ? <SshFields value={server} onChange={editServer} disabled={saving} />
+              : <button type="button" className="text-button project-server__edit" disabled={saving} onClick={() => setSavedServer(null)}>Edit connection details</button>}
             <label className="role-field">Remote folder<input className="field" aria-label="Remote project folder" value={remoteFolder} disabled={saving} placeholder="~/projects/app" onChange={e => { setRemoteFolder(e.target.value); setErrors(x => ({ ...x, path: undefined })); }} /></label>
             {hostKey
               ? <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>
@@ -653,6 +683,12 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
         </button>
       </div>
 
+      {serverMenu && servers && <Menu anchor={serverMenu} placement="below-start" className="context-menu" width={serverMenu.offsetWidth} onClose={() => setServerMenu(null)}
+        items={[
+          ...servers.map((choice, i): MenuItem => ({ icon: choice.source === 'project' ? 'server' : 'terminal', label: choice.label, sub: choice.detail, trailing: i === savedServer ? '✓' : undefined, onSelect: () => pickServer(i) })),
+          { separator: true },
+          { icon: 'plus', label: 'New server', trailing: savedServer === null ? '✓' : undefined, onSelect: () => pickServer(null) },
+        ]} />}
       {sourceMenu && <Menu anchor={sourceMenu} placement="below-start" className="context-menu" width={200} onClose={() => setSourceMenu(null)}
         items={(Object.keys(SOURCES) as Source[]).map(key => ({ icon: SOURCES[key].icon, label: SOURCES[key].label, trailing: key === source ? '✓' : undefined, onSelect: () => pickSource(key) }))} />}
       {styling && <IconPopover anchor={styling} icon={form.icon} color={form.color} onChange={set} onClose={() => setStyling(null)} />}
