@@ -12,8 +12,9 @@ import { ConnectDialog } from './ConnectApps';
 import { SkillBrowser } from './Skills';
 import { SandboxDebug } from './SandboxDebug';
 import { CaptureShortcutSetting } from './Tickets';
+import { SshSettings } from './SshConnections';
 
-export type SettingsSection = 'general' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'updates';
+export type SettingsSection = 'general' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'ssh' | 'updates';
 type Section = SettingsSection;
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'general', label: 'General', icon: 'gear' },
@@ -23,6 +24,7 @@ const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'roles', label: 'Roles', icon: 'person-add' },
   { id: 'memory', label: 'Memory', icon: 'brain' },
   { id: 'computer', label: 'Computer', icon: 'display' },
+  { id: 'ssh', label: 'SSH', icon: 'server' },
   { id: 'updates', label: 'Updates', icon: 'cloud-download' },
 ];
 
@@ -60,6 +62,7 @@ export function SettingsDialog({ state, onClose, onChoosePrimary, onViewSkill, i
             {section === 'roles' && <RolesSettings state={state} />}
             {section === 'memory' && <MemorySettings state={state} />}
             {section === 'computer' && <Computer state={state} />}
+            {section === 'ssh' && <SshSettings state={state} />}
             {section === 'updates' && <Updates />}
           </div>
         )}

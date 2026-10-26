@@ -29,7 +29,7 @@ window.__render('project');
   fs.writeFileSync(runner, `
 const {app,BrowserWindow}=require('electron');
 app.setPath('userData',${JSON.stringify(path.join(dir, 'profile'))});app.disableHardwareAcceleration();
-app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,width:1100,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false}});try{
+app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,width:1100,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false,backgroundThrottling:false,offscreen:!!process.env.RELAY_UI_SCREENSHOT}});try{
 await win.loadFile(${JSON.stringify(html)});
 console.log(await win.webContents.executeJavaScript(${JSON.stringify(`(async()=>{
  const delay=()=>new Promise(r=>setTimeout(r,30));
@@ -72,13 +72,15 @@ console.log(await win.webContents.executeJavaScript(${JSON.stringify(`(async()=>
  await wait(()=>!document.querySelector('.project-dialog'));window.__render('origin');await wait(()=>document.querySelector('button[aria-label="Edit project"]'));button('Edit project').click();await wait(()=>document.body.textContent.includes('Folder origin'));const updates=window.__calls.filter(c=>c[0]==='update').length;button('Save').click();await wait(()=>window.__calls.filter(c=>c[0]==='update').length>updates);
  if('repository' in window.__calls.filter(c=>c[0]==='update').at(-1)[1])throw Error('Edit pinned the folder origin as the repository link');
  window.__render('create');await wait(()=>document.querySelector('#project-name'));
+ if(document.querySelector('.project-create input')?.id!=='project-name'||!document.querySelector('.project-name [aria-label="Choose icon and color"]'))throw Error('Name and icon must be first');
  const name=document.querySelector('#project-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(name,'New app');name.dispatchEvent(new Event('input',{bubbles:true}));await delay();button('Add').click();await delay();
- await wait(()=>document.querySelector('[aria-label="Repository URL"]').value==='https://gitlab.com/team/app');if(!document.body.textContent.includes('team/app · GitLab'))throw Error('Missing parsed repository preview');button('Clear repository').click();await delay();if(document.querySelector('[aria-label="Repository URL"]').value!=='')throw Error('Clear failed');button('Use folder origin').click();await delay();if(document.querySelector('[aria-label="Repository URL"]').value!=='https://gitlab.com/team/app')throw Error('Origin suggestion not applied before create');
- input('Repository URL','git@gitlab.com:team/new.git');await delay();button('Add site link').click();await delay();input('Deployment label','Preview');await delay();input('Deployment site URL','javascript:alert(1)');await delay();button('Create project').click();await wait(()=>document.querySelector('[role="alert"]'));
- if(window.__calls.some(c=>c[0]==='create'))throw Error('Unsafe deployment URL saved');
- if(document.querySelector('[aria-label="Repository URL"]').value!=='git@gitlab.com:team/new.git')throw Error('Validation lost form input');
- input('Deployment site URL','https://preview.example.test');await delay();button('Create project').click();await wait(()=>window.__calls.some(c=>c[0]==='create'));
- const created=window.__calls.find(c=>c[0]==='create')[1];if(created.repository.url!=='https://gitlab.com/team/new'||created.repository.originalInput!=='git@gitlab.com:team/new.git'||created.deploymentLinks.length!==1)throw Error('Create metadata not persisted');
+ await wait(()=>document.querySelector('.source-folders__path')?.textContent==='/app');
+ if(document.querySelector('[aria-label="Repository settings"]')||document.querySelector('[aria-label="Repository URL"]')||document.querySelector('[aria-label="Deployment label"]')||document.body.textContent.includes('Add site link'))throw Error('Create exposes repository or deployment settings');
+ button('Instructions').click();await wait(()=>document.querySelector('#project-instructions'));const instructions=document.querySelector('#project-instructions');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(instructions,'Use the existing project conventions.');instructions.dispatchEvent(new Event('input',{bubbles:true}));await delay();button('Create project').click();await wait(()=>window.__calls.some(c=>c[0]==='create'));
+ const created=window.__calls.find(c=>c[0]==='create')[1];if(created.name!=='New app'||created.path!=='/app'||created.instructions!=='Use the existing project conventions.'||'repository' in created||'deploymentLinks' in created)throw Error('Simplified create did not preserve folder/instructions and automatic repository fallback');
+ window.relay.cloneRepository=async(repo,parent)=>{window.__calls.push(['clone',repo,parent]);return '/app/cloned'};
+ window.__render('repo');await wait(()=>document.querySelector('[aria-label="Repository URL"]'));window.__render('create');await wait(()=>document.querySelector('#project-name'));const cloneName=document.querySelector('#project-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(cloneName,'New app');cloneName.dispatchEvent(new Event('input',{bubbles:true}));await delay();button('Clone repository').click();await delay();input('Repository','team/cloned');await delay();button('Browse').click();await delay();button('Clone and create').click();await wait(()=>window.__calls.filter(c=>c[0]==='create').length===2);
+ const cloned=window.__calls.filter(c=>c[0]==='create').at(-1)[1];if(cloned.path!=='/app/cloned'||cloned.name!=='New app'||!window.__calls.some(c=>c[0]==='clone'&&c[1]==='team/cloned'&&c[2]==='/app'))throw Error('Clone flow lost destination or the edited project name');
  let resolveOrigin;window.relay.suggestRepository=()=>new Promise(resolve=>{resolveOrigin=resolve});window.__render('repo');await wait(()=>resolveOrigin);input('Repository URL','https://cursor.com/codebase/zpln/PLTE/tree/main');await delay();resolveOrigin({url:'https://github.com/late/origin'});await delay();if(!document.body.textContent.includes('zpln/PLTE · Cursor Codebase'))throw Error('Late origin overwrote typed input or Cursor preview failed');
  input('Repository URL','git@internal.example:team/app.git');await delay();if(!document.querySelector('[title="internal.example"]')||!document.body.textContent.includes('team/app · internal.example'))throw Error('Unknown hostname unavailable');button('Repository provider').click();await delay();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await delay();if(document.activeElement!==button('Repository provider'))throw Error('Provider menu did not restore keyboard focus');button('Clear repository').focus();if(document.activeElement!==button('Clear repository'))throw Error('Clear action is not focusable');button('Clear repository').click();await delay();if(document.querySelector('[aria-label="Repository URL"]').value)throw Error('Explicit clear lost');
  window.__render('cleared');await wait(()=>document.querySelector('.project-page'));if(document.querySelector('.git-section__repo'))throw Error('Explicitly cleared repository fell back to origin');
@@ -97,8 +99,19 @@ console.log(await win.webContents.executeJavaScript(${JSON.stringify(`(async()=>
  button('Add module').click();await delay();item('Deployments').click();await wait(()=>JSON.stringify(lastUpdate().modules)==='[{"kind":"docs"},{"kind":"tickets","private":true},{"kind":"deployments"}]');
  return 'Project integration UI checks passed: modules (empty-project choices, order, private board, menu settings, move, remove, add), deployed commits linked to the repository, unsaved/replacement discovery, pagination, selection, explicit token save, cancel/late-result cleanup, sanitized errors, create/edit metadata, origin fallback kept on edit, environments/dashboard/association, manual refresh and stale snapshot.';
 })()`)}));
-await win.webContents.executeJavaScript('window.__render("project")');await new Promise(r=>setTimeout(r,150));
-if(process.env.RELAY_UI_SCREENSHOT)require('node:fs').writeFileSync(process.env.RELAY_UI_SCREENSHOT,(await win.webContents.capturePage()).toPNG());
+await win.webContents.executeJavaScript('window.__render('+JSON.stringify(process.env.RELAY_UI_SCREENSHOT_PAGE||'project')+')');win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
+if(process.env.RELAY_UI_SCREENSHOT){
+const screenshot=async(suffix)=>{win.webContents.invalidate();await new Promise(r=>setTimeout(r,200));require('node:fs').writeFileSync(process.env.RELAY_UI_SCREENSHOT.replace(/\\.png$/,suffix+'.png'),(await win.webContents.capturePage()).toPNG())};
+await screenshot('');
+if(process.env.RELAY_UI_SCREENSHOT_PAGE==='create'){
+await win.webContents.executeJavaScript('document.querySelector("[aria-label=\\"Folder location\\"]").click()');await new Promise(r=>setTimeout(r,50));
+await screenshot('-ssh');
+await win.webContents.executeJavaScript('Array.from(document.querySelectorAll("[role=menuitem]")).find(b=>b.getAttribute("aria-label")==="This computer").click()');await new Promise(r=>setTimeout(r,50));
+await win.webContents.executeJavaScript('Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==="Clone repository").click()');await screenshot('-clone');
+win.setContentSize(390,650);await screenshot('-narrow');
+if(await win.webContents.executeJavaScript('document.querySelector(".project-create").scrollWidth>document.querySelector(".project-create").clientWidth+1'))throw Error('Create project overflows a narrow viewport');
+}
+}
 app.exit(0);
 }catch(e){console.error(e);app.exit(1)}});
 `);

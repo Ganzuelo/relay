@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState } from '../../shared/types';
+import type { SettingsSection } from './SettingsDialog';
 import { Avatar, Icon } from '../lib/ui';
 
-type Result = { id: string; kind: 'bot' | 'message' | 'settings'; title: string; subtitle: string; botId?: string };
+type Result = { id: string; kind: 'bot' | 'message' | 'settings'; title: string; subtitle: string; botId?: string; section?: SettingsSection };
 
-export function SearchPalette({ state, onOpenBot, onOpenSettings, onClose }: { state: AppState; onOpenBot(id: string): void; onOpenSettings(): void; onClose(): void }) {
+export function SearchPalette({ state, onOpenBot, onOpenSettings, onClose }: { state: AppState; onOpenBot(id: string): void; onOpenSettings(section?: SettingsSection): void; onClose(): void }) {
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -18,11 +19,12 @@ export function SearchPalette({ state, onOpenBot, onOpenSettings, onClose }: { s
     const msgs: Result[] = needle.length < 2 ? [] : state.bots.flatMap(b => (state.messages[b.id] ?? [])
       .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.toLowerCase().includes(needle))
       .slice(-3).map(m => ({ id: m.id, kind: 'message' as const, title: b.name, subtitle: snippet(m.text, needle), botId: b.id })));
-    const settings: Result[] = 'settings: general'.includes(needle) || !needle ? [{ id: 'settings', kind: 'settings', title: 'Settings: General', subtitle: 'Settings' }] : [];
+    const settings: Result[] = 'settings: general'.includes(needle) || !needle ? [{ id: 'settings', kind: 'settings', title: 'Settings: General', subtitle: 'Settings', section: 'general' }] : [];
+    if (needle && ['ssh', 'remote', 'connection'].some(word => word.startsWith(needle) && needle.length >= 2)) settings.push({ id: 'settings-ssh', kind: 'settings', title: 'Settings: SSH', subtitle: 'SSH connections', section: 'ssh' });
     return [...bots, ...msgs, ...settings];
   }, [q, state]);
 
-  const choose = (r: Result) => { if (r.kind === 'settings') onOpenSettings(); else onOpenBot(r.botId!); onClose(); };
+  const choose = (r: Result) => { if (r.kind === 'settings') onOpenSettings(r.section); else onOpenBot(r.botId!); onClose(); };
 
   return (
     <div className="scrim scrim--clear" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>

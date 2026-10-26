@@ -15,6 +15,7 @@ function reduce(state: AppState | null, action: Action): AppState | null {
     case 'tickets': return { ...state, tickets: e.tickets };
     case 'routines': return { ...state, routines: e.routines };
     case 'mcp-connections': return { ...state, mcpConnections: e.connections };
+    case 'ssh-connections': return { ...state, sshConnections: e.connections };
     case 'roles': return { ...state, roles: e.roles };
     case 'bot': {
       const i = state.bots.findIndex(b => b.id === e.bot.id);
@@ -48,6 +49,10 @@ function reduce(state: AppState | null, action: Action): AppState | null {
     case 'settings': return { ...state, settings: e.settings };
     case 'memories': return { ...state, memoryCount: e.count };
     case 'notify': case 'open-bot': case 'open-capture': case 'sandbox-install': return state;
+    default: {
+      const unexpected: never = e;
+      return unexpected;
+    }
   }
 }
 

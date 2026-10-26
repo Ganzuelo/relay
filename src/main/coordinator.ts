@@ -21,6 +21,7 @@ import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compat
 
 import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, permissionsOnlyChange, recentExcerpts, usesChatGPT } from './sessions';
 import { ConnectionService } from './connections';
+import { applySshConnection } from './sshConnections';
 import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
 import { setupInstructions, setupKickoff } from './setup';
@@ -2063,6 +2064,22 @@ export class Coordinator implements AgentToolHost {
     Object.assign(this.state.settings, patch);
     if (patch.pinnedAgentIds !== undefined) this.syncBotPins();
     this.emit({ type: 'settings', settings: this.state.settings });
+    this.persist();
+  }
+
+  /** Saves an SSH server for the Settings screen. Saving does not open a connection. */
+  saveSshConnection(input: unknown, id?: string) {
+    const { connections, saved } = applySshConnection(this.state.sshConnections ?? [], input, id);
+    this.state.sshConnections = connections;
+    this.emit({ type: 'ssh-connections', connections });
+    this.persist();
+    return saved;
+  }
+
+  removeSshConnection(id: string) {
+    if (!(this.state.sshConnections ?? []).some(c => c.id === id)) throw new Error('SSH connection not found.');
+    this.state.sshConnections = this.state.sshConnections.filter(c => c.id !== id);
+    this.emit({ type: 'ssh-connections', connections: this.state.sshConnections });
     this.persist();
   }
 

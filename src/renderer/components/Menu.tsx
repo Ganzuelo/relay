@@ -3,6 +3,7 @@ import { Icon, type IconName } from '../lib/ui';
 
 export type MenuItem =
   | { separator: true }
+  | { heading: string }
   | { icon?: IconName; leading?: ReactNode; label: string; sub?: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
 
 /** Menus that take keyboard focus and arrow keys (pickers and right-click menus). */
@@ -64,9 +65,11 @@ export function Menu({ anchor, items, placement, point, width, className, onClos
       if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); buttons[e.key === 'Home' ? 0 : buttons.length - 1]?.focus(); }
       if (e.key === 'Tab') onClose();
     }} onContextMenu={e => e.preventDefault()} style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width }}>
-      {items.map((item, i) =>
-        'separator' in item ? <div key={i} className="menu__separator" /> : (
-          <button type="button" key={i} role="menuitem" className={'menu__item' + (item.danger ? ' is-danger' : '')} disabled={item.disabled} title={item.hint}
+      {items.map((item, i) => {
+        if ('separator' in item) return <div key={i} className="menu__separator" />;
+        if ('heading' in item) return <div key={i} className="menu__heading">{item.heading}</div>;
+        return (
+          <button type="button" key={i} role="menuitem" className={'menu__item' + (item.danger ? ' is-danger' : '')} aria-label={item.label} disabled={item.disabled} title={item.hint}
             onClick={() => { item.onSelect?.(); onClose(); }}>
             {item.icon && <Icon name={item.icon} size={14} className="menu__icon" />}
             {item.leading}
@@ -74,7 +77,8 @@ export function Menu({ anchor, items, placement, point, width, className, onClos
             {item.trailing && <span className="menu__trailing">{item.trailing}</span>}
             {item.chevron && <Icon name="chevron-right" size={12} className="menu__chevron" />}
           </button>
-        ))}
+        );
+      })}
     </div>
   );
 }

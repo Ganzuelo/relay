@@ -191,6 +191,9 @@ function registerIpc() {
   handle('checkSshProject', (server, folder) => checkSshProject(server, folder));
   handle('trustSshServer', (server, fingerprint) => trustSshServer(server, fingerprint));
   handle('listSshServers', () => listSshServers(coordinator.state));
+  handle('listSshConnections', () => coordinator.state.sshConnections ?? []);
+  handle('saveSshConnection', (input, id) => coordinator.saveSshConnection(input, id));
+  handle('removeSshConnection', id => coordinator.removeSshConnection(id));
   handle('browseSshFolder', (server, folder) => browseSshFolder(server, folder));
   handle('createSshProject', (input, server) => createSshProject(coordinator.projects, coordinator.connections, input, server));
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));

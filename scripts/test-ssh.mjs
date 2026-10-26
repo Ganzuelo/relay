@@ -19,7 +19,7 @@ else if(command.includes('FIXTURE_TRANSPORT_ERROR')){process.stderr.write('Host 
 else {const r=spawnSync('/bin/sh',['-c',command],{encoding:'utf8'});process.stdout.write(r.stdout||'');process.stderr.write(r.stderr||'');process.exitCode=r.status??1;}
 `);
 await build({
-  stdin: { contents: "export * from './src/main/ssh'; export {ConnectionService} from './src/main/connections'; export {ProjectService} from './src/main/projects'; export * from './src/main/projectSsh'; export {parseKeyscan, knownHostsLine, isUnknownHostKey} from './src/main/sshHostKeys';", resolveDir: process.cwd() },
+  stdin: { contents: "export * from './src/main/ssh'; export {ConnectionService} from './src/main/connections'; export {ProjectService} from './src/main/projects'; export * from './src/main/projectSsh'; export {parseKeyscan, knownHostsLine, isUnknownHostKey} from './src/main/sshHostKeys'; export {applySshConnection, normalizeSshConnections} from './src/main/sshConnections';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
   plugins: [{ name: 'ssh-fixture', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'fixture' }));
@@ -29,7 +29,7 @@ await build({
       : `import cp from 'child_process'; export const spawn=(exe,args,opts)=>{globalThis.__sshSpawns.push({exe,args,opts}); return cp.spawn(process.execPath,[globalThis.__sshFixture,...args],opts)};` }));
   } }],
 });
-const { sshArguments, runSsh, ConnectionService, ProjectService, createSshProject, removeProjectWithConnection, checkSshProject, parseKeyscan, knownHostsLine, isUnknownHostKey } = createRequire(import.meta.url)(path.join(dir, 'test.cjs'));
+const { sshArguments, runSsh, ConnectionService, ProjectService, createSshProject, removeProjectWithConnection, checkSshProject, parseKeyscan, knownHostsLine, isUnknownHostKey, applySshConnection, normalizeSshConnections } = createRequire(import.meta.url)(path.join(dir, 'test.cjs'));
 const server = { host: 'example.test', username: 'josh', port: 2222, identityFile: '~/keys/with spaces' };
 const ac = new AbortController();
 let service;
@@ -210,7 +210,21 @@ try {
     await assert.rejects(checkSshProject(server, '/no/such/folder'), err => !/Did you mean/.test(err.message));
     await assert.rejects(checkSshProject(server, 'Projects/app'), /Enter a remote folder/);
   } finally { process.env.HOME = oldHome; }
-  console.log('PASS: SSH execution, access/approval/cancel controls, remote project creation and rollback, remote Git overview/branches/changes, local-filesystem guards, remote folder defaults, connection test, host key trust helpers, setup folder check, rename preservation, cleanup, mutation guard and shutdown.');
+  const named = applySshConnection([], { displayName: ' Dev box ', hostname: 'josh@example.test', port: 2222 });
+  assert.equal(named.saved.displayName, 'Dev box');
+  assert.equal(named.saved.username, 'josh');
+  assert.equal(named.saved.host, 'example.test');
+  assert.equal(named.saved.port, 2222);
+  assert.equal(named.saved.identityFile, undefined);
+  const withKey = applySshConnection(named.connections, { displayName: 'Dev box', hostname: 'josh@example.test', identityFile: '~/keys/id' }, named.saved.id);
+  assert.equal(withKey.connections.length, 1);
+  assert.equal(withKey.saved.id, named.saved.id);
+  assert.equal(withKey.saved.identityFile, '~/keys/id');
+  assert.throws(() => applySshConnection([], { displayName: ' ', hostname: 'example.test' }), /display name/);
+  assert.throws(() => applySshConnection([], { displayName: 'Box', hostname: 'user@' }), /user@host/);
+  assert.throws(() => applySshConnection([], { displayName: 'Box', hostname: 'bad host' }), /hostname/);
+  assert.deepEqual(normalizeSshConnections([{ id: '1', displayName: 'Ok', host: 'example.test' }, { id: '', displayName: 'No', host: 'example.test' }, null]), [{ id: '1', displayName: 'Ok', host: 'example.test' }]);
+  console.log('PASS: SSH execution, access/approval/cancel controls, remote project creation and rollback, remote Git overview/branches/changes, local-filesystem guards, remote folder defaults, connection test, host key trust helpers, setup folder check, rename preservation, cleanup, mutation guard, shutdown, and saved SSH connections with display names.');
 } finally {
   await service?.close(); fs.rmSync(dir, { recursive: true, force: true });
   delete globalThis.__sshProfile; delete globalThis.__sshSpawns; delete globalThis.__sshFixture; delete process.env.RELAY_SSH_TEST_SECRET;

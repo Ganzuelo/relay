@@ -666,6 +666,23 @@ export interface SshHostKey { type: string; label: string; fingerprint: string }
 /** One level of a remote folder: `path` is absolute, `home` is the server's $HOME, and `git` marks folders holding a repository. */
 export interface RemoteFolderListing { path: string; home: string; folders: { name: string; git: boolean }[]; truncated: boolean }
 export interface SshServerChoice { server: NonNullable<McpConnectionInput['ssh']>; source: 'project' | 'config'; label: string; detail: string }
+/** A server saved in Settings. A remote project copies these details into its own connection. */
+export interface SshConnection {
+  id: string;
+  displayName: string;
+  host: string;
+  username?: string;
+  port?: number;
+  /** Set when authentication is a key file. Absent means the SSH agent or default keys. */
+  identityFile?: string;
+}
+export interface SshConnectionInput {
+  displayName: string;
+  /** Hostname, or `user@host`. */
+  hostname: string;
+  port?: number;
+  identityFile?: string;
+}
 export interface McpConnection extends McpConnectionInput {
   id: string;
   hasCredentials: boolean;
@@ -698,6 +715,8 @@ export interface AppState {
   tickets: Ticket[];
   routines: Routine[];
   mcpConnections: McpConnection[];
+  /** SSH servers saved in Settings, used when a project folder is on another computer. */
+  sshConnections: SshConnection[];
   roles: RoleTemplate[];
   bots: Bot[];
   messages: Record<string, Message[]>;
@@ -718,6 +737,7 @@ export type AppEvent =
   | { type: 'tickets'; tickets: Ticket[] }
   | { type: 'routines'; routines: Routine[] }
   | { type: 'mcp-connections'; connections: McpConnection[] }
+  | { type: 'ssh-connections'; connections: SshConnection[] }
   | { type: 'roles'; roles: RoleTemplate[] }
   | { type: 'bot'; bot: Bot }
   | { type: 'bot-removed'; botId: string }
@@ -847,6 +867,9 @@ export interface RelayApi {
   checkSshProject(server: NonNullable<McpConnectionInput['ssh']>, folder: string): Promise<{ path: string } | { hostKey: { host: string; keys: SshHostKey[] } }>;
   /** Servers from existing remote projects (most recently active first), then Host aliases from ~/.ssh/config. */
   listSshServers(): Promise<SshServerChoice[]>;
+  listSshConnections(): Promise<SshConnection[]>;
+  saveSshConnection(input: SshConnectionInput, id?: string): Promise<SshConnection>;
+  removeSshConnection(id: string): Promise<void>;
   /** Lists the folders inside `folder` (default ~) on the server, or returns a new server's host keys to confirm first. */
   browseSshFolder(server: NonNullable<McpConnectionInput['ssh']>, folder?: string): Promise<RemoteFolderListing | { hostKey: { host: string; keys: SshHostKey[] } }>;
   /** Saves a new server's confirmed host key to known_hosts. */

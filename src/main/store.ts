@@ -7,6 +7,7 @@ import { AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, LEGACY_AVATAR_SHAPES } from '../sh
 import { starterRoles, roleTitleKey } from '../shared/roles';
 import { initializeSessions, hasLegacyCodexHistory } from './sessions';
 import { withProjectDefaults } from './projects';
+import { normalizeSshConnections } from './sshConnections';
 import { randomUUID } from 'node:crypto';
 
 const dir = () => path.join(app.getPath('userData'), 'relay');
@@ -21,6 +22,7 @@ export function defaultState(): AppState {
     tickets: [],
     routines: [],
     mcpConnections: [],
+    sshConnections: [],
     roles: starterRoles(),
     bots: [],
     messages: {},
@@ -80,6 +82,7 @@ export function loadState(): AppState {
       bot.roleSkillIds = [];
     }
     for (const connection of state.mcpConnections) { connection.status = connection.enabled ? 'untested' : 'disabled'; connection.detail = undefined; }
+    state.sshConnections = normalizeSshConnections(state.sshConnections);
     if (hasLegacyCodexHistory(state)) {
       const backup = statePath() + '.before-chatgpt-isolation';
       if (!fs.existsSync(backup)) fs.copyFileSync(statePath(), backup, fs.constants.COPYFILE_EXCL);

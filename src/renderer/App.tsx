@@ -166,7 +166,7 @@ export function App() {
 
       {overlay?.kind === 'settings' && <SettingsDialog key={overlay.section ?? 'general'} state={state} initialSection={overlay.section} onClose={() => setOverlay(null)} onChoosePrimary={setPrimaryDialog}
         onViewSkill={id => setSkillView({ id })} />}
-      {overlay?.kind === 'search' && <SearchPalette state={state} onOpenBot={openBot} onOpenSettings={() => setOverlay({ kind: 'settings' })} onClose={() => setOverlay(o => (o?.kind === 'search' ? null : o))} />}
+      {overlay?.kind === 'search' && <SearchPalette state={state} onOpenBot={openBot} onOpenSettings={section => setOverlay({ kind: 'settings', section })} onClose={() => setOverlay(o => (o?.kind === 'search' ? null : o))} />}
       {overlay?.kind === 'connect' && <ConnectDialog key={overlay.view} state={state} view={overlay.view} initial={overlay.initial} onClose={() => setOverlay(null)} />}
       {skillBrowser && <SkillBrowser state={state} botId={skillBrowser.botId} onClose={() => setSkillBrowser(null)} onView={id => setSkillView({ id, botId: skillBrowser.botId })} />}
       {skillView && <SkillViewer state={state} skillId={skillView.id} botId={skillView.botId} onClose={() => setSkillView(null)} />}

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, SshHostKey, SshServerChoice } from '../../shared/types';
+import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, RepositoryProvider, SshConnection, SshHostKey } from '../../shared/types';
 import { projectModules } from '../../shared/projectModules';
-import { resolveRepository } from '../../shared/repository';
+import { parseRepository, resolveRepository } from '../../shared/repository';
+import { sshConnectionLabel, sshServerFromConnection } from '../../shared/sshConnection';
 import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
 import { api, Icon, inkColor } from '../lib/ui';
 import { PROJECT_ICONS, projectIcon } from '../lib/icons';
@@ -16,6 +17,7 @@ import { ProjectDocs, ProjectGitSection, useProjectGit } from './ProjectPanels';
 import { ProjectTickets } from './Tickets';
 import { AddModule, ModuleMenu } from './ProjectModules';
 import { SshFields, type SshServer } from './SshFields';
+import { SshConnectionDialog } from './SshConnections';
 import { RemoteFolderBrowser } from './RemoteFolderBrowser';
 import { ConnectionAccess, ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
 import { RepositoryFields, checkedRepository } from './ProjectRepository';
@@ -183,7 +185,7 @@ export function ProjectsSection({ state, selectedProjectId, missing, onOpenProje
         }} />}
       {picking && <ProjectIconPopover project={state.projects.find(p => p.id === picking.projectId)} anchor={picking.anchor} onClose={() => setPicking(null)} />}
       {removing && <RemoveProjectDialog project={removing} onClose={() => setRemoving(null)} />}
-      {creating && <NewProjectDialog onClose={() => setCreating(false)} onCreated={id => { setCreating(false); onOpenProject(id); }} />}
+      {creating && <NewProjectDialog connections={state.sshConnections} projects={state.projects} onClose={() => setCreating(false)} onCreated={id => { setCreating(false); onOpenProject(id); }} />}
     </>
   );
 }
@@ -434,16 +436,39 @@ function errorField(message: string): 'name' | 'path' | 'instructions' | 'form' 
 }
 
 type Source = 'folder' | 'clone' | 'ssh';
-const SOURCES: Record<Source, { lead: string; place: string; label: string; icon: 'display' | 'git-branch' | 'server' }> = {
-  folder: { lead: 'Add a folder on', place: 'this computer', label: 'This computer', icon: 'display' },
-  clone: { lead: 'Clone a repository from', place: 'GitHub', label: 'GitHub', icon: 'git-branch' },
-  ssh: { lead: 'Add a folder on a', place: 'remote server', label: 'Remote server (SSH)', icon: 'server' },
-};
+interface ConnectedRepo { label: string; url: string }
 
-export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCreated(id: string): void }) {
+/** Repositories already linked on projects, including GitHub Pages connections. Relay has no account-wide repo catalog. */
+function connectedRepositories(projects: Project[] | undefined): ConnectedRepo[] {
+  const seen = new Set<string>();
+  const repos: ConnectedRepo[] = [];
+  const add = (input: string, provider?: RepositoryProvider) => {
+    try {
+      const parsed = parseRepository(input, provider);
+      if (!parsed.label.includes('/') || seen.has(parsed.url)) return;
+      seen.add(parsed.url);
+      repos.push({ label: parsed.label, url: parsed.url });
+    } catch { /* values that are not repository URLs stay out of the menu */ }
+  };
+  for (const project of projects ?? []) {
+    if (project.repository?.url) add(project.repository.url, project.repository.provider);
+    for (const connection of project.deploymentConnections ?? []) {
+      if (connection.owner && connection.repo) add(`https://github.com/${connection.owner}/${connection.repo}`);
+    }
+  }
+  return repos;
+}
+
+export function NewProjectDialog({ connections: liveConnections, projects, onClose, onCreated }: { connections?: SshConnection[]; projects?: Project[]; onClose(): void; onCreated(id: string): void }) {
   const [form, setForm] = useState<ProjectInput & { icon: string; color: Project['color'] }>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', color: 'black' });
-  const [server, setServer] = useState<SshServer>({ host: '' });
   const [remoteFolder, setRemoteFolder] = useState('');
+  const [place, setPlace] = useState<'local' | 'remote'>('local');
+  const [pickedRepo, setPickedRepo] = useState<ConnectedRepo | null>(null);
+  const [fetchedConnections, setFetchedConnections] = useState<SshConnection[]>([]);
+  const [connectionId, setConnectionId] = useState<string | null>(null);
+  const [pendingConnection, setPendingConnection] = useState<SshConnection | null>(null);
+  const [placeMenu, setPlaceMenu] = useState<HTMLElement | null>(null);
+  const [addingConnection, setAddingConnection] = useState(false);
   const [nameEdited, setNameEdited] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<'name' | 'path' | 'repo' | 'instructions' | 'form', string>>>({});
   const [saving, setSaving] = useState(false);
@@ -451,7 +476,6 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const [trustable, setTrustable] = useState(false);
   // Start from a folder on disk, or clone a repository into a new folder first.
   const [source, setSource] = useState<Source>('folder');
-  const [sourceMenu, setSourceMenu] = useState<HTMLElement | null>(null);
   const [repo, setRepo] = useState('');
   const [parent, setParent] = useState('');
   const [cloning, setCloning] = useState(false);
@@ -460,11 +484,10 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const [showInstructions, setShowInstructions] = useState(false);
   // A new SSH server waiting for the user to confirm its fingerprint before the project is created.
   const [hostKey, setHostKey] = useState<{ host: string; keys: SshHostKey[] } | null>(null);
-  // Servers from other remote projects and ~/.ssh/config; picking one fills in the connection details.
-  const [servers, setServers] = useState<SshServerChoice[] | null>(null);
-  const [savedServer, setSavedServer] = useState<number | null>(null);
-  const [serverMenu, setServerMenu] = useState<HTMLElement | null>(null);
   const [browsing, setBrowsing] = useState(false);
+  const connections = liveConnections ?? fetchedConnections;
+  const selected = connections.find(c => c.id === connectionId) ?? (pendingConnection?.id === connectionId ? pendingConnection : undefined) ?? (place === 'remote' ? connections[0] : undefined);
+  const remoteServer = selected ? sshServerFromConnection(selected) : undefined;
   const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
   const repoName = (text: string) => text.trim().replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '') ?? '';
   const target = source === 'clone' && parent && repoName(repo) ? `${parent.replace(/[\\/]+$/, '')}\\${repoName(repo)}` : '';
@@ -482,7 +505,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
     const folder = await api().chooseDirectory();
     if (folder) { setParent(folder); setErrors(x => ({ ...x, path: undefined })); }
   };
-  const pickSource = (next: Source) => { setSource(next); setErrors({}); setTrustable(false); };
+  const pickSource = (next: Source) => { setSource(next); setErrors({}); setTrustable(false); setDragging(false); setHostKey(null); };
 
   // A folder dropped on the zone is the project folder, or in clone mode where the clone goes.
   const isFileDrag = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
@@ -499,25 +522,62 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   };
 
   const trustServer = async (fingerprint: string) => {
+    if (!remoteServer) { setErrors({ form: 'Choose an SSH connection.' }); return; }
     setSaving(true); setErrors({});
-    try { await api().trustSshServer(server, fingerprint); setHostKey(null); await create(); }
+    try { await api().trustSshServer(remoteServer, fingerprint); setHostKey(null); await create(); }
     catch (e) { setSaving(false); setErrors({ form: cleanError(e) }); }
   };
-  const editServer = (next: SshServer) => { setServer(next); setHostKey(null); };
-  const pickServer = (index: number | null) => {
-    setSavedServer(index); editServer(index === null ? { host: '' } : servers![index].server);
+  const pickPlace = (next: 'local' | 'remote') => {
+    setPlace(next); setErrors({}); setTrustable(false); setDragging(false); setHostKey(null);
+    if (next === 'remote') setSource('ssh');
+    else if (source === 'ssh') setSource('folder');
+  };
+  const chooseLocal = () => {
+    if (pickedRepo) setSource('folder');
+    setPickedRepo(null);
+    pickPlace('local');
+  };
+  const pickConnectedRepo = (item: ConnectedRepo) => {
+    setPickedRepo(item);
+    setPlace('local');
+    setSource('clone');
+    setRepo(item.url);
+    setRemoteFolder('');
+    setErrors({});
+    setTrustable(false);
+    setDragging(false);
+    setHostKey(null);
+    if (!nameEdited) set({ name: repoName(item.label).slice(0, 40) });
+  };
+  const selectConnection = (connection: SshConnection) => {
+    if (connection.id !== connectionId) { setRemoteFolder(''); setHostKey(null); }
+    setConnectionId(connection.id);
+    setPendingConnection(connection);
     setErrors(x => ({ ...x, path: undefined, form: undefined }));
   };
+  const chooseConnection = (connection: SshConnection) => {
+    setPickedRepo(null);
+    pickPlace('remote');
+    selectConnection(connection);
+  };
+  const addSource = async () => {
+    if (place === 'remote') {
+      if (!connections.length) { setAddingConnection(true); return; }
+      const chosen = selected ?? connections[0];
+      if (chosen.id !== connectionId) selectConnection(chosen);
+      setBrowsing(true);
+      return;
+    }
+    await choose();
+  };
   useEffect(() => {
-    if (source !== 'ssh' || servers) return;
+    if (liveConnections) return;
     let live = true;
-    api().listSshServers().then(list => {
-      if (!live) return;
-      setServers(list);
-      if (list.length && !server.host.trim()) { setSavedServer(0); setServer(list[0].server); }
-    }, () => { if (live) setServers([]); });
+    const load = api().listSshConnections;
+    if (!load) return;
+    load().then(list => { if (live) setFetchedConnections(list); }, () => { if (live) setFetchedConnections([]); });
     return () => { live = false; };
-  }, [source]);
+  }, [liveConnections]);
   const trust = () => {
     setSaving(true);
     api().trustRepository(form.path).then(create, e => { setSaving(false); setErrors({ path: cleanError(e) }); });
@@ -526,20 +586,17 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const nameProblem = (name: string) => name.includes('@') ? 'Project names can’t contain @.' : '';
   const create = async () => {
     setTrustable(false);
-    let metadata: Pick<ProjectInput, 'repository' | 'deploymentLinks'>;
-    try { metadata = { repository: checkedRepository(form.repository), deploymentLinks: checkedDeployments(form.deploymentLinks ?? []) }; }
-    catch (e) { setErrors({ form: cleanError(e) }); return; }
     const name = form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.';
     let folder = form.path;
     if (source === 'ssh') {
       const local = { name, path: !/^(\/|~\/|~$)/.test(remoteFolder.trim()) ? 'Enter a remote folder, such as ~/projects/app or /srv/app.' : undefined,
-        form: !server.host.trim() ? 'Enter the remote server host.' : undefined };
+        form: !remoteServer ? 'Choose an SSH connection.' : undefined };
       if (local.name || local.path || local.form) { setErrors(local); return; }
       setSaving(true); setHostKey(null);
       try {
-        const check = await api().checkSshProject(server, remoteFolder);
+        const check = await api().checkSshProject(remoteServer!, remoteFolder);
         if ('hostKey' in check) { setHostKey(check.hostKey); setSaving(false); return; }
-        const project = await api().createSshProject({ ...form, ...metadata, path: check.path, name: form.name.trim() }, server);
+        const project = await api().createSshProject({ ...form, path: check.path, name: form.name.trim() }, remoteServer!);
         // The check just connected, so mark the connection verified instead of leaving it untested.
         if (project.location) void api().testMcpConnection(project.location.connectionId).catch(() => {});
         onCreated(project.id);
@@ -568,7 +625,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
       if (local.path || local.name) { setErrors(local); return; }
       setSaving(true);
     }
-    api().createProject({ ...form, ...metadata, path: folder, name: form.name.trim() }).then(p => onCreated(p.id), e => {
+    api().createProject({ ...form, path: folder, name: form.name.trim() }).then(p => onCreated(p.id), e => {
       setSaving(false);
       const message = cleanError(e);
       setTrustable(/doesn’t trust this repository/.test(message));
@@ -578,100 +635,115 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
     });
   };
 
-  const sourcePicker = (
-    <span className="project-drop__lead">
-      {SOURCES[source].lead}
-      <button type="button" className="project-drop__source" disabled={saving} aria-haspopup="menu" aria-expanded={!!sourceMenu}
-        onClick={e => setSourceMenu(sourceMenu ? null : e.currentTarget)}>
-        {SOURCES[source].place}<Icon name="chevron-down" size={12} />
-      </button>
-    </span>
-  );
+  const pickedPath = place === 'remote' ? remoteFolder : source === 'folder' ? form.path : '';
+  const rememberConnection = (saved: SshConnection) => {
+    setPendingConnection(saved);
+    setConnectionId(saved.id);
+    setFetchedConnections(list => list.some(c => c.id === saved.id) ? list.map(c => c.id === saved.id ? saved : c) : [...list, saved]);
+    setRemoteFolder('');
+    setHostKey(null);
+    setPickedRepo(null);
+    setPlace('remote');
+    setSource('ssh');
+  };
+  const repos = connectedRepositories(projects);
+  const placeLabel = pickedRepo?.label ?? (place === 'remote' && selected ? selected.displayName : 'this computer');
+  const placeItems: MenuItem[] = [
+    { label: 'This computer', trailing: place === 'local' && !pickedRepo ? '✓' : undefined, onSelect: chooseLocal },
+    { heading: 'Remote' },
+    ...connections.map((connection): MenuItem => ({
+      label: connection.displayName,
+      sub: sshConnectionLabel(connection),
+      trailing: place === 'remote' && selected?.id === connection.id ? '✓' : undefined,
+      onSelect: () => chooseConnection(connection),
+    })),
+    { icon: 'plus', label: 'Add SSH connection', onSelect: () => setAddingConnection(true) },
+    ...(repos.length ? [
+      { heading: 'Repository' } satisfies MenuItem,
+      ...repos.map((item): MenuItem => ({
+        label: item.label,
+        trailing: pickedRepo?.url === item.url ? '✓' : undefined,
+        onSelect: () => pickConnectedRepo(item),
+      })),
+    ] : []),
+  ];
 
   return (
-    <Modal className="project-create" onClose={onClose} ariaLabel="Create project">
+    <Modal className="confirm-dialog project-dialog project-create" onClose={onClose} ariaLabel="Create project">
       <div className="project-create__head">
-        <h2 className="project-create__title">Create project</h2>
-        <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button>
+        <h2 className="confirm-dialog__title">Create project</h2>
+        <button type="button" className="icon-button icon-button--ghost project-create__close" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button>
       </div>
 
-      <label className="project-create__label" htmlFor="project-name">Project name</label>
-      <div className="project-name">
-        <ProjectTile project={form} size={28} label="Choose icon and color" expanded={!!styling} onClick={e => setStyling(styling ? null : e.currentTarget)} />
-        <input id="project-name" className={'field project-name__input' + (errors.name ? ' is-invalid' : '')} value={form.name} maxLength={40} autoFocus aria-invalid={!!errors.name} placeholder="Project name" spellCheck={false}
+      <div className={'project-name' + (errors.name ? ' is-invalid' : '')}>
+        <button type="button" className="project-name__icon" style={{ color: inkColor(form.color) }} disabled={saving}
+          aria-label="Choose icon and color" aria-haspopup="dialog" aria-expanded={!!styling} title="Choose icon and color"
+          onClick={e => setStyling(styling ? null : e.currentTarget)}>
+          <Icon name={projectIcon(form.icon)} size={20} strokeWidth={1.75} />
+          <Icon name="chevron-down" size={12} />
+        </button>
+        <input id="project-name" className="project-name__input" value={form.name} maxLength={40} autoFocus disabled={saving} aria-label="Project name" aria-invalid={!!errors.name} aria-describedby={errors.name ? 'project-name-error' : undefined} placeholder="Project name" spellCheck={false}
           onChange={e => { set({ name: e.target.value }); setNameEdited(true); setErrors(x => ({ ...x, name: nameProblem(e.target.value) || undefined })); }}
           onKeyDown={e => { if (e.key === 'Enter' && !saving) void create(); }} />
       </div>
-      {errors.name && <span className="project-field__error" role="alert">{errors.name}</span>}
+      {errors.name && <span id="project-name-error" className="project-field__error" role="alert">{errors.name}</span>}
 
-      <span className="project-create__label">Project location</span>
-      <div className={'project-drop' + (dragging ? ' is-over' : '') + (errors.path || errors.repo ? ' is-invalid' : '')}
-        onDragEnter={e => { if (isFileDrag(e)) { e.preventDefault(); setDragging(true); } }}
-        onDragOver={e => { if (isFileDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
-        onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
-        onDrop={drop}>
-        {source === 'ssh' ? (
-          <div className="project-drop__clone">
-            {sourcePicker}
-            {!!servers?.length && (
-              <div className="role-field">Server
-                <button type="button" className="field project-server" aria-label="SSH server" aria-haspopup="menu" aria-expanded={!!serverMenu} disabled={saving}
-                  onClick={e => setServerMenu(serverMenu ? null : e.currentTarget)}>
-                  <span className="project-server__name">{savedServer === null ? 'New server' : servers[savedServer].label}</span>
-                  {savedServer !== null && <span className="project-server__detail">{servers[savedServer].detail}</span>}
-                  <Icon name="chevron-down" size={12} />
+      <section className="project-create__source" aria-labelledby="project-source-label">
+        <h3 id="project-source-label" className="project-create__label">Source folders</h3>
+        <div className={'source-folders' + (dragging && place === 'local' ? ' is-over' : '')}
+          onDragEnter={e => { if (!saving && place === 'local' && isFileDrag(e)) { e.preventDefault(); setDragging(true); } }}
+          onDragOver={e => { if (!saving && place === 'local' && isFileDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+          onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+          onDrop={drop}>
+          <div className="source-folders__prompt">
+            <span>Add a folder on</span>
+            <button type="button" className="source-folders__place" aria-label="Folder location" aria-haspopup="menu" aria-expanded={!!placeMenu} disabled={saving}
+              onClick={e => setPlaceMenu(placeMenu ? null : e.currentTarget)}>
+              <span className="source-folders__place-label">{placeLabel}</span>
+              <Icon name="chevron-down" size={12} />
+            </button>
+          </div>
+          {source === 'clone' ? <>
+            <label className="role-field">Repository
+              <input className={'field' + (errors.repo ? ' is-invalid' : '')} value={repo} spellCheck={false} placeholder="owner/repo or repository URL"
+                aria-label="Repository" aria-invalid={!!errors.repo} disabled={saving}
+                onChange={e => {
+                  setRepo(e.target.value); setPickedRepo(current => current?.url === e.target.value ? current : null); setErrors(x => ({ ...x, repo: undefined }));
+                  if (!nameEdited) set({ name: repoName(e.target.value).slice(0, 40) });
+                }} />
+            </label>
+            {errors.repo && <span className="project-field__error" role="alert">{errors.repo}</span>}
+            <label className="role-field">Destination
+              <span className="remote-folder">
+                <input className={'field' + (errors.path ? ' is-invalid' : '')} aria-label="Clone destination" aria-invalid={!!errors.path} readOnly value={parent} placeholder="Choose a folder" title={parent} />
+                <button type="button" className="text-button" disabled={saving} onClick={chooseParent}>Browse</button>
+              </span>
+            </label>
+            {target && !errors.path && <span className="text-tertiary project-field__hint" title={target}>Creates {target}</span>}
+          </> : <>
+            {pickedPath && (
+              <div className="source-folders__picked">
+                <Icon name="folder" size={16} />
+                <span className="source-folders__picked-text">
+                  <span>{place === 'remote' && selected ? selected.displayName : (folderName(pickedPath) || pickedPath)}</span>
+                  <span className="source-folders__path" title={pickedPath}>{pickedPath}</span>
+                </span>
+                <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="Remove folder" disabled={saving}
+                  onClick={() => { if (place === 'remote') setRemoteFolder(''); else set({ path: '' }); setErrors(x => ({ ...x, path: undefined })); }}>
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             )}
-            {savedServer === null
-              ? <SshFields value={server} onChange={editServer} disabled={saving} />
-              : <button type="button" className="text-button project-server__edit" disabled={saving} onClick={() => setSavedServer(null)}>Edit connection details</button>}
-            <label className="role-field">Remote folder
-              <span className="remote-folder">
-                <input className="field" aria-label="Remote project folder" value={remoteFolder} disabled={saving} placeholder="~/projects/app" onChange={e => { setRemoteFolder(e.target.value); setErrors(x => ({ ...x, path: undefined })); }} />
-                <button type="button" className="pill-button" disabled={saving || !server.host.trim()} onClick={() => setBrowsing(true)}>Browse…</button>
-              </span>
-            </label>
-            {hostKey
-              ? <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>
-              : <p className="settings-section__note">Relay connects once to check the server and folder, then you choose which agents can use it from the project page.</p>}
-          </div>
-        ) : source === 'folder' && form.path ? (
-          <div className="project-drop__chosen">
-            <Icon name="folder" size={18} />
-            <span className="project-drop__text">
-              <span className="project-drop__name">{folderName(form.path)}</span>
-              <span className="project-drop__path" title={form.path}>{form.path}</span>
-            </span>
-            <button type="button" className="text-button" disabled={saving} onClick={choose}>Change</button>
-            <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="Remove folder" disabled={saving}
-              onClick={() => { set({ path: '' }); setTrustable(false); setErrors(x => ({ ...x, path: undefined })); }}><Icon name="close" size={14} /></button>
-          </div>
-        ) : source === 'folder' ? (
-          <div className="project-drop__empty">
-            {sourcePicker}
-            <button type="button" className="project-drop__add" onClick={choose}><Icon name="folder-open" size={14} />Add</button>
-            <span className="project-drop__hint">or drop a folder here</span>
-          </div>
-        ) : (
-          <div className="project-drop__clone">
-            {sourcePicker}
-            <input className={'field' + (errors.repo ? ' is-invalid' : '')} value={repo} spellCheck={false} placeholder="owner/repo or https://github.com/owner/repo"
-              aria-label="Repository" aria-invalid={!!errors.repo} disabled={saving}
-              onChange={e => {
-                setRepo(e.target.value); setErrors(x => ({ ...x, repo: undefined }));
-                if (!nameEdited) set({ name: repoName(e.target.value).slice(0, 40) });
-              }} />
-            {errors.repo && <span className="project-field__error" role="alert">{errors.repo}</span>}
-            <span className="project-drop__into">
-              <span className="text-secondary">Clone into</span>
-              <span className={'project-drop__path' + (parent ? '' : ' is-empty')} title={parent}>{parent || 'a folder you choose or drop here'}</span>
-              <button type="button" className="text-button" disabled={saving} onClick={chooseParent}>{parent ? 'Change' : 'Choose…'}</button>
-            </span>
-            {target && !errors.path && <span className="text-tertiary project-field__hint">Creates {target}</span>}
-          </div>
-        )}
-      </div>
+            {hostKey && <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>}
+            <button type="button" className="pill-button pill-button--small source-folders__add" disabled={saving} onClick={() => void addSource()}>
+              <Icon name="folder-plus" size={14} />
+              {pickedPath ? 'Change' : 'Add'}
+            </button>
+          </>}
+        </div>
+      {place === 'local' && <button type="button" className="text-button project-create__disclosure" disabled={saving} onClick={() => { if (source === 'clone') setPickedRepo(null); pickSource(source === 'clone' ? 'folder' : 'clone'); }}>
+        {source === 'clone' ? 'Use existing folder' : 'Clone repository'}
+      </button>}
       {errors.path && <span className="project-field__error" role="alert">{errors.path}</span>}
       {source === 'ssh' && suggestion && (
         <span className="project-field__row">
@@ -684,45 +756,33 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
           <button type="button" className="pill-button pill-button--small" disabled={saving} onClick={trust}>Trust folder</button>
         </span>
       )}
+      </section>
 
-      <RepositoryFields value={form.repository} onChange={repository => set({ repository })} disabled={saving} folder={source === 'folder' ? form.path : undefined} remote={source === 'ssh'} autofill />
-      <DeploymentFields value={form.deploymentLinks ?? []} onChange={deploymentLinks => set({ deploymentLinks })} disabled={saving} />
+      <button type="button" className="text-button project-create__disclosure" disabled={saving} aria-expanded={showInstructions} aria-controls="project-instructions-fields" onClick={() => setShowInstructions(v => !v)}>
+        <Icon name={showInstructions ? 'chevron-down' : 'chevron-right'} size={12} />Instructions
+      </button>
       {showInstructions && (
-        <>
-          <label className="project-create__label" htmlFor="project-instructions">Instructions</label>
-          <textarea id="project-instructions" className={'field field--area' + (errors.instructions ? ' is-invalid' : '')} value={form.instructions} maxLength={8000} rows={3}
+        <div id="project-instructions-fields" className="project-create__instructions">
+          <textarea aria-label="Instructions" id="project-instructions" className={'field field--area' + (errors.instructions ? ' is-invalid' : '')} value={form.instructions} maxLength={8000} rows={3}
             autoFocus={!form.instructions} placeholder="What agents should know when working in this folder" onChange={e => set({ instructions: e.target.value })} />
           {errors.instructions && <span className="project-field__error" role="alert">{errors.instructions}</span>}
-        </>
+        </div>
       )}
 
-      <div className="project-create__tip">
-        <Icon name="lightbulb" size={16} />
-        <p>Projects keep an agent’s tasks, docs and Git history around one folder. Agents follow the project’s instructions whenever they work in it.</p>
-      </div>
-
       {errors.form && <p className="confirm-dialog__error" role="alert">{errors.form}</p>}
-      <div className="project-create__foot">
-        <button type="button" className="text-button" aria-expanded={showInstructions} onClick={() => setShowInstructions(v => !v)}>
-          {showInstructions ? 'Hide instructions' : form.instructions ? 'Instructions' : 'Add instructions'}<Icon name={showInstructions ? 'chevron-down' : 'chevron-right'} size={12} />
-        </button>
+      <div className="confirm-dialog__actions">
+        <button type="button" className="pill-button" disabled={saving} onClick={onClose}>Cancel</button>
         <button className="pill-button pill-button--primary" disabled={saving} onClick={() => { void create(); }}>
           {cloning ? 'Cloning…' : saving && source === 'ssh' ? 'Checking…' : source === 'clone' ? 'Clone and create' : 'Create project'}
         </button>
       </div>
 
-      {browsing && <RemoteFolderBrowser server={server} start={remoteFolder} onClose={() => setBrowsing(false)} onPick={folder => {
+      {browsing && remoteServer && <RemoteFolderBrowser server={remoteServer} start={remoteFolder} onClose={() => setBrowsing(false)} onPick={folder => {
         setRemoteFolder(folder); setErrors(x => ({ ...x, path: undefined }));
         if (!nameEdited && folder !== '~' && folder !== '/') set({ name: folderName(folder).slice(0, 40) });
       }} />}
-      {serverMenu && servers && <Menu anchor={serverMenu} placement="below-start" className="context-menu" width={serverMenu.offsetWidth} onClose={() => setServerMenu(null)}
-        items={[
-          ...servers.map((choice, i): MenuItem => ({ icon: choice.source === 'project' ? 'server' : 'terminal', label: choice.label, sub: choice.detail, trailing: i === savedServer ? '✓' : undefined, onSelect: () => pickServer(i) })),
-          { separator: true },
-          { icon: 'plus', label: 'New server', trailing: savedServer === null ? '✓' : undefined, onSelect: () => pickServer(null) },
-        ]} />}
-      {sourceMenu && <Menu anchor={sourceMenu} placement="below-start" className="context-menu" width={200} onClose={() => setSourceMenu(null)}
-        items={(Object.keys(SOURCES) as Source[]).map(key => ({ icon: SOURCES[key].icon, label: SOURCES[key].label, trailing: key === source ? '✓' : undefined, onSelect: () => pickSource(key) }))} />}
+      {addingConnection && <SshConnectionDialog onClose={() => setAddingConnection(false)} onSaved={saved => { rememberConnection(saved); setAddingConnection(false); setBrowsing(true); }} />}
+      {placeMenu && <Menu className="source-place-menu" anchor={placeMenu} placement="below-start" onClose={() => { setPlaceMenu(null); placeMenu.focus(); }} items={placeItems} />}
       {styling && <IconPopover anchor={styling} icon={form.icon} color={form.color} onChange={set} onClose={() => setStyling(null)} />}
     </Modal>
   );
