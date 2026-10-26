@@ -66,6 +66,7 @@ const api: RelayApi = {
   checkSshProject: call('checkSshProject') as RelayApi['checkSshProject'],
   trustSshServer: call('trustSshServer') as RelayApi['trustSshServer'],
   listSshServers: call('listSshServers') as RelayApi['listSshServers'],
+  browseSshFolder: call('browseSshFolder') as RelayApi['browseSshFolder'],
   updateProject: call('updateProject') as RelayApi['updateProject'],
   trustRepository: call('trustRepository') as RelayApi['trustRepository'],
   cloneRepository: call('cloneRepository') as RelayApi['cloneRepository'],

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import type { AppState, McpConnectionInput, ProjectInput, SshHostKey, SshServerChoice } from '../shared/types';
+import type { AppState, McpConnectionInput, ProjectInput, RemoteFolderListing, SshHostKey, SshServerChoice } from '../shared/types';
 import { quote, runSsh, sshServerSchema, type SshServer } from './ssh';
 import { isUnknownHostKey, scanHostKeys, trustHostKey } from './sshHostKeys';
 import type { ProjectService } from './projects';
@@ -118,6 +118,28 @@ export async function checkSshProject(serverInput: unknown, folderInput: unknown
   const resolved = result.stdout.trim().split(/\r?\n/).pop() ?? '';
   if (!resolved.startsWith('/')) throw new Error('The server did not report the folder location.');
   return { path: resolved };
+}
+
+const FOLDER_LIMIT = 500;
+/** One level of folders for the remote folder browser. Hidden folders are left out; symlinks to folders are listed. */
+export async function browseSshFolder(serverInput: unknown, folderInput: unknown, signal = AbortSignal.timeout(30000)): Promise<RemoteFolderListing | { hostKey: { host: string; keys: SshHostKey[] } }> {
+  const server = sshServerSchema.parse(serverInput);
+  const folder = typeof folderInput === 'string' && folderInput.trim() ? folderInput.trim() : '~';
+  if (!/^(\/|~\/|~$)/.test(folder) || /[\x00-\x1f]/.test(folder) || folder.length > 2048) throw new Error(folderError);
+  const target = folder === '~' ? '"$HOME"' : folder.startsWith('~/') ? `"$HOME"/${quote(folder.slice(2))}` : quote(folder);
+  // Prints the resolved folder and resolved $HOME, then one line per subfolder: G for a Git repository, D otherwise.
+  const command = `cd -- ${target} 2>/dev/null || exit 3; pwd -P; (cd -- "$HOME" 2>/dev/null && pwd -P) || printf '%s\\n' "$HOME"; ` +
+    `for d in *; do [ -d "$d" ] || continue; if [ -e "$d/.git" ]; then printf 'G %s\\n' "$d"; else printf 'D %s\\n' "$d"; fi; done | head -n ${FOLDER_LIMIT + 1}`;
+  const result = await runSsh(server, { command, timeoutMs: 20000 }, signal);
+  if (result.exitCode === 3) throw new Error(`The folder ${folder} doesn't exist on the server, or you can't open it.`);
+  if (result.exitCode !== 0) {
+    if (isUnknownHostKey(result.stderr)) return { hostKey: await scanHostKeys(server) };
+    throw failure(result.stderr);
+  }
+  const [resolved = '', home = '', ...lines] = result.stdout.split('\n');
+  if (!resolved.startsWith('/')) throw new Error('The server did not report the folder location.');
+  const folders = lines.filter(line => /^[GD] ./.test(line)).map(line => ({ name: line.slice(2), git: line[0] === 'G' }));
+  return { path: resolved, home: home.startsWith('/') ? home : '', folders: folders.slice(0, FOLDER_LIMIT).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })), truncated: folders.length > FOLDER_LIMIT };
 }
 
 /** Saves a new server's confirmed host key; refuses once the server is known, so a changed key is never replaced. */

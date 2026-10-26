@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Coordinator } from './coordinator';
 import { cloneRepository, trustRepository } from './projects';
-import { checkSshProject, createSshProject, listSshServers, removeProjectWithConnection, trustSshServer } from './projectSsh';
+import { browseSshFolder, checkSshProject, createSshProject, listSshServers, removeProjectWithConnection, trustSshServer } from './projectSsh';
 import { saveState } from './store';
 import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
@@ -182,6 +182,7 @@ function registerIpc() {
   handle('checkSshProject', (server, folder) => checkSshProject(server, folder));
   handle('trustSshServer', (server, fingerprint) => trustSshServer(server, fingerprint));
   handle('listSshServers', () => listSshServers(coordinator.state));
+  handle('browseSshFolder', (server, folder) => browseSshFolder(server, folder));
   handle('createSshProject', (input, server) => createSshProject(coordinator.projects, coordinator.connections, input, server));
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
   handle('removeProject', id => removeProjectWithConnection(coordinator.projects, coordinator.connections, id));

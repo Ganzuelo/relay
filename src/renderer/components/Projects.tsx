@@ -13,6 +13,7 @@ import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { ProjectDocs, ProjectGitSection, useProjectGit } from './ProjectPanels';
 import { ProjectTickets } from './Tickets';
 import { SshFields, type SshServer } from './SshFields';
+import { RemoteFolderBrowser } from './RemoteFolderBrowser';
 import { ConnectionAccess, ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
 
 const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
@@ -320,6 +321,7 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
   const [hostKey, setHostKey] = useState<{ host: string; keys: SshHostKey[] } | null>(null);
   // Which action resumes once the user trusts a new server.
   const [afterTrust, setAfterTrust] = useState<'save' | 'test'>('save');
+  const [browsing, setBrowsing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null);
   const serverChanged = !!connection && JSON.stringify(server) !== JSON.stringify(connection.ssh);
@@ -374,7 +376,10 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
     {project.location && <SshFields value={server} onChange={next => edited(() => setServer(next))} disabled={saving || !connection} />}
     <label className="role-field">{project.location ? 'Remote folder' : 'Project folder'}<input className="field" aria-label="Project location" value={folder} placeholder={project.location ? '~/projects/app' : undefined} onChange={e => { const value = e.target.value; edited(() => setFolder(value)); }} /></label>
     {hostKey && <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>}
-    {!project.location && <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
+    {project.location
+      ? <button className="pill-button" disabled={saving || !connection || !server.host.trim()} onClick={() => setBrowsing(true)}>Browse…</button>
+      : <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
+    {browsing && <RemoteFolderBrowser server={server} start={folder} onPick={next => edited(() => setFolder(next))} onClose={() => setBrowsing(false)} />}
     <p className="settings-section__note">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
     {tested && !tested.ok && <p className="confirm-dialog__error" role="alert">{tested.text}</p>}
     {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
@@ -447,6 +452,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const [servers, setServers] = useState<SshServerChoice[] | null>(null);
   const [savedServer, setSavedServer] = useState<number | null>(null);
   const [serverMenu, setServerMenu] = useState<HTMLElement | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const set = (patch: Partial<ProjectInput>) => setForm(f => ({ ...f, ...patch }));
   const repoName = (text: string) => text.trim().replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/i, '') ?? '';
   const target = source === 'clone' && parent && repoName(repo) ? `${parent.replace(/[\\/]+$/, '')}\\${repoName(repo)}` : '';
@@ -605,7 +611,12 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
             {savedServer === null
               ? <SshFields value={server} onChange={editServer} disabled={saving} />
               : <button type="button" className="text-button project-server__edit" disabled={saving} onClick={() => setSavedServer(null)}>Edit connection details</button>}
-            <label className="role-field">Remote folder<input className="field" aria-label="Remote project folder" value={remoteFolder} disabled={saving} placeholder="~/projects/app" onChange={e => { setRemoteFolder(e.target.value); setErrors(x => ({ ...x, path: undefined })); }} /></label>
+            <label className="role-field">Remote folder
+              <span className="remote-folder">
+                <input className="field" aria-label="Remote project folder" value={remoteFolder} disabled={saving} placeholder="~/projects/app" onChange={e => { setRemoteFolder(e.target.value); setErrors(x => ({ ...x, path: undefined })); }} />
+                <button type="button" className="pill-button" disabled={saving || !server.host.trim()} onClick={() => setBrowsing(true)}>Browse…</button>
+              </span>
+            </label>
             {hostKey
               ? <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>
               : <p className="settings-section__note">Relay connects once to check the server and folder, then you choose which agents can use it from the project page.</p>}
@@ -683,6 +694,10 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
         </button>
       </div>
 
+      {browsing && <RemoteFolderBrowser server={server} start={remoteFolder} onClose={() => setBrowsing(false)} onPick={folder => {
+        setRemoteFolder(folder); setErrors(x => ({ ...x, path: undefined }));
+        if (!nameEdited && folder !== '~' && folder !== '/') set({ name: folderName(folder).slice(0, 40) });
+      }} />}
       {serverMenu && servers && <Menu anchor={serverMenu} placement="below-start" className="context-menu" width={serverMenu.offsetWidth} onClose={() => setServerMenu(null)}
         items={[
           ...servers.map((choice, i): MenuItem => ({ icon: choice.source === 'project' ? 'server' : 'terminal', label: choice.label, sub: choice.detail, trailing: i === savedServer ? '✓' : undefined, onSelect: () => pickServer(i) })),

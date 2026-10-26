@@ -643,6 +643,8 @@ export interface McpCredentials {
 }
 export interface SshHostKey { type: string; label: string; fingerprint: string }
 /** A server the user can pick when adding a remote project: one already used by a project, or a Host alias from ~/.ssh/config. */
+/** One level of a remote folder: `path` is absolute, `home` is the server's $HOME, and `git` marks folders holding a repository. */
+export interface RemoteFolderListing { path: string; home: string; folders: { name: string; git: boolean }[]; truncated: boolean }
 export interface SshServerChoice { server: NonNullable<McpConnectionInput['ssh']>; source: 'project' | 'config'; label: string; detail: string }
 export interface McpConnection extends McpConnectionInput {
   id: string;
@@ -803,6 +805,8 @@ export interface RelayApi {
   checkSshProject(server: NonNullable<McpConnectionInput['ssh']>, folder: string): Promise<{ path: string } | { hostKey: { host: string; keys: SshHostKey[] } }>;
   /** Servers from existing remote projects (most recently active first), then Host aliases from ~/.ssh/config. */
   listSshServers(): Promise<SshServerChoice[]>;
+  /** Lists the folders inside `folder` (default ~) on the server, or returns a new server's host keys to confirm first. */
+  browseSshFolder(server: NonNullable<McpConnectionInput['ssh']>, folder?: string): Promise<RemoteFolderListing | { hostKey: { host: string; keys: SshHostKey[] } }>;
   /** Saves a new server's confirmed host key to known_hosts. */
   trustSshServer(server: NonNullable<McpConnectionInput['ssh']>, fingerprint: string): Promise<void>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;

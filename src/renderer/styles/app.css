@@ -1091,6 +1091,19 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .project-server__detail { flex: 1; min-width: 0; color: var(--sand-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-server .icon { margin-left: auto; flex: none; color: var(--sand-icon-tertiary); }
 .project-server__edit { align-self: flex-start; margin: -4px 0 0 -6px; }
+.remote-folder { display: flex; align-items: center; gap: 8px; }
+.remote-folder .field { flex: 1; min-width: 0; }
+.remote-browser { width: min(480px, calc(100vw - 32px)); }
+.remote-browser__bar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.remote-browser__path { flex: 1; min-width: 0; margin-left: 4px; font-size: 13px; color: var(--sand-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-browser__list { height: 280px; overflow-y: auto; padding: 4px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--sand-bg-secondary); transition: opacity 0.12s ease-out; }
+.remote-browser__list.is-loading { opacity: 0.6; }
+.remote-browser__item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border-radius: 6px; text-align: left; font-size: 13px; color: var(--sand-text-primary); }
+.remote-browser__item:hover:not(:disabled) { background: var(--sand-bg-hover); }
+.remote-browser__item .icon { flex: none; color: var(--sand-icon-secondary); }
+.remote-browser__item .icon:last-child { color: var(--sand-icon-tertiary); }
+.remote-browser__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-browser__empty { margin: 0; padding: 10px 8px; font-size: 13px; color: var(--sand-text-tertiary); }
 .project-drop__into { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .project-drop__into .project-drop__path { flex: 1; font-size: 13px; }
 .project-create__tip { display: flex; gap: 12px; margin-top: 6px; padding: 12px 14px; border-radius: 12px; background: var(--sand-bg-secondary); color: var(--sand-icon-secondary); }
