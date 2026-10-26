@@ -175,8 +175,19 @@ export interface RepositoryLink { originalInput?: string; url: string; provider?
 export interface DeploymentLink { connectionId?: string; id: string; label: string; url: string; environment?: string; dashboardUrl?: string; provider: 'vercel' | 'github-pages' | 'other' }
 export interface DeploymentConnectionInput { name: string; provider: 'vercel' | 'github-pages'; project?: string; teamId?: string; owner?: string; repo?: string }
 export interface DeploymentConnection extends DeploymentConnectionInput { id: string; hasCredentials: boolean }
-export interface DeploymentStatus { error?: string; connectionState?: 'connected' | 'disconnected' | 'unauthorized' | 'forbidden' | 'rate-limited' | 'not-found' | 'error'; stale?: boolean; lastSuccessAt?: number; branch?: string; checkedAt: number; state: 'ready' | 'building' | 'error' | 'unknown'; url?: string; detail?: string; deployments: { id: string; state: string; url?: string; createdAt?: number; environment?: string; branch?: string; commit?: string }[] }
+export interface DeploymentStatus { error?: string; connectionState?: 'connected' | 'disconnected' | 'unauthorized' | 'forbidden' | 'rate-limited' | 'not-found' | 'error'; stale?: boolean; lastSuccessAt?: number; branch?: string; checkedAt: number; state: 'ready' | 'building' | 'error' | 'unknown'; url?: string; detail?: string; deployments: { id: string; state: string; url?: string; createdAt?: number; environment?: string; branch?: string; commit?: string; message?: string }[] }
+/** A section of the project page the user added. Order is page order; each kind appears once. */
+export type ProjectModule =
+  | { kind: 'repository' }
+  /** `folders` are project-relative (`.` is the root's own files); absent scans the usual docs folders. */
+  | { kind: 'docs'; folders?: string[] }
+  /** A private board is the user's alone: agents can't list or change its tickets. */
+  | { kind: 'tickets'; private?: boolean }
+  | { kind: 'deployments' };
+export type ProjectModuleKind = ProjectModule['kind'];
 export interface Project {
+  /** Absent on projects saved before modules: they show every module, as the page did then. */
+  modules?: ProjectModule[];
   repository?: RepositoryLink | null;
   deploymentLinks?: DeploymentLink[];
   deploymentConnections?: DeploymentConnection[];
@@ -281,7 +292,7 @@ export interface ProjectGit {
 export interface GitChange { path: string; from?: string; kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict'; staged: boolean }
 /** A Markdown file in the project: in its root or in a docs-like folder. `path` is relative, with forward slashes. */
 export interface ProjectDoc { path: string; title: string; modifiedAt: number }
-export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location' | 'repository' | 'deploymentLinks'>>;
+export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location' | 'repository' | 'deploymentLinks' | 'modules'>>;
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
 export interface ProjectInfo extends Project { folderMissing: boolean }
@@ -864,6 +875,8 @@ export interface RelayApi {
   branchCommits(id: string, branch: string): Promise<GitCommit[]>;
   uncommittedChanges(id: string): Promise<{ changes: GitChange[]; total: number }>;
   projectDocs(id: string): Promise<ProjectDoc[]>;
+  /** Folders with Markdown in a local project, for choosing the Docs module's folders. */
+  projectDocFolders(id: string): Promise<{ path: string; count: number }[]>;
   openProjectDoc(id: string, path: string): Promise<void>;
   // Skills
   getSkillCatalog(refresh?: boolean): Promise<CatalogEntry[]>;

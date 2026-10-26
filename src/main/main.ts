@@ -207,6 +207,7 @@ function registerIpc() {
   handle('branchCommits', (id, branch) => coordinator.projects.branchCommits(id, branch));
   handle('uncommittedChanges', id => coordinator.projects.uncommittedChanges(id));
   handle('projectDocs', id => coordinator.projects.docs(id));
+  handle('projectDocFolders', id => coordinator.projects.docFolders(id));
   handle('openProjectDoc', async (id, rel) => {
     const error = await shell.openPath(coordinator.projects.docPath(id, rel));
     if (error) throw new Error(error);

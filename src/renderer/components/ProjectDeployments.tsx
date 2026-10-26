@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import type { DeploymentConnection, DeploymentConnectionInput, DeploymentLink, DeploymentStatus, Project } from '../../shared/types';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { DeploymentConnection, DeploymentConnectionInput, DeploymentLink, DeploymentStatus, Project, RepositoryProvider } from '../../shared/types';
 import { deploymentUrl, validateDeploymentLinks } from '../../shared/deployments';
+import { commitUrl } from '../../shared/repository';
+import '../styles/project-modules.css';
 import { api, Icon } from '../lib/ui';
 import { Select } from './controls';
 import { Modal } from './Modal';
@@ -11,6 +13,7 @@ import '../styles/project-integrations.css';
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 const STATUS_NAMES = { ready: 'Ready', building: 'Building', error: 'Deployment failed', unknown: 'Status unknown' };
+type Repo = { url: string; provider: RepositoryProvider } | undefined;
 export function DeploymentFields({ value, onChange, disabled, projectId }: { projectId?: string; value: DeploymentLink[]; onChange(value: DeploymentLink[]): void; disabled?: boolean }) {
   const [connections, setConnections] = useState<DeploymentConnection[]>([]);
   useEffect(() => { let live = true; if (projectId && api().listDeploymentConnections) api().listDeploymentConnections(projectId).then(items => { if (live) setConnections(items); }, () => {}); return () => { live = false; }; }, [projectId]);
@@ -35,13 +38,36 @@ function WebLink({ url, label }: { url: string; label: string }) {
   return <a className="icon-button icon-button--small" href={url} target="_blank" rel="noreferrer" aria-label={label} title={label}><Icon name="external-link" size={14} /></a>;
 }
 
-function ConnectionStatus({ projectId, connection, onRemove, onEdit }: { projectId: string; connection: DeploymentConnection; onRemove(): void; onEdit(): void }) {
+/** Recent deployments, newest first, each with its commit linked into the project's repository when one is known. */
+function DeploymentActivity({ deployments, repository }: { deployments: DeploymentStatus['deployments']; repository: Repo }) {
+  if (!deployments.length) return null;
+  return <ol className="deployment-activity" aria-label="Recent deployments">
+    {deployments.map(item => {
+      const state = item.state in STATUS_NAMES ? item.state : 'unknown';
+      const link = item.commit ? commitUrl(repository, item.commit) : undefined;
+      const sha = item.commit?.slice(0, 7);
+      return <li key={item.id} className="deployment-activity__item">
+        <span className={'deployment-activity__dot is-' + state} title={STATUS_NAMES[state as keyof typeof STATUS_NAMES]} aria-label={STATUS_NAMES[state as keyof typeof STATUS_NAMES]} />
+        <span className="deployment-activity__main">
+          <span>{item.environment ? item.environment[0].toUpperCase() + item.environment.slice(1) : 'Deployment'}{item.branch ? ` · ${item.branch}` : ''}</span>
+          {sha && (link ? <a className="deployment-activity__commit" href={link} target="_blank" rel="noreferrer" title={`Open commit ${item.commit} in the repository`}>{sha}</a> : <code className="deployment-activity__commit">{sha}</code>)}
+          {item.message && <span className="deployment-activity__subject" title={item.message}>{item.message}</span>}
+        </span>
+        {item.createdAt && <span className="text-tertiary">{ago(item.createdAt)}</span>}
+        {item.url && <WebLink url={item.url} label={`Open deployment ${item.id}`} />}
+      </li>;
+    })}
+  </ol>;
+}
+
+function ConnectionStatus({ projectId, connection, repository, onRemove, onEdit }: { projectId: string; connection: DeploymentConnection; repository: Repo; onRemove(): void; onEdit(): void }) {
   const [snapshot, setSnapshot] = useState<DeploymentStatus | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  // Refresh is explicit. A failed request retains the last successful result.
+  // Recent activity is read once when the section opens, then on Refresh. A failed request retains the last successful result.
+  useEffect(() => { if (connection.hasCredentials) void refresh(); }, []);
   const refresh = async () => {
     setBusy(true); setError('');
     try {
@@ -66,21 +92,21 @@ function ConnectionStatus({ projectId, connection, onRemove, onEdit }: { project
     {error && <p className="confirm-dialog__error" role="alert">{error}{snapshot ? ' Showing the last successful check.' : ' Try refreshing again.'}</p>}
     {snapshot ? <><p>{STATUS_NAMES[snapshot.state]} <span className="text-tertiary">Checked {ago(snapshot.checkedAt)}{error ? ' · Stale' : ''}</span>{snapshot.url && <WebLink url={snapshot.url} label={`Open ${connection.name} site`} />}</p>{snapshot.detail && <p className="text-secondary">{snapshot.detail}</p>}
       {snapshot.branch && <p className="text-secondary">Branch: {snapshot.branch}</p>}
-      {snapshot.deployments.map(item => <p key={item.id}>{STATUS_NAMES[item.state as keyof typeof STATUS_NAMES] ?? item.state}{item.environment ? ` · ${item.environment}` : ''}{item.branch ? ` · ${item.branch}` : ''}{item.commit ? ` · ${item.commit.slice(0, 7)}` : ''}{item.createdAt ? ` · ${ago(item.createdAt)}` : ''}{item.url && <WebLink url={item.url} label={`Open deployment ${item.id}`} />}</p>)}</> : !busy && <p className="text-tertiary">Refresh to check deployment status.</p>}
+      <DeploymentActivity deployments={snapshot.deployments} repository={repository} /></> : !busy && <p className="text-tertiary">{connection.hasCredentials ? 'Refresh to check deployment status.' : 'Add an access token to see recent deployments.'}</p>}
   </div></div>;
 }
 
-export function ProjectDeployments({ project }: { project: Project }) {
+export function ProjectDeployments({ project, repository, menu }: { project: Project; repository?: Repo; menu?: ReactNode }) {
   const [connections, setConnections] = useState<DeploymentConnection[]>([]);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<DeploymentConnection | undefined>();
   useEffect(() => { let live = true; setConnections([]); setError(''); if (api().listDeploymentConnections) api().listDeploymentConnections(project.id).then(list => { if (live) setConnections(list); }, e => { if (live) setError(cleanError(e)); }); return () => { live = false; }; }, [project.id]);
   const remove = async (id: string) => { try { await api().removeDeploymentConnection(project.id, id); setConnections(items => items.filter(item => item.id !== id)); } catch (e) { setError(cleanError(e)); } };
-  return <section className="settings-section" aria-label="Project deployments"><ProjectSectionHeader title="Deployments" actions={<button type="button" className="icon-button icon-button--ghost icon-button--small" title="Connect deployment status" aria-label="Connect deployment status" onClick={() => setAdding(true)}><Icon name="plus" size={14} /></button>} />
+  return <section className="settings-section" aria-label="Project deployments"><ProjectSectionHeader title="Deployments" menu={menu} actions={<button type="button" className="icon-button icon-button--ghost icon-button--small" title="Connect deployment status" aria-label="Connect deployment status" onClick={() => setAdding(true)}><Icon name="plus" size={14} /></button>} />
     <div className="settings-card">{!project.deploymentLinks?.length && !connections.length && <div className="settings-row text-tertiary">Add site links in Edit project, or connect a provider to check status.</div>}
       {project.deploymentLinks?.map(link => <div className="settings-row project-integrations__launch" key={link.id}><ProjectProviderIcon provider={link.provider} /><span className="settings-row__stack"><span>{link.label}{link.environment ? ` · ${link.environment}` : ''}</span><span className="text-secondary">Saved link · {PROVIDER_NAMES[link.provider]}{link.connectionId ? ` · ${connections.find(c => c.id === link.connectionId)?.name ?? 'Disconnected connection'}` : ''}</span></span><WebLink url={link.url} label={`Open ${link.label} site`} />{link.dashboardUrl && <WebLink url={link.dashboardUrl} label={`Open ${link.label} dashboard`} />}</div>)}
-      {connections.map(connection => <ConnectionStatus key={project.id + connection.id + JSON.stringify(connection)} projectId={project.id} connection={connection} onRemove={() => void remove(connection.id)} onEdit={() => setEditing(connection)} />)}
+      {connections.map(connection => <ConnectionStatus key={project.id + connection.id + JSON.stringify(connection)} projectId={project.id} connection={connection} repository={repository} onRemove={() => void remove(connection.id)} onEdit={() => setEditing(connection)} />)}
     </div>{error && <p className="confirm-dialog__error" role="alert">{error}</p>}
     {(adding || editing) && <DeploymentConnectionDialog key={project.id} projectId={project.id} connection={editing} onClose={() => { setAdding(false); setEditing(undefined); }} onSaved={connection => { setConnections(items => [...items.filter(item => item.id !== connection.id), connection]); setAdding(false); setEditing(undefined); }} />}
   </section>;

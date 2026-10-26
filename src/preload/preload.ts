@@ -90,6 +90,7 @@ const api: RelayApi = {
   branchCommits: call('branchCommits') as RelayApi['branchCommits'],
   uncommittedChanges: call('uncommittedChanges') as RelayApi['uncommittedChanges'],
   projectDocs: call('projectDocs') as RelayApi['projectDocs'],
+  projectDocFolders: call('projectDocFolders') as RelayApi['projectDocFolders'],
   openProjectDoc: call('openProjectDoc') as RelayApi['openProjectDoc'],
   getSkillCatalog: call('getSkillCatalog') as RelayApi['getSkillCatalog'],
   readSkill: call('readSkill') as RelayApi['readSkill'],

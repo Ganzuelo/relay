@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { AppState, Bot, Project, Settings, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType } from '../../shared/types';
 import { TICKET_PRIORITIES, TICKET_TYPES } from '../../shared/types';
+import { ticketsShared } from '../../shared/projectModules';
 import { api, Icon, type IconName } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Select, type SelectOption } from './controls';
@@ -123,7 +124,10 @@ export function TicketRow({ state, ticket, agentOptions, onError, onOpenAgent, o
   const update = (input: TicketInput) => api().updateTicket(ticket.id, input).then(() => { onError(''); return true; }, e => { onError(cleanError(e)); return false; });
   const toggleDone = () => update({ status: ticket.status === 'done' ? 'todo' : 'done' });
   const live = ticketLive(bot, ticket);
-  const canSend = !!bot && ticket.status !== 'done' && !live;
+  // A private board is the user's alone: no assigning or sending.
+  const home = state.projects.find(p => p.id === ticket.projectId);
+  const solo = !!home && !ticketsShared(home);
+  const canSend = !!bot && ticket.status !== 'done' && !live && !solo;
   const send = () => api().sendTicket(ticket.id).then(() => onError(''), e => onError(cleanError(e)));
   const meta = `${ticket.createdAt === ticket.updatedAt ? 'Added' : 'Updated'} ${ago(ticket.updatedAt)} by ${who(state, ticket.updatedBy)}`;
 
@@ -151,11 +155,11 @@ export function TicketRow({ state, ticket, agentOptions, onError, onOpenAgent, o
         aria-label={`Send ${ticket.key} to ${bot!.name}`} title={ticket.status === 'todo' ? `Send to ${bot!.name}` : `Send to ${bot!.name} again`}>
         <Icon name="play" size={13} />
       </button>}
-      <span className="todo-row__assignee">
+      {!solo && <span className="todo-row__assignee">
         {bot ? <button className="todo-row__avatar" onClick={() => onOpenAgent(bot.id)} aria-label={`Open ${bot.name}'s chat`} title={`Open ${bot.name}'s chat`}><BotAvatar bot={bot} messages={state.messages[bot.id]} size={20} /></button> : <span className="todo-row__nobody" aria-hidden><Icon name="person-add" size={12} /></span>}
         <Select ariaLabel={`Assignee for ${ticket.key}`} value={ticket.assigneeId ?? UNASSIGNED} options={agentOptions} menuClassName="assignee-menu"
           onChange={id => { update({ assigneeId: id || null }); }} />
-      </span>
+      </span>}
       <Select ariaLabel={`Status of ${ticket.key}`} value={ticket.status} options={STATUS_OPTIONS} onChange={status => { update({ status }); }} />
     </div>
   );
@@ -270,7 +274,7 @@ function PrefixChip({ state, project, onError }: { state: AppState; project: Pro
 }
 
 /** The project page's Tickets section. */
-export function ProjectTickets({ state, project, onOpenAgent }: { state: AppState; project: Project; onOpenAgent(botId: string): void }) {
+export function ProjectTickets({ state, project, onOpenAgent, menu }: { state: AppState; project: Project; onOpenAgent(botId: string): void; menu?: ReactNode }) {
   const [title, setTitle] = useState('');
   const [assignee, setAssignee] = useState(UNASSIGNED);
   const [error, setError] = useState('');
@@ -280,26 +284,27 @@ export function ProjectTickets({ state, project, onOpenAgent }: { state: AppStat
   const tickets = state.tickets.filter(t => t.projectId === project.id);
   const of = (status: TicketStatus, sort = byRecent) => tickets.filter(t => t.status === status).sort(sort);
   const done = of('done');
+  const solo = !ticketsShared(project);
   useEffect(() => { setError(''); setTitle(''); }, [project.id]);
 
   const add = (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    api().addTicket({ title, projectId: project.id, assigneeId: assignee || null }).then(() => { setTitle(''); setError(''); }, err => setError(cleanError(err)));
+    api().addTicket({ title, projectId: project.id, assigneeId: solo ? null : assignee || null }).then(() => { setTitle(''); setError(''); }, err => setError(cleanError(err)));
   };
   const row = (t: Ticket) => <TicketRow key={t.id} state={state} ticket={t} agentOptions={agentOptions} onError={setError} onOpenAgent={onOpenAgent} />;
 
   return (
     <div className="settings-section">
-      <ProjectSectionHeader title="Tickets" meta={<><PrefixChip state={state} project={project} onError={setError} /><span className="text-tertiary project-todos__count">{tickets.length - done.length} open</span></>} />
+      <ProjectSectionHeader title="Tickets" menu={menu} meta={<><PrefixChip state={state} project={project} onError={setError} /><span className="text-tertiary project-todos__count">{tickets.length - done.length} open</span>{solo && <span className="project-module__private"><Icon name="lock" size={12} />Private</span>}</>} />
       <p className="settings-section__note">
-        {primary ? `${primary.name} keeps these as your primary agent. Assigning a ticket sends it to that agent, who keeps it updated as they work.` : 'Assigning a ticket sends it to that agent, who keeps it updated as they work. Choose a primary agent to have one agent manage them.'}
+        {solo ? 'Only you see this board. Agents can’t list, change or be sent these tickets; share it with agents from the module menu.' : primary ? `${primary.name} keeps these as your primary agent. Assigning a ticket sends it to that agent, who keeps it updated as they work.` : 'Assigning a ticket sends it to that agent, who keeps it updated as they work. Choose a primary agent to have one agent manage them.'}
       </p>
       <div className="settings-card project-todos">
         <form className="settings-row todo-add" onSubmit={add}>
           <span className="todo-status is-todo" aria-hidden />
           <input className="field todo-add__title" value={title} maxLength={200} placeholder="Add a ticket…" aria-label="New ticket title" onChange={e => { setTitle(e.target.value); setError(''); }} />
-          <Select ariaLabel="Assign new ticket to" value={assignee} options={agentOptions} onChange={setAssignee} menuClassName="assignee-menu" />
+          {!solo && <Select ariaLabel="Assign new ticket to" value={assignee} options={agentOptions} onChange={setAssignee} menuClassName="assignee-menu" />}
           <button className="pill-button pill-button--small" type="submit" disabled={!title.trim()}><Icon name="plus" size={14} />Add</button>
         </form>
         {error && <div className="settings-row"><span className="confirm-dialog__error" role="alert">{error}</span></div>}
@@ -307,7 +312,7 @@ export function ProjectTickets({ state, project, onOpenAgent }: { state: AppStat
         <Group label="In progress" count={of('doing').length}>{of('doing').map(row)}</Group>
         <Group label="Blocked" count={of('blocked').length}>{of('blocked').map(row)}</Group>
         <Group label="To do" count={of('todo').length}>{of('todo', byPriority).map(row)}</Group>
-        {tickets.length === 0 && <div className="settings-row text-tertiary">No tickets yet. Add one above, or ask {primary?.name ?? 'an agent'} to plan the work.</div>}
+        {tickets.length === 0 && <div className="settings-row text-tertiary">{solo ? 'No tickets yet. Add one above.' : `No tickets yet. Add one above, or ask ${primary?.name ?? 'an agent'} to plan the work.`}</div>}
         <Group label="Done" count={done.length} folded={!showDone} onToggle={() => setShowDone(v => !v)}>{done.map(row)}</Group>
       </div>
     </div>

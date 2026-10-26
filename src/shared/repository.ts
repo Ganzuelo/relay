@@ -30,3 +30,9 @@ export function validateRepository(value: RepositoryLink | null | undefined): Re
   if (value.originalInput !== undefined && (typeof value.originalInput !== 'string' || value.originalInput.length > 2048 || /[\x00-\x1f]/.test(value.originalInput))) throw new Error('Invalid original repository input.');
   return { url: parsed.url, originalInput: /^(?:https?|ssh):\/\/[^/]*@/i.test(value.originalInput ?? value.url) ? parsed.url : value.originalInput ?? value.url, ...(value.provider ? { provider: value.provider } : {}) };
 }
+/** A web link to one commit, for hosts whose commit pages have a known shape. */
+export function commitUrl(repo: { url: string; provider: RepositoryProvider } | undefined, sha: string): string | undefined {
+  if (!repo || !/^[0-9a-f]{7,40}$/i.test(sha)) return undefined;
+  const path = ({ github: 'commit', gitlab: '-/commit', bitbucket: 'commits', azure: 'commit' } as Partial<Record<RepositoryProvider, string>>)[repo.provider];
+  return path ? `${repo.url}/${path}/${sha}` : undefined;
+}

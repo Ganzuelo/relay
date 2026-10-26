@@ -129,3 +129,7 @@ Filters: project, assignee, label, type. The sidebar entry shows a badge with th
 ## Not planned
 
 Sync to Jira, Linear or GitHub Issues; sharing tickets between devices (see [multi-device-agent-sync-plan.md](multi-device-agent-sync-plan.md)); sprints, estimates, epics, custom fields and custom workflows.
+
+## Private boards (2026-10-26)
+
+A project's Tickets module can be made private from its ⋯ menu ([projects.md](projects.md#modules-2026-10-26)). Agents then can't see or change that project's tickets through `list_tickets`, `manage_ticket` or the older project task tools, the managing agent's overview leaves the project out, and its tickets have no assignee picker or send button. Making the board shared again restores all of this. Filing a ticket into a project without a Tickets module adds the module.

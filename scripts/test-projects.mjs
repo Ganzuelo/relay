@@ -26,7 +26,7 @@ const before = git(repo, 'status', '--porcelain=v1');
 const marker = path.join(fixture, 'hook-ran.txt').replaceAll('\\', '/');
 fs.writeFileSync(path.join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\necho ran > '${marker}'\n`, { mode: 0o755 });
 
-await build({ stdin: { contents: "export * from './src/main/projects'; export * from './src/main/sessions'; export {defaultState,loadState,saveState} from './src/main/store'; export * from './src/shared/projectActivity';", resolveDir: process.cwd() },
+await build({ stdin: { contents: "export * from './src/main/projects'; export * from './src/main/sessions'; export {defaultState,loadState,saveState} from './src/main/store'; export * from './src/shared/projectActivity'; export * from './src/shared/projectModules';", resolveDir: process.cwd() },
   outfile: path.join(fixture, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', plugins: [{ name: 'profile', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'test' }));
     b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export const app={getPath:()=>globalThis.__projectsProfile}; export const safeStorage={};', loader: 'js' }));
@@ -34,7 +34,8 @@ await build({ stdin: { contents: "export * from './src/main/projects'; export * 
 globalThis.__projectsProfile = fixture;
 const require = createRequire(import.meta.url);
 const { ProjectService, canonicalFolder, foldersOverlap, projectLocation, defaultState, loadState, saveState, configuration, initializeSessions,
-  projectActivity, projectTasks, sortProjects, agentProject, remoteLink, cloneSource, cloneRepository } = require(path.join(fixture, 'test.cjs'));
+  projectActivity, projectTasks, sortProjects, agentProject, remoteLink, cloneSource, cloneRepository,
+  projectModules, validateModules, ticketsShared, withTicketsModule } = require(path.join(fixture, 'test.cjs'));
 const state = defaultState();
 let changes = 0;
 const service = new ProjectService({ state, workspaceRoot: storage, changed: () => changes++ });
@@ -296,7 +297,54 @@ assert.equal(agentProject({ projects: [] }, bluey), undefined);
   assert.equal(service.docPath(project.id, 'docs/deep/plan.md'), path.join(canonicalFolder(repo), 'docs', 'deep', 'plan.md'));
   assert.throws(() => service.docPath(project.id, '../outside.md'), /isn't in this project/);
   assert.throws(() => service.docPath(project.id, 'src/app.txt'), /Only Markdown/);
+
+  // Docs module folders: only the chosen folders are listed, `.` is the root's own files, links out of the project are skipped.
+  assert.deepEqual(service.docFolders(project.id), [{ path: '.', count: 1 }, { path: 'docs/deep', count: 1 }, { path: 'src', count: 1 }]);
+  await service.update(project.id, { modules: [{ kind: 'docs', folders: ['src/'] }] });
+  assert.deepEqual(service.docs(project.id).map(d => d.path), ['src/code-notes.md']);
+  await service.update(project.id, { modules: [{ kind: 'docs', folders: ['.', 'docs'] }] });
+  assert.deepEqual(service.docs(project.id).map(d => d.path).sort(), ['README.md', 'docs/deep/plan.md']);
+  const outside = path.join(fixture, 'outside-docs');
+  fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, 'secret.md'), '# secret');
+  fs.symlinkSync(outside, path.join(repo, 'linked-docs'), 'junction');
+  await service.update(project.id, { modules: [{ kind: 'docs', folders: ['linked-docs'] }] });
+  assert.deepEqual(service.docs(project.id), [], 'a folder linking out of the project is skipped');
+  fs.rmSync(path.join(repo, 'linked-docs'));
+  for (const bad of ['../x', '/etc', 'C:/x', 'a/../b', 'a//b']) await assert.rejects(() => service.update(project.id, { modules: [{ kind: 'docs', folders: [bad] }] }), /inside the project/, bad);
+  await service.update(project.id, { modules: [{ kind: 'docs' }] });
   for (const f of ['README.md', 'src/code-notes.md']) fs.rmSync(path.join(repo, f));
   fs.rmSync(path.join(repo, 'docs'), { recursive: true });
 }
-console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; ticket prefixes kept on edit, the read-only Git overview, the repository link, clone addresses and project docs. No vendor calls.');
+{
+  // Modules: older projects show every module; new ones start with Repository only when there's a repository.
+  assert.deepEqual(projectModules({}).map(m => m.kind), ['repository', 'docs', 'tickets', 'deployments']);
+  assert.deepEqual(projectModules({ modules: [] }), []);
+  assert.deepEqual(validateModules([{ kind: 'tickets', private: false }, { kind: 'docs', folders: ['./docs/', 'docs'] }]), [{ kind: 'tickets' }, { kind: 'docs', folders: ['docs'] }]);
+  assert.throws(() => validateModules([{ kind: 'docs' }, { kind: 'docs' }]), /once/);
+  assert.throws(() => validateModules([{ kind: 'vercel' }]), /Invalid project module/);
+  assert.throws(() => validateModules([{ kind: 'tickets', private: 'yes' }]), /tickets setting/);
+  assert.equal(ticketsShared({}), true);
+  assert.equal(ticketsShared({ modules: [] }), true, 'a project without the module still takes tickets');
+  assert.equal(ticketsShared({ modules: [{ kind: 'tickets', private: true }] }), false);
+  assert.deepEqual(withTicketsModule({ modules: [{ kind: 'docs' }] }), [{ kind: 'docs' }, { kind: 'tickets' }]);
+  assert.equal(withTicketsModule({}), undefined);
+
+  fs.mkdirSync(path.join(repo, 'src', 'modules-sub'), { recursive: true });
+  const gitProject = await service.save({ ...input, name: 'Modules git', path: path.join(repo, 'src', 'modules-sub') });
+  assert.deepEqual(gitProject.modules, [{ kind: 'repository' }]);
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-plain-modules-'));
+  const plainProject = await service.save({ ...input, name: 'Modules plain', path: plain });
+  assert.deepEqual(plainProject.modules, []);
+  await service.update(plainProject.id, { modules: [{ kind: 'tickets' }] });
+  await service.update(plainProject.id, { repository: { url: 'https://github.com/Example/plain' } });
+  assert.deepEqual(service.get(plainProject.id).modules.map(m => m.kind), ['repository', 'tickets'], 'linking a repository brings its module in');
+  await service.update(plainProject.id, { modules: [{ kind: 'tickets' }] });
+  await service.update(plainProject.id, { name: 'Modules plain 2' });
+  assert.deepEqual(service.get(plainProject.id).modules, [{ kind: 'tickets' }], 'other edits keep a removed Repository module removed');
+  delete service.get(gitProject.id).modules;
+  await service.update(gitProject.id, { name: 'Modules git 2', repository: { url: 'https://github.com/Example/git' } });
+  assert.equal(service.get(gitProject.id).modules, undefined, 'older projects keep showing everything');
+  for (const p of [gitProject, plainProject]) service.remove(p.id);
+  fs.rmSync(plain, { recursive: true });
+}
+console.log('PASS: real worktree isolation, dirty/untracked preservation, hooks disabled, atomic setup, aliases, subfolders, branch/path guards, non-Git mode, recovery, configuration and persistence; sidebar fields, migration, list/update/remove and live activity from sample tasks; ticket prefixes kept on edit, the read-only Git overview, the repository link, clone addresses and project docs; project modules, docs folders and their path guards. No vendor calls.');

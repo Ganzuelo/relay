@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectPatch, SshHostKey, SshServerChoice } from '../../shared/types';
+import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, SshHostKey, SshServerChoice } from '../../shared/types';
+import { projectModules } from '../../shared/projectModules';
+import { resolveRepository } from '../../shared/repository';
 import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
 import { api, Icon, inkColor } from '../lib/ui';
 import { PROJECT_ICONS, projectIcon } from '../lib/icons';
@@ -12,6 +14,7 @@ import { SidebarSection } from './SidebarSection';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { ProjectDocs, ProjectGitSection, useProjectGit } from './ProjectPanels';
 import { ProjectTickets } from './Tickets';
+import { AddModule, ModuleMenu } from './ProjectModules';
 import { SshFields, type SshServer } from './SshFields';
 import { RemoteFolderBrowser } from './RemoteFolderBrowser';
 import { ConnectionAccess, ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
@@ -743,7 +746,10 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
   const [editingLocation, setEditingLocation] = useState(false);
   const remote = project.location?.type === 'ssh';
   const connection = remote ? state.mcpConnections.find(c => c.id === project.location!.connectionId) : undefined;
-  const git = useProjectGit(project.id, folderMissing);
+  const modules = projectModules(project);
+  const hasRepository = modules.some(m => m.kind === 'repository');
+  // Git is read for the Repository module, and for linking deployed commits when both modules are on.
+  const git = useProjectGit(project.id, folderMissing || !hasRepository);
   const [busy, setBusy] = useState(false);
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(cleanError(e)); } finally { setBusy(false); } };
   const sshTarget = connection?.ssh ? `${connection.ssh.username ? connection.ssh.username + '@' : ''}${connection.ssh.host}` : 'Remote server';
@@ -753,6 +759,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
 
   const update = (patch: ProjectPatch) =>
     api().updateProject(project.id, patch).then(() => { setError(''); return true; }, e => { setError(cleanError(e)); return false; });
+  const setModules = (next: ProjectModule[]) => { void update({ modules: next }); };
   const locate = async () => { const folder = await api().chooseDirectory(); if (folder) await update({ path: folder }); };
 
   return (
@@ -793,11 +800,18 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
         {error && <Callout tone="danger" title="Something went wrong"><p>{error}</p></Callout>}
 
         {remote && (connection ? <ConnectionProblem connection={connection} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>)}
-        {!folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
-        {folderMissing && <ProjectGitSection key={'git-' + project.id} project={project} git={{ repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] }} loading={false} onRefresh={() => {}} unavailable="Locate the project folder to read Git history." />}
-        <ProjectDeployments key={project.id} project={project} />
-        <ProjectTickets state={state} project={project} onOpenAgent={onOpenAgent} />
-        <ProjectDocs key={'docs-' + project.id} project={project} folderMissing={folderMissing} />
+        {modules.map((module, i) => {
+          const menu = <ModuleMenu project={project} modules={modules} index={i} onChange={setModules} />;
+          switch (module.kind) {
+            case 'repository': return folderMissing
+              ? <ProjectGitSection key={'git-' + project.id} menu={menu} project={project} git={{ repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] }} loading={false} onRefresh={() => {}} unavailable="Locate the project folder to read Git history." />
+              : <ProjectGitSection key="repository" menu={menu} project={project} git={git.git} loading={git.loading} onRefresh={git.load} />;
+            case 'deployments': return <ProjectDeployments key={'deployments-' + project.id} menu={menu} project={project} repository={hasRepository ? resolveRepository(project, git.git?.remote?.url) : undefined} />;
+            case 'tickets': return <ProjectTickets key="tickets" menu={menu} state={state} project={project} onOpenAgent={onOpenAgent} />;
+            case 'docs': return <ProjectDocs key={'docs-' + project.id} menu={menu} project={project} folderMissing={folderMissing} />;
+          }
+        })}
+        <AddModule modules={modules} onAdd={kind => setModules([...modules, { kind } as ProjectModule])} />
 
 
         <div className="settings-section">

@@ -1,6 +1,6 @@
 // Project page sections: a read-only Git overview (where you left off, one branch at a time and its commits) and the
 // project's docs. The Tickets section is in Tickets.tsx.
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
@@ -8,6 +8,7 @@ import { Select, type SelectOption } from './controls';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { resolveRepository } from '../../shared/repository';
+import { projectModule } from '../../shared/projectModules';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { PROVIDER_NAMES, ProjectProviderIcon } from './ProjectProviders';
 
@@ -39,7 +40,7 @@ export function useProjectGit(projectId: string, folderMissing: boolean) {
 /** The project's repository in one section: a link to the remote, then one branch at a time — the checked-out
  *  branch by default, with its uncommitted changes and recent commits. The picker views another branch's
  *  commits; it never checks anything out. */
-export function ProjectGitSection({ project, git, loading, onRefresh, unavailable }: { project: Project; git: ProjectGit | null; loading: boolean; onRefresh(): void; unavailable?: string }) {
+export function ProjectGitSection({ project, git, loading, onRefresh, unavailable, menu }: { project: Project; git: ProjectGit | null; loading: boolean; onRefresh(): void; unavailable?: string; menu?: ReactNode }) {
   // null views the checked-out branch.
   const [selected, setSelected] = useState<string | null>(null);
   const [commits, setCommits] = useState<Record<string, GitCommit[] | string>>({});
@@ -57,7 +58,7 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
 
   const remote = resolveRepository(project, git?.remote?.url);
   const head = <>
-    <ProjectSectionHeader title="Repository" actions={git?.repo && <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}><Icon name="refresh-cw" size={14} /></button>} />
+    <ProjectSectionHeader title="Repository" menu={menu} actions={git?.repo && <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}><Icon name="refresh-cw" size={14} /></button>} />
     {remote && <div className="project-repository-link"><a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.provider === 'other' ? new URL(remote.url).hostname : PROVIDER_NAMES[remote.provider]} repository ${remote.label}`} aria-label={`Open ${remote.provider === 'other' ? new URL(remote.url).hostname : PROVIDER_NAMES[remote.provider]} repository ${remote.label}`}><ProjectProviderIcon provider={remote.provider} />{remote.label}<Icon name="external-link" size={13} /></a></div>}
   </>;
   if (!git) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">Reading Git…</div></div></div>;
@@ -190,12 +191,14 @@ function CommitList({ commits, note }: { commits: GitCommit[]; note?: string }) 
 const DOCS_SHOWN = 8;
 
 /** Markdown in the project root and docs-like folders, most recently changed first; each opens in the default app. */
-export function ProjectDocs({ project, folderMissing }: { project: Project; folderMissing: boolean }) {
+export function ProjectDocs({ project, folderMissing, menu }: { project: Project; folderMissing: boolean; menu?: ReactNode }) {
   const [docs, setDocs] = useState<ProjectDoc[] | string | null>(null);
   const [all, setAll] = useState(false);
+  // Reload when the chosen folders change.
+  const folders = projectModule(project, 'docs')?.folders?.join('\n');
   const load = useCallback(() => {
     if (!folderMissing && !project.location) api().projectDocs(project.id).then(setDocs, e => setDocs(cleanError(e)));
-  }, [project.id, folderMissing, project.location]);
+  }, [project.id, folderMissing, project.location, folders]);
   useEffect(() => { setDocs(null); setAll(false); load(); }, [load]);
   useEffect(() => { window.addEventListener('focus', load); return () => window.removeEventListener('focus', load); }, [load]);
 
@@ -203,11 +206,11 @@ export function ProjectDocs({ project, folderMissing }: { project: Project; fold
   const shown = Array.isArray(docs) ? (all ? docs : docs.slice(0, DOCS_SHOWN)) : [];
   return (
     <div className="settings-section">
-      <ProjectSectionHeader title="Docs" meta={Array.isArray(docs) && <span className="text-tertiary project-todos__count">{docs.length}</span>} />
+      <ProjectSectionHeader title="Docs" menu={menu} meta={Array.isArray(docs) && <span className="text-tertiary project-todos__count">{docs.length}</span>} />
       <div className="settings-card">
         {project.location ? <div className="settings-row text-tertiary">Remote project docs aren’t available here yet.</div> : folderMissing ? <div className="settings-row text-tertiary">Locate the project folder to read docs.</div> : docs === null && <div className="settings-row text-tertiary">Looking for docs…</div>}
         {typeof docs === 'string' && <div className="settings-row"><span className="confirm-dialog__error">{docs}</span></div>}
-        {Array.isArray(docs) && docs.length === 0 && <div className="settings-row text-tertiary">No Markdown files in the project root or a docs folder.</div>}
+        {Array.isArray(docs) && docs.length === 0 && <div className="settings-row text-tertiary">{folders ? 'No Markdown files in the chosen folders.' : 'No Markdown files in the project root or a docs folder.'} Choose docs folders from the module menu.</div>}
         {shown.map(doc => (
           <button key={doc.path} className="settings-row project-doc" title={`Open ${doc.path}`} onClick={() => open(doc)}>
             <Icon name="file-text" size={16} />

@@ -482,6 +482,24 @@ try {
     r = await call(A.id, 'manage_project_task', { project: 'Site', action: 'remove', id: todo.id });
     assert.ok(!r.isError);
     assert.deepEqual(ticketsOf().map(t => t.key), ['SIT-2']);
+
+    // A private board is the user's alone; agents can't list, add, change or be sent its tickets.
+    assert.ok(project.modules?.some(m => m.kind === 'tickets'), 'the first ticket brought the Tickets module in');
+    project.modules = [{ kind: 'tickets', private: true }];
+    r = await call(A.id, 'list_tickets', {});
+    assert.ok(!JSON.parse(textOf(r)).tickets.some(t => t.project === 'Site'), 'private tickets are left out');
+    r = await call(A.id, 'list_tickets', { project: 'Site' });
+    assert.ok(r.isError); assert.match(textOf(r), /private to Josh/);
+    r = await call(A.id, 'manage_ticket', { action: 'add', project: 'Site', title: 'Peek' });
+    assert.ok(r.isError); assert.match(textOf(r), /private/);
+    r = await call(A.id, 'manage_ticket', { action: 'update', id: 'SIT-2', notes: 'x' });
+    assert.ok(r.isError); assert.match(textOf(r), /no ticket SIT-2/);
+    assert.doesNotMatch(prompts.get(A.id).relay.instructions, /- Site \(/, 'the overview leaves private boards out');
+    const mine = c.updateTicket(c.tickets.get('SIT-2').id, { assigneeId: B.id });
+    assert.equal(c.state.bots.find(b => b.id === B.id).queue?.some(q => q.todo?.todoId === mine.id) ?? false, false, 'assigning on a private board sends nothing');
+    assert.throws(() => c.sendTicket(mine.id), /private/);
+    c.updateTicket(mine.id, { assigneeId: null });
+    project.modules = [{ kind: 'tickets' }];
     assert.throws(() => c.manageProjectTodo(A.id, { project: 'Site', action: 'add', title: 'x' }), /while working/);
     c.projects.remove(project.id);
     const orphan = c.tickets.get('SIT-2');

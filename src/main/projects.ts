@@ -7,6 +7,7 @@ import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, Pr
 import { isAvatarColor, LEGACY_PROJECT_TINTS } from '../shared/types';
 import { parseRepository, validateRepository } from '../shared/repository';
 import { validateDeploymentLinks } from '../shared/deployments';
+import { cleanDocFolder, projectModule, validateModules } from '../shared/projectModules';
 import { comparablePath, realFolderPath } from './paths';
 import { quote, runSsh } from './ssh';
 import { isUnknownHostKey } from './sshHostKeys';
@@ -142,8 +143,8 @@ export async function cloneRepository(source: string, parent: string): Promise<s
   return target;
 }
 
-/** Markdown files in the project root and docs-like folders, newest first. */
-function findDocs(root: string): ProjectDoc[] {
+/** Markdown files in the project root and docs-like folders (or the chosen `folders`), newest first. */
+function findDocs(root: string, folders?: string[]): ProjectDoc[] {
   const found: ProjectDoc[] = [];
   const visit = (dir: string, depth: number) => {
     let entries: fs.Dirent[];
@@ -160,9 +161,20 @@ function findDocs(root: string): ProjectDoc[] {
       } catch { /* unreadable; skip */ }
     }
   };
-  visit(root, 0);
-  for (const name of DOC_FOLDERS) visit(path.join(root, name), 1);
-  return found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_DOCS);
+  if (folders) {
+    // `.` lists the root's own files; any other folder is searched three levels deep. Links that leave the project are skipped.
+    for (const folder of folders) {
+      const dir = path.resolve(root, folder);
+      let real: string;
+      try { real = fs.realpathSync(dir); } catch { continue; }
+      if (folderContains(root, real)) visit(dir, folder === '.' ? 0 : 1);
+    }
+  } else {
+    visit(root, 0);
+    for (const name of DOC_FOLDERS) visit(path.join(root, name), 1);
+  }
+  const unique = new Map(found.map(doc => [doc.path, doc]));
+  return [...unique.values()].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_DOCS);
 }
 
 const parseCommits = (out: string): GitCommit[] =>
@@ -286,6 +298,7 @@ export class ProjectService {
   async save(input: ProjectInput, id?: string): Promise<Project> {
     const repository = validateRepository(input.repository);
     const deploymentLinks = input.deploymentLinks === undefined ? undefined : validateDeploymentLinks(input.deploymentLinks);
+    const modules = validateModules(input.modules);
     const name = this.validateName(input.name, id);
     if (typeof input.instructions !== 'string' || input.instructions.length > 8000) throw new Error('Project instructions must be 8,000 characters or fewer.');
     if (!['allow', 'ask', 'never'].includes(input.instructionFilePolicy)) throw new Error('Invalid instruction-file policy.');
@@ -317,7 +330,12 @@ export class ProjectService {
       const savedRepository = repository === undefined ? existing?.repository : repository;
       const savedLinks = deploymentLinks ?? existing?.deploymentLinks;
       if (deploymentLinks?.some(link => link.connectionId && !existing?.deploymentConnections?.some(c => c.id === link.connectionId && c.provider === link.provider))) throw new Error('Deployment link connection must belong to this project and provider.');
-      const project: Project = { ...(savedRepository !== undefined ? { repository: savedRepository } : {}),
+      // New projects start with only a Repository module when there's a repository to show. Adding a repository
+      // link later brings the module in, so linking a repo makes it appear.
+      let savedModules = modules ?? existing?.modules ?? (existing ? undefined : ('repositoryRoot' in location && location.repositoryRoot) || savedRepository ? [{ kind: 'repository' as const }] : []);
+      if (savedModules && repository && !existing?.repository && !savedModules.some(m => m.kind === 'repository')) savedModules = [{ kind: 'repository' }, ...savedModules];
+      const project: Project = { ...(savedModules ? { modules: savedModules } : {}),
+        ...(savedRepository !== undefined ? { repository: savedRepository } : {}),
         ...(savedLinks !== undefined ? { deploymentLinks: savedLinks } : {}),
         ...(existing?.deploymentConnections ? { deploymentConnections: existing.deploymentConnections } : {}),
         id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
@@ -492,9 +510,30 @@ export class ProjectService {
   }
 
   docs(projectId: string): ProjectDoc[] {
-    if (this.get(projectId).location) return [];
-    const folder = this.get(projectId).path;
-    return isFolder(folder) ? findDocs(folder) : [];
+    const project = this.get(projectId);
+    if (project.location) return [];
+    const folders = projectModule(project, 'docs')?.folders?.map(cleanDocFolder);
+    return isFolder(project.path) ? findDocs(project.path, folders) : [];
+  }
+
+  /** Folders that hold Markdown, for choosing the Docs module's folders: project-relative, with how many files each holds directly. */
+  docFolders(projectId: string): { path: string; count: number }[] {
+    const root = this.localPath(projectId);
+    const counts = new Map<string, number>();
+    let budget = 4000;
+    const visit = (dir: string, depth: number) => {
+      let entries: fs.Dirent[];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (--budget < 0) return;
+        if (e.isDirectory()) { if (depth < 4 && (!e.name.startsWith('.') || e.name === '.github') && e.name !== 'node_modules') visit(path.join(dir, e.name), depth + 1); continue; }
+        if (!e.isFile() || !/\.md$/i.test(e.name)) continue;
+        const rel = path.relative(root, dir).split(path.sep).join('/') || '.';
+        counts.set(rel, (counts.get(rel) ?? 0) + 1);
+      }
+    };
+    visit(root, 0);
+    return [...counts].map(([p, count]) => ({ path: p, count })).sort((a, b) => a.path === '.' ? -1 : b.path === '.' ? 1 : a.path.localeCompare(b.path)).slice(0, 200);
   }
 
   /** The absolute path of one of the project's Markdown files; refuses anything outside the folder. */

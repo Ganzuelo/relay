@@ -6,11 +6,24 @@ Create Project and Edit Project accept an optional repository link independently
 
 Older projects with no saved repository metadata continue to use their folder's Git origin. Explicitly clearing the repository link suppresses that fallback. Saving a repository link never changes Git remotes or clones code. Create project pre-fills the link from a local folder's origin; Edit project only offers it, so saving other changes never pins the origin. Suggestions never overwrite edits or read remote SSH paths through the local filesystem.
 
-A project can save multiple independent deployment links, each with its provider, label, optional environment and optional dashboard URL. Saved links work without provider authentication. Vercel and GitHub Pages status connections use separate token credentials kept in Relay's encrypted key store, rather than project metadata. Status is read on demand; it describes the provider's deployment or publishing state, not live-site uptime. Failed refreshes show an explicit connection error and retain a clearly stale last successful result when available.
+A project can save multiple independent deployment links, each with its provider, label, optional environment and optional dashboard URL. Saved links work without provider authentication. Vercel and GitHub Pages status connections use separate token credentials kept in Relay's encrypted key store, rather than project metadata. Status is read once when the Deployments module opens and again on Refresh, never polled; it describes the provider's deployment or publishing state, not live-site uptime. Failed refreshes show an explicit connection error and retain a clearly stale last successful result when available.
 
 See [the integration contract](project-hub-contract.md), [provider capabilities and limits](deployment-providers.md), and [independently checked provider documentation](project-provider-evidence.md). Automated provider checks use injected responses; authenticated account compatibility and OS-keychain behavior still require a live account check.
 
 Recovery: edit or remove a saved link without changing the hosted site; disconnect a status connection to remove its Relay token. Replace an expired/rejected token through the connection editor. No deployment is published, retried, rolled back or deleted by this feature. Repository folders, Git remotes and hosted resources remain outside these metadata operations.
+
+## Modules (2026-10-26)
+
+The project page is made of modules the user adds: **Repository**, **Docs**, **Tickets** and **Deployments**. `Project.modules` lists them in page order, each kind once (`src/shared/projectModules.ts`). A project with no modules shows a row of choices; otherwise **Add module** sits under the last one. Each module's header has a ⋯ menu with its settings, **Move up**/**Move down** and **Remove**.
+
+- **Data stays where it was.** Modules only decide what the page shows and hold their own settings. The repository link, deployment links and connections, and tickets keep their own storage, so removing a module hides it and adding it back restores everything.
+- **Older projects** (no `modules` field) show all four, as the page did before. The field is written the first time the user changes the list, and other edits leave it unset.
+- **New projects** start with Repository when the folder is a Git repository or a repository link was given, and with nothing otherwise. Adding a repository link to a project later brings the Repository module in.
+- **Docs** lists Markdown from the usual folders (the root, docs, doc, documentation, research, notes, design, .github), or from the folders chosen with **Choose folders…**, which offers every folder in the project that holds Markdown. `.` is the root's own files; other folders are searched three levels deep. Folders are project-relative and validated, and a folder that resolves outside the project (a link) is skipped. Remote projects can't choose folders yet.
+- **Tickets** can be made **private** from its menu: only the user sees the board. Agents can't list, add or change its tickets, it's left out of the managing agent's overview, and tickets on it can't be assigned or sent to agents. A shared board, or a project without the module, works as before for agents. A ticket filed into a project without the module (by an agent, quick capture or the Tickets page) adds the module so the ticket shows.
+- **Deployments** reads recent activity once when it opens. Each deployment shows its state, environment, branch, short commit and commit message; when the project has a Repository module on GitHub, GitLab, Bitbucket or Azure, the commit links to that commit's page.
+
+Tests: `npm run test:projects` (module validation, defaults, docs folders and path guards), `npm run test:agents` (private boards through the real MCP tools), `npm run test:project-integrations-ui` (module UI and commit links).
 
 ## Remote project locations
 

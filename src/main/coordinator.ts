@@ -8,6 +8,7 @@ import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, Avatar
 import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
+import { ticketsShared, withTicketsModule } from '../shared/projectModules';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, saveState, saveTickets, setKey } from './store';
@@ -1556,6 +1557,33 @@ export class Coordinator implements AgentToolHost {
     return project;
   }
 
+  /** A project whose tickets agents may use; a private board is the user's alone. */
+  private ticketProject(target: string) {
+    const project = this.findProject(target);
+    if (!ticketsShared(project)) throw new Error(`${project.name}'s ticket board is private to ${this.state.settings.userName || 'the user'}.`);
+    return project;
+  }
+
+  /** A ticket filed into a project without the Tickets module brings the module in, so the ticket shows on its page. */
+  private showTickets(ticket: Ticket) {
+    const project = this.state.projects.find(p => p.id === ticket.projectId);
+    const modules = project && withTicketsModule(project);
+    if (modules) { project!.modules = modules; this.projects.notifyChanged(); }
+    return ticket;
+  }
+
+  /** Tickets agents can see: those in no project, or in a project whose board they share. */
+  private agentTickets() {
+    const hidden = new Set(this.state.projects.filter(p => !ticketsShared(p)).map(p => p.id));
+    return this.tickets.list().filter(t => !t.projectId || !hidden.has(t.projectId));
+  }
+
+  private agentTicket(id: string) {
+    const ticket = this.tickets.get(id);
+    if (!this.agentTickets().includes(ticket)) throw new Error(`There's no ticket ${id}. Call list_tickets to see them.`);
+    return ticket;
+  }
+
   private ticketView(t: Ticket) {
     const name = (id?: string) => id ? this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent' : undefined;
     return { key: t.key, id: t.id, project: this.state.projects.find(p => p.id === t.projectId)?.name, type: t.type, title: t.title, status: t.status, priority: t.priority,
@@ -1565,12 +1593,12 @@ export class Coordinator implements AgentToolHost {
 
   listTickets(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string } = {}) {
     if (!this.runs.has(agentId)) throw new Error('You can only read tickets while working on a request.');
-    const project = f.project ? this.findProject(f.project) : undefined;
+    const project = f.project ? this.ticketProject(f.project) : undefined;
     const assignee = f.assignee ? this.findAgent(f.assignee) : undefined;
     if (f.assignee && !assignee) throw new Error(`There's no agent named "${f.assignee}". Call list_agents to see your team.`);
     const text = f.text?.trim().toLowerCase(), label = f.label?.trim().toLowerCase();
     const order = (t: Ticket) => TICKET_STATUSES.indexOf(t.status) * 10 + TICKET_PRIORITIES.indexOf(t.priority);
-    const tickets = this.tickets.list().filter(t => (!project || t.projectId === project.id) && (!f.status || t.status === f.status)
+    const tickets = this.agentTickets().filter(t => (!project || t.projectId === project.id) && (!f.status || t.status === f.status)
       && (!assignee || t.assigneeId === assignee.id) && (!label || t.labels.includes(label))
       && (!text || `${t.key} ${t.title} ${t.notes}`.toLowerCase().includes(text)))
       .sort((a, b) => order(a) - order(b) || b.updatedAt - a.updatedAt);
@@ -1580,7 +1608,7 @@ export class Coordinator implements AgentToolHost {
   listProjectTodos(agentId: string, target?: string) {
     if (!this.runs.has(agentId)) throw new Error('You can only read project tasks while working on a request.');
     const view = (p: Project) => ({ project: p.name, folder: p.path, tasks: this.tickets.list().filter(t => t.projectId === p.id).map(t => this.ticketView(t)) });
-    return JSON.stringify({ youManage: this.managesTodos(agentId), projects: (target ? [this.findProject(target)] : this.state.projects).map(view) });
+    return JSON.stringify({ youManage: this.managesTodos(agentId), projects: (target ? [this.ticketProject(target)] : this.state.projects.filter(ticketsShared)).map(view) });
   }
 
   manageTicket(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus;
@@ -1589,14 +1617,14 @@ export class Coordinator implements AgentToolHost {
     const manager = this.managesTodos(agentId);
     const primary = this.primaryId ? this.bot(this.primaryId).name : '';
     const user = this.state.settings.userName || 'the user';
-    const project = p.project ? this.findProject(p.project) : undefined;
+    const project = p.project ? this.ticketProject(p.project) : undefined;
     const assigneeId = p.assignee === undefined ? undefined : p.assignee === null || p.assignee === '' ? null : this.findAgent(p.assignee)?.id;
     if (p.assignee && !assigneeId) throw new Error(`There's no agent named "${p.assignee}". Call list_agents to see your team.`);
     const fields: TicketInput = { title: p.title, notes: p.notes, status: p.status, type: p.type, priority: p.priority, labels: p.labels, assigneeId };
     const where = (t: Ticket) => this.state.projects.find(x => x.id === t.projectId)?.name ?? 'no project';
     if (p.action === 'add') {
       if (!manager) throw new Error(`${primary} (the primary agent) keeps the tickets. Ask them to add it.`);
-      const ticket = this.tickets.add({ ...fields, status: p.status ?? (project ? 'todo' : 'inbox'), projectId: project?.id }, agentId);
+      const ticket = this.showTickets(this.tickets.add({ ...fields, status: p.status ?? (project ? 'todo' : 'inbox'), projectId: project?.id }, agentId));
       if (p.dispatch && this.sendable(ticket)) {
         this.sendTicket(ticket.id);
         return `Added ${ticket.key} to ${where(ticket)} and dispatched it to ${this.bot(ticket.assigneeId!).name}.`;
@@ -1604,7 +1632,7 @@ export class Coordinator implements AgentToolHost {
       return `Added ${ticket.key} to ${where(ticket)}${ticket.status === 'inbox' ? `'s Inbox for ${user} to triage` : ''}.`;
     }
     if (!p.id) throw new Error('Pass the ticket key or id from list_tickets.');
-    const ticket = this.tickets.get(p.id);
+    const ticket = this.agentTicket(p.id);
     if (p.action === 'remove') {
       if (!manager) throw new Error(`Only ${primary} (the primary agent) can remove tickets.`);
       this.tickets.remove(ticket.id);
@@ -1616,7 +1644,7 @@ export class Coordinator implements AgentToolHost {
     // Only the user takes a ticket out of the Inbox.
     if ((ticket.status === 'inbox' && ((p.status && p.status !== 'inbox') || p.dispatch)) || (ticket.status !== 'inbox' && p.status === 'inbox'))
       throw new Error(`The Inbox is ${user}'s to triage: ${ticket.key} ${ticket.status === 'inbox' ? 'is waiting there for them' : "can't be moved back into it"}.`);
-    const updated = this.tickets.update(ticket.id, { ...fields, ...(p.project !== undefined ? { projectId: project?.id ?? null } : {}) }, agentId);
+    const updated = this.showTickets(this.tickets.update(ticket.id, { ...fields, ...(p.project !== undefined ? { projectId: project?.id ?? null } : {}) }, agentId));
     if (p.dispatch && this.sendable(updated)) {
       this.sendTicket(updated.id);
       return `Updated ${updated.key} and dispatched it to ${this.bot(updated.assigneeId!).name}.`;
@@ -1627,17 +1655,17 @@ export class Coordinator implements AgentToolHost {
   /** The older project-scoped tool: same rules, with the project naming where the task is. */
   manageProjectTodo(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TicketStatus; assignee?: string | null; dispatch?: boolean }) {
     if (!this.runs.has(agentId)) throw new Error('You can only change project tasks while working on a request.');
-    const project = this.findProject(p.project);
+    const project = this.ticketProject(p.project);
     if (p.action === 'add') return this.manageTicket(agentId, { ...p, project: project.id });
-    if (p.id && this.tickets.find(p.id) && this.tickets.get(p.id).projectId !== project.id) throw new Error(`${this.tickets.get(p.id).key} isn't in ${project.name}.`);
+    if (p.id && this.tickets.find(p.id) && this.agentTicket(p.id).projectId !== project.id) throw new Error(`${this.tickets.get(p.id).key} isn't in ${project.name}.`);
     return this.manageTicket(agentId, { ...p, project: undefined });
   }
 
-  private sendable(t: Ticket) { return !!t.assigneeId && t.status !== 'done' && t.status !== 'inbox'; }
+  private sendable(t: Ticket) { return !!t.assigneeId && t.status !== 'done' && t.status !== 'inbox' && this.agentTickets().includes(t); }
 
   /** User edits. Giving an open ticket to an agent messages them with it. */
   addTicket(input: TicketInput) {
-    const ticket = this.tickets.add(input, 'user');
+    const ticket = this.showTickets(this.tickets.add(input, 'user'));
     if (this.sendable(ticket)) this.sendTicket(ticket.id);
     return ticket;
   }
@@ -1646,12 +1674,12 @@ export class Coordinator implements AgentToolHost {
   captureTicket(title: string, projectId?: string, session?: { botId: string; sessionId: string }) {
     const bot = session && this.state.bots.find(b => b.id === session.botId);
     const links = bot?.sessions?.some(s => s.id === session!.sessionId) ? [{ kind: 'session' as const, botId: bot.id, sessionId: session!.sessionId }] : [];
-    return this.tickets.add({ title, status: 'inbox', projectId: projectId || undefined }, 'user', links);
+    return this.showTickets(this.tickets.add({ title, status: 'inbox', projectId: projectId || undefined }, 'user', links));
   }
 
   updateTicket(id: string, input: TicketInput) {
     const before = this.tickets.get(id).assigneeId;
-    const ticket = this.tickets.update(id, input, 'user');
+    const ticket = this.showTickets(this.tickets.update(id, input, 'user'));
     if (ticket.assigneeId !== before && this.sendable(ticket)) this.sendTicket(ticket.id);
     return ticket;
   }
@@ -1665,6 +1693,7 @@ export class Coordinator implements AgentToolHost {
     if (!ticket.assigneeId) throw new Error('Assign the ticket to an agent first.');
     if (ticket.status === 'done') throw new Error('This ticket is done. Reopen it first.');
     if (ticket.status === 'inbox') throw new Error('Accept the ticket from the Inbox first.');
+    if (!this.agentTickets().includes(ticket)) throw new Error('This project’s ticket board is private. Share it with agents to send them tickets.');
     const bot = this.bot(ticket.assigneeId);
     if (bot.queue?.some(q => q.todo?.todoId === ticket.id)) return;
     this.submitPrompt(bot.id, this.ticketBrief(ticket), [], { todoId: ticket.id, ...(ticket.projectId ? { projectId: ticket.projectId } : {}) });
@@ -1731,11 +1760,12 @@ export class Coordinator implements AgentToolHost {
 
   /** How an agent uses tickets; the managing agent also gets a one-line overview of each project and the Inbox. */
   private todoInstructions(manager: boolean): string {
-    const tickets = this.tickets.list();
-    if (!this.state.projects.length && !tickets.length) return '';
+    const tickets = this.agentTickets();
+    const projects = this.state.projects.filter(ticketsShared);
+    if (!projects.length && !tickets.length) return '';
     if (!manager) return 'Relay keeps tickets: stories, bugs and tasks with keys like REL-12 (list_tickets). When you start, finish or get blocked on a ticket assigned to you, update its status and notes with manage_ticket.';
     const user = this.state.settings.userName || 'the user';
-    const overview = this.state.projects.slice(0, 20).map(p => {
+    const overview = projects.slice(0, 20).map(p => {
       const open = tickets.filter(t => t.projectId === p.id && t.status !== 'done' && t.status !== 'inbox');
       const unassigned = open.filter(t => !t.assigneeId).length;
       return `- ${p.name} (${p.ticketPrefix ?? 'no tickets yet'}): ${open.length} open${unassigned ? `, ${unassigned} unassigned` : ''}`;
