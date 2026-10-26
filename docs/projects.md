@@ -1,5 +1,17 @@
 # Projects
 
+## Repository and deployment connections
+
+Create Project and Edit Project accept an optional repository link independently of the folder and clone workflow. Relay detects a provider from the URL, allows a manual provider override for self-hosted services, and shows a local provider icon with the repository name. Unknown hosts use a generic icon. Cursor Codebase URL display is based on the supplied `/codebase/owner/repo` pattern; clone/authentication support is not inferred.
+
+Older projects with no saved repository metadata continue to use their folder's Git origin. Explicitly clearing the repository link suppresses that fallback. Saving a repository link never changes Git remotes or clones code. Create project pre-fills the link from a local folder's origin; Edit project only offers it, so saving other changes never pins the origin. Suggestions never overwrite edits or read remote SSH paths through the local filesystem.
+
+A project can save multiple independent deployment links, each with its provider, label, optional environment and optional dashboard URL. Saved links work without provider authentication. Vercel and GitHub Pages status connections use separate token credentials kept in Relay's encrypted key store, rather than project metadata. Status is read on demand; it describes the provider's deployment or publishing state, not live-site uptime. Failed refreshes show an explicit connection error and retain a clearly stale last successful result when available.
+
+See [the integration contract](project-hub-contract.md), [provider capabilities and limits](deployment-providers.md), and [independently checked provider documentation](project-provider-evidence.md). Automated provider checks use injected responses; authenticated account compatibility and OS-keychain behavior still require a live account check.
+
+Recovery: edit or remove a saved link without changing the hosted site; disconnect a status connection to remove its Relay token. Replace an expired/rejected token through the connection editor. No deployment is published, retried, rolled back or deleted by this feature. Repository folders, Git remotes and hosted resources remain outside these metadata operations.
+
 ## Remote project locations
 
 The Create project location picker offers **This computer**, **GitHub**, and **Remote server (SSH)**. The SSH option collects host, optional username/port/local identity-file path, and an absolute remote folder. Creating it only saves local metadata, without contacting the server. The project page shows its remote location, a **Test connection** action that checks that folder, and per-agent access controls. Assigned agents use SSH commands with that folder as their default working directory, subject to approval on every command.

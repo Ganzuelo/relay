@@ -16,6 +16,8 @@
     "test:motion": "node scripts/test-motion.mjs",
     "test:queue-ui": "node scripts/test-queue-ui.cjs",
     "test:queue": "node scripts/test-queue.mjs",
+    "test:deployments": "node scripts/test-deployments.mjs",
+    "test:project-integrations-ui": "node scripts/test-project-integrations-ui.mjs",
     "test:projects": "node scripts/test-projects.mjs",
     "test:tickets": "node scripts/test-tickets.mjs",
     "test:tickets-ui": "node scripts/test-tickets-ui.mjs",

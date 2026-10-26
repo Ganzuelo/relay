@@ -6,7 +6,9 @@ import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Select, type SelectOption } from './controls';
 import { Modal } from './Modal';
+import { resolveRepository } from '../../shared/repository';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
+import { PROVIDER_NAMES, ProjectProviderIcon } from './ProjectProviders';
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -51,13 +53,13 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
     if (!commits[name]) api().branchCommits(project.id, name).then(list => setCommits(c => ({ ...c, [name]: list })), e => setCommits(c => ({ ...c, [name]: cleanError(e) })));
   };
 
-  const remote = git?.remote;
+  const remote = resolveRepository(project, git?.remote?.url);
   const head = <>
     <ProjectSectionHeader title="Repository" actions={git?.repo && <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}><Icon name="refresh-cw" size={14} /></button>} />
-    {remote && <div className="project-repository-link"><a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>{remote.label}<Icon name="external-link" size={13} /></a></div>}
+    {remote && <div className="project-repository-link"><a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.provider === 'other' ? new URL(remote.url).hostname : PROVIDER_NAMES[remote.provider]} repository ${remote.label}`} aria-label={`Open ${remote.provider === 'other' ? new URL(remote.url).hostname : PROVIDER_NAMES[remote.provider]} repository ${remote.label}`}><ProjectProviderIcon provider={remote.provider} />{remote.label}<Icon name="external-link" size={13} /></a></div>}
   </>;
   if (!git) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">Reading Git…</div></div></div>;
-  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{unavailable ?? (project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.')}</div></div></div>;
+  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{unavailable ?? (project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.')}{!remote && ' Add a repository link in Edit project.'}</div></div></div>;
   if (git.error) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row"><span className="confirm-dialog__error">{git.error}</span></div></div></div>;
 
   const last = git.recent[0];

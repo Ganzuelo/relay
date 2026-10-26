@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Coordinator } from './coordinator';
-import { cloneRepository, trustRepository } from './projects';
+import { cloneRepository, suggestRepository, trustRepository } from './projects';
+import { DeploymentService } from './deployments';
+import { getKey, saveState, setKey } from './store';
 import { browseSshFolder, checkSshProject, createSshProject, listSshServers, removeProjectWithConnection, trustSshServer } from './projectSsh';
-import { saveState } from './store';
 import { RelayMcp } from './mcp';
 import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intelligentUi';
 import { attachContextMenu } from './contextMenu';
@@ -176,6 +177,14 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0];
   });
+  const deployments = new DeploymentService({ get: id => coordinator.projects.get(id), changed: () => coordinator.projects.notifyChanged() }, { get: getKey, set: setKey });
+  handle('discoverDeploymentResourcesWithToken', input => deployments.discoverWithToken(input));
+  handle('discoverDeploymentResources', (projectId, id, cursor) => deployments.discover(projectId, id, cursor));
+  handle('suggestRepository', (folder, remote) => suggestRepository(folder, remote));
+  handle('listDeploymentConnections', id => deployments.list(id));
+  handle('saveDeploymentConnection', (projectId, input, id, token) => deployments.save(projectId, input, id, token));
+  handle('removeDeploymentConnection', (projectId, id) => deployments.remove(projectId, id));
+  handle('deploymentStatus', (projectId, id) => deployments.status(projectId, id));
   // Projects
   handle('listProjects', () => coordinator.projects.list());
   handle('createProject', input => coordinator.projects.save(input));
@@ -185,7 +194,7 @@ function registerIpc() {
   handle('browseSshFolder', (server, folder) => browseSshFolder(server, folder));
   handle('createSshProject', (input, server) => createSshProject(coordinator.projects, coordinator.connections, input, server));
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
-  handle('removeProject', id => removeProjectWithConnection(coordinator.projects, coordinator.connections, id));
+  handle('removeProject', id => { coordinator.projects.assertRemovable(id); deployments.clear(id); return removeProjectWithConnection(coordinator.projects, coordinator.connections, id); });
   // Tickets
   handle('addTicket', input => coordinator.addTicket(input));
   handle('captureTicket', (title, projectId, session) => coordinator.captureTicket(title, projectId, session));

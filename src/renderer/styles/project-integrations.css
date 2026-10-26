@@ -1,0 +1,18 @@
+.project-integrations { display: grid; gap: 10px; margin-top: 16px; min-width: 0; }
+.project-integrations .role-field { margin: 0; min-width: 0; }
+.project-integrations > .text-button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.project-integrations__provider { display: flex; align-items: center; gap: 10px; }
+.project-provider-icon { flex: none; }
+.project-integrations__entry { display: grid; gap: 8px; padding-block: 12px; border-bottom: 1px solid var(--sand-border-primary, #ffffff1a); }
+.project-integrations__actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.project-integrations__link { display: flex; align-items: center; gap: 10px; min-width: 0; color: inherit; }
+.project-integrations__link span { overflow-wrap: anywhere; }
+.project-integrations__status { padding: 0 16px 12px; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
+.project-integrations__status .icon-button { display: inline-flex; vertical-align: middle; margin-left: 8px; }
+.project-integrations__launch .settings-row__stack { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.project-integrations__status p { margin: 6px 0; }
+.project-integrations__connection { min-width: 0; }
+.project-integrations__connection .settings-row__stack { flex: 1; min-width: 0; }
+.project-integrations__entry .field { width: 100%; }
+.project-create, .project-dialog { max-height: calc(100vh - 40px); overflow-y: auto; }
+@media (max-width: 540px) { .project-integrations__connection { flex-wrap: wrap; } }

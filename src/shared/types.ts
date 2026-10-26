@@ -170,7 +170,16 @@ export interface TaskSession {
 }
 
 export type InstructionFilePolicy = 'allow' | 'ask' | 'never';
+export type RepositoryProvider = 'github' | 'gitlab' | 'bitbucket' | 'azure' | 'cursor' | 'other';
+export interface RepositoryLink { originalInput?: string; url: string; provider?: RepositoryProvider }
+export interface DeploymentLink { connectionId?: string; id: string; label: string; url: string; environment?: string; dashboardUrl?: string; provider: 'vercel' | 'github-pages' | 'other' }
+export interface DeploymentConnectionInput { name: string; provider: 'vercel' | 'github-pages'; project?: string; teamId?: string; owner?: string; repo?: string }
+export interface DeploymentConnection extends DeploymentConnectionInput { id: string; hasCredentials: boolean }
+export interface DeploymentStatus { error?: string; connectionState?: 'connected' | 'disconnected' | 'unauthorized' | 'forbidden' | 'rate-limited' | 'not-found' | 'error'; stale?: boolean; lastSuccessAt?: number; branch?: string; checkedAt: number; state: 'ready' | 'building' | 'error' | 'unknown'; url?: string; detail?: string; deployments: { id: string; state: string; url?: string; createdAt?: number; environment?: string; branch?: string; commit?: string }[] }
 export interface Project {
+  repository?: RepositoryLink | null;
+  deploymentLinks?: DeploymentLink[];
+  deploymentConnections?: DeploymentConnection[];
   id: string;
   name: string;
   /** Canonical selected folder, which may be a subfolder of the repository. */
@@ -272,7 +281,7 @@ export interface ProjectGit {
 export interface GitChange { path: string; from?: string; kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict'; staged: boolean }
 /** A Markdown file in the project: in its root or in a docs-like folder. `path` is relative, with forward slashes. */
 export interface ProjectDoc { path: string; title: string; modifiedAt: number }
-export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location'>>;
+export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location' | 'repository' | 'deploymentLinks'>>;
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
 export interface ProjectInfo extends Project { folderMissing: boolean }
@@ -731,6 +740,18 @@ export interface RuntimeModel { value: string; label: string; description?: stri
 export interface ModelListResult { ok: boolean; models: RuntimeModel[]; detail?: string }
 
 /** The API exposed to the renderer through the preload bridge. */
+/** Ephemeral discovery authorization; never persist this request. */
+export interface DeploymentDiscoveryInput {
+  provider: 'vercel' | 'github-pages';
+  teamId?: string;
+  token: string;
+  cursor?: string;
+}
+export interface DeploymentDiscoveryResult {
+  resources: { id: string; name: string; project?: string; owner?: string; repo?: string }[];
+  nextCursor?: string;
+}
+
 export interface RelayApi {
   listEnvironmentFiles(botId: string, folder: string): Promise<import('./environmentFiles').EnvironmentDirectory>;
   previewEnvironmentFile(botId: string, file: string): Promise<import('./environmentFiles').EnvironmentPreview>;
@@ -798,6 +819,16 @@ export interface RelayApi {
   /** The path of a file or folder dropped on the page (empty when it has none). Synchronous. */
   pathForFile(file: File): string;
   // Projects
+  discoverDeploymentResourcesWithToken(input: DeploymentDiscoveryInput): Promise<DeploymentDiscoveryResult>;
+  discoverDeploymentResources(projectId: string, id: string, cursor?: string): Promise<DeploymentDiscoveryResult>;
+  /** Pre-create local origin suggestion; absent, remote or unreadable folders return undefined. */
+  suggestRepository(folder?: string, remote?: boolean): Promise<RepositoryLink | undefined>;
+  listDeploymentConnections(projectId: string): Promise<DeploymentConnection[]>;
+  /** Tokens travel only here: undefined preserves, null deletes, string replaces. Never include tokens in input. */
+  saveDeploymentConnection(projectId: string, input: DeploymentConnectionInput, id?: string, token?: string | null): Promise<DeploymentConnection>;
+  removeDeploymentConnection(projectId: string, id: string): Promise<void>;
+  /** Provider failures resolve with connectionState/detail and an optional stale snapshot. Missing IDs reject. */
+  deploymentStatus(projectId: string, id: string): Promise<DeploymentStatus>;
   listProjects(): Promise<ProjectInfo[]>;
   createProject(input: ProjectInput): Promise<Project>;
   createSshProject(input: ProjectInput, server: NonNullable<McpConnectionInput['ssh']>): Promise<Project>;

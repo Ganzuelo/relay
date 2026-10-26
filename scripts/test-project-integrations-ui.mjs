@@ -1,0 +1,97 @@
+// Exercise the real renderer with mocked IPC in a separate, disposable Electron profile.
+import { build } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import electron from 'electron';
+
+fs.mkdirSync('scratch', { recursive: true });
+const dir = fs.mkdtempSync(path.resolve('scratch', 'project-integrations-ui-'));
+try {
+  fs.writeFileSync(path.join(dir, 'index.html'), `<div id="root"></div><script type="module" src="/${path.relative(process.cwd(), dir)}/fixture.tsx"></script>`);
+  fs.writeFileSync(path.join(dir, 'fixture.tsx'), `
+import React from 'react'; import {createRoot} from 'react-dom/client';
+import '../../src/renderer/styles/tokens.css'; import '../../src/renderer/styles/app.css';
+import {RepositoryFields} from '../../src/renderer/components/ProjectRepository';
+import {NewProjectDialog,ProjectPage} from '../../src/renderer/components/Projects';
+const calls=[]; const project={id:'p1',name:'App',path:'/app',icon:'folder',color:'blue',instructions:'',instructionFilePolicy:'ask',createdAt:1,lastActivityAt:1,repository:{url:'git@gitlab.com:team/app.git'},deploymentLinks:[{id:'site',provider:'vercel',label:'Review',environment:'Preview',url:'https://app.example.test',dashboardUrl:'https://vercel.com/team/app'}]};
+const state={projects:[project],tickets:[],bots:[],mcpConnections:[],messages:{},providers:{}};
+window.relay={chooseDirectory:async()=>'/app',suggestRepository:async(folder)=>{calls.push(['suggest',folder]);return {url:'https://gitlab.com/team/app'}},projectGit:async()=>({repo:true,current:'main',uncommitted:0,branches:[],branchCount:0,recent:[],remote:{url:'https://github.com/origin/app',label:'origin/app',github:true}}),projectDocs:async()=>[],listDeploymentConnections:async()=>[{id:'c1',name:'Preview status',provider:'vercel',project:'prj_1',hasCredentials:true}],deploymentStatus:async()=>{calls.push(['status']);if(window.__fail==='throw')throw Error('Provider unavailable');if(window.__fail)return {error:'Token was rejected. Replace it to reconnect.',stale:true,lastSuccessAt:1000,checkedAt:Date.now(),state:'ready',url:'https://app.example.test',detail:'Token was rejected. Replace it to reconnect.',deployments:[]};return {connectionState:'connected',lastSuccessAt:Date.now(),checkedAt:Date.now(),state:'ready',url:'https://app.example.test',deployments:[]}},saveDeploymentConnection:async(projectId,input,id,token)=>{calls.push(['saveConnection',input,id,token]);return {...input,id:id||'new-connection',hasCredentials:true}},updateProject:async(id,patch)=>{calls.push(['update',patch]);return {...project,...patch}},createProject:async(input)=>{calls.push(['create',input]);return project}};
+function RepoFixture(){const [value,setValue]=React.useState();return <RepositoryFields value={value} onChange={setValue} folder='/slow'/>}
+window.__calls=calls; const root=createRoot(document.getElementById('root'));
+window.__render=page=>root.render(page==='repo'?<RepoFixture/>:page==='create'?<NewProjectDialog onClose={()=>{}} onCreated={()=>{}}/>:<ProjectPage state={state} project={page==='cleared'?{...project,repository:null}:page==='origin'?{...project,repository:undefined}:project} folderMissing={false} onOpenTask={()=>{}} onOpenAgent={()=>{}}/>);
+window.__render('project');
+`);
+  const out = path.join(dir, 'dist');
+  await build({ root: process.cwd(), base: './', logLevel: 'error', build: { outDir: out, emptyOutDir: true, rollupOptions: { input: path.join(dir, 'index.html') } } });
+  const html = path.join(out, path.relative(process.cwd(), dir), 'index.html');
+  const runner = path.join(dir, 'runner.cjs');
+  fs.writeFileSync(runner, `
+const {app,BrowserWindow}=require('electron');
+app.setPath('userData',${JSON.stringify(path.join(dir, 'profile'))});app.disableHardwareAcceleration();
+app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,width:1100,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false}});try{
+await win.loadFile(${JSON.stringify(html)});
+console.log(await win.webContents.executeJavaScript(${JSON.stringify(`(async()=>{
+ const delay=()=>new Promise(r=>setTimeout(r,30));
+ const wait=async(fn)=>{for(let i=0;i<100;i++){if(fn())return;await delay()}throw Error('UI timed out')};
+ const button=label=>{const el=[...document.querySelectorAll('button')].find(el=>el.getAttribute('aria-label')===label||el.textContent.trim()===label);if(!el)throw Error('Missing button '+label);return el};
+ const input=(label,value)=>{const el=document.querySelector('input[aria-label="'+label+'"]');if(!el)throw Error('Missing input '+label);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))};
+ await wait(()=>document.querySelector('[aria-label="Open GitLab repository team/app"]'));
+ const repo=document.querySelector('[aria-label="Open GitLab repository team/app"]');if(repo.href!=='https://gitlab.com/team/app')throw Error('SSH remote not normalized');
+ if(!document.querySelector('[aria-label="Open Review dashboard"]')||!document.body.textContent.includes('Preview'))throw Error('Missing deployment links/environment');
+ if(window.__calls.length)throw Error('Status should not poll');
+ await wait(()=>document.querySelector('[aria-label="Refresh Preview status status"]'));button('Refresh Preview status status').click();await wait(()=>document.body.textContent.includes('Ready'));
+ window.__fail='throw';button('Refresh Preview status status').click();await wait(()=>document.body.textContent.includes('Stale'));
+ if(!document.body.textContent.includes('Ready')||!document.body.textContent.includes('Provider unavailable'))throw Error('Last success was lost');
+ window.__fail=true;button('Refresh Preview status status').click();await wait(()=>document.body.textContent.includes('Token was rejected'));
+ if(!document.body.textContent.includes('Ready')||!document.body.textContent.includes('Stale'))throw Error('Returned provider failure lost last success');
+ button('Edit Preview status connection').click();await wait(()=>document.querySelector('[aria-label="Access token"]'));window.relay.discoverDeploymentResources=async()=>({resources:[{id:'prj_new',name:'Discovered app',project:'prj_new'}]});button('Find resources').click();await wait(()=>document.querySelector('[aria-label="Discovered resource"]'));button('Discovered resource').click();await delay();button('Discovered app').click();await delay();if(document.querySelector('[aria-label="project"]').value!=='prj_new')throw Error('Resource selection not applied');input('Access token','replacement-test-token');await delay();window.relay.discoverDeploymentResourcesWithToken=async request=>{window.__calls.push(['discoverToken',request]);return {resources:[{id:'prj_replacement',name:'Replacement app',project:'prj_replacement'}]}};button('Find resources').click();await wait(()=>document.querySelector('[aria-label="Discovered resource"]'));button('Discovered resource').click();await delay();button('Replacement app').click();await delay();button('Save').click();await wait(()=>window.__calls.some(c=>c[0]==='saveConnection'));
+ const credentialCall=window.__calls.find(c=>c[0]==='saveConnection');if(credentialCall[1].project!=='prj_replacement'||!window.__calls.some(c=>c[0]==='discoverToken'&&c[1].token==='replacement-test-token')||credentialCall[3]!=='replacement-test-token'||JSON.stringify(credentialCall[1]).includes('replacement-test-token'))throw Error('Token contract violated');
+ // Discover before creating anything, paginate, select, then explicitly persist.
+ const saveCount=()=>window.__calls.filter(c=>c[0]==='saveConnection').length;
+ const beforeCreate=saveCount();
+ window.relay.discoverDeploymentResourcesWithToken=async request=>{window.__calls.push(['discoverToken',request]);return request.cursor?{resources:[{id:'prj_page2',name:'Second page app',project:'prj_page2'}]}:{resources:[{id:'prj_first',name:'First page app',project:'prj_first'}],nextCursor:'123'}};
+ button('Connect deployment status').click();await wait(()=>document.querySelector('[aria-label="Access token"]'));input('Connection name','New status');await delay();input('Access token','unsaved-token');await delay();input('teamId','team_1');await delay();button('Find resources').click();await wait(()=>document.querySelector('[aria-label="Discovered resource"]'));if(saveCount()!==beforeCreate)throw Error('Discovery persisted a token');button('Load more').click();await wait(()=>document.body.textContent.includes('2 resources found'));button('Discovered resource').click();await delay();button('Second page app').click();await delay();if(document.querySelector('[aria-label="project"]').value!=='prj_page2')throw Error('Paginated selection not applied');input('teamId','team_2');await delay();if(document.querySelector('[aria-label="Discovered resource"]')||document.querySelector('[aria-label="project"]').value)throw Error('Team change retained discovered resource');input('teamId','team_1');await delay();button('Find resources').click();await wait(()=>document.querySelector('[aria-label="Discovered resource"]'));button('Load more').click();await wait(()=>document.body.textContent.includes('2 resources found'));button('Discovered resource').click();await delay();button('Second page app').click();await delay();button('Connect').click();await wait(()=>saveCount()===beforeCreate+1);
+ const newSave=window.__calls.filter(c=>c[0]==='saveConnection').at(-1);if(newSave[1].project!=='prj_page2'||newSave[1].teamId!=='team_1'||newSave[2]!==undefined||newSave[3]!=='unsaved-token'||JSON.stringify(newSave[1]).includes('unsaved-token'))throw Error('Unsaved connection contract failed');
+ if(!window.__calls.some(c=>c[0]==='discoverToken'&&c[1].cursor==='123'&&c[1].teamId==='team_1'))throw Error('Discovery pagination/scope lost');
+ // Provider switches clear secrets/results; Pages selection fills owner/repo; cancel writes nothing.
+ button('Connect deployment status').click();await wait(()=>document.querySelector('[aria-label="Access token"]'));input('Access token','cancel-token');await delay();button('Find resources').click();await wait(()=>document.querySelector('[aria-label="Discovered resource"]'));button('Status provider').click();await delay();button('GitHub Pages').click();await delay();if(document.querySelector('[aria-label="Access token"]').value||document.querySelector('[aria-label="Discovered resource"]'))throw Error('Provider switch retained token/resources');
+ window.relay.discoverDeploymentResourcesWithToken=async request=>{window.__calls.push(['discoverToken',request]);return {resources:[{id:'repo_1',name:'team/pages',owner:'team',repo:'pages'}]}};input('Access token','pages-token');await delay();button('Find resources').click();await wait(()=>document.querySelector('[aria-label="Discovered resource"]'));button('Discovered resource').click();await delay();button('team/pages').click();await delay();if(document.querySelector('[aria-label="owner"]').value!=='team'||document.querySelector('[aria-label="repo"]').value!=='pages')throw Error('Pages selection not applied');input('Access token','changed-pages-token');await delay();if(document.querySelector('[aria-label="Discovered resource"]')||[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='Load more'))throw Error('Token change retained discovery');button('Cancel').click();await wait(()=>!document.querySelector('[aria-label="Access token"]'));if(saveCount()!==beforeCreate+1)throw Error('Cancel persisted a token');
+ // A canceled request cannot repopulate a later dialog, and provider errors never echo secrets.
+ let resolveDiscovery;window.relay.discoverDeploymentResourcesWithToken=()=>new Promise(resolve=>{resolveDiscovery=resolve});button('Connect deployment status').click();await wait(()=>document.querySelector('[aria-label="Access token"]'));input('Access token','late-secret');await delay();button('Find resources').click();await wait(()=>resolveDiscovery);button('Cancel').click();await delay();button('Connect deployment status').click();await wait(()=>document.querySelector('[aria-label="Access token"]'));resolveDiscovery({resources:[{id:'late',name:'Late resource',project:'late'}]});await delay();if(document.querySelector('[aria-label="Access token"]').value||document.querySelector('[aria-label="Discovered resource"]'))throw Error('Late canceled discovery leaked into dialog');
+ window.relay.discoverDeploymentResourcesWithToken=async()=>{throw Error('echo-secret')};input('Access token','echo-secret');await delay();button('Find resources').click();await wait(()=>document.querySelector('[role="alert"]'));if(document.body.textContent.includes('echo-secret'))throw Error('Discovery error exposed token');button('Cancel').click();await delay();
+ button('Edit project').click();await wait(()=>document.querySelector('[aria-label="Repository URL"]'));
+ button('Status connection for Review').click();await delay();button('Preview status').click();await delay();input('Repository URL','https://bitbucket.org/team/new');await delay();input('Deployment environment','QA');await delay();button('Save').click();await wait(()=>window.__calls.some(c=>c[0]==='update'));
+ const patch=window.__calls.find(c=>c[0]==='update')[1];if(patch.repository.url!=='https://bitbucket.org/team/new'||patch.deploymentLinks[0].environment!=='QA'||patch.deploymentLinks[0].connectionId!=='c1')throw Error('Edit metadata not persisted');
+ // Editing a project that follows its folder origin offers the origin but never pins it.
+ await wait(()=>!document.querySelector('.project-dialog'));window.__render('origin');await wait(()=>document.querySelector('button[aria-label="Edit project"]'));button('Edit project').click();await wait(()=>document.body.textContent.includes('Folder origin'));const updates=window.__calls.filter(c=>c[0]==='update').length;button('Save').click();await wait(()=>window.__calls.filter(c=>c[0]==='update').length>updates);
+ if('repository' in window.__calls.filter(c=>c[0]==='update').at(-1)[1])throw Error('Edit pinned the folder origin as the repository link');
+ window.__render('create');await wait(()=>document.querySelector('#project-name'));
+ const name=document.querySelector('#project-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(name,'New app');name.dispatchEvent(new Event('input',{bubbles:true}));await delay();button('Add').click();await delay();
+ await wait(()=>document.querySelector('[aria-label="Repository URL"]').value==='https://gitlab.com/team/app');if(!document.body.textContent.includes('team/app · GitLab'))throw Error('Missing parsed repository preview');button('Clear repository').click();await delay();if(document.querySelector('[aria-label="Repository URL"]').value!=='')throw Error('Clear failed');button('Use folder origin').click();await delay();if(document.querySelector('[aria-label="Repository URL"]').value!=='https://gitlab.com/team/app')throw Error('Origin suggestion not applied before create');
+ input('Repository URL','git@gitlab.com:team/new.git');await delay();button('Add site link').click();await delay();input('Deployment label','Preview');await delay();input('Deployment site URL','javascript:alert(1)');await delay();button('Create project').click();await wait(()=>document.querySelector('[role="alert"]'));
+ if(window.__calls.some(c=>c[0]==='create'))throw Error('Unsafe deployment URL saved');
+ if(document.querySelector('[aria-label="Repository URL"]').value!=='git@gitlab.com:team/new.git')throw Error('Validation lost form input');
+ input('Deployment site URL','https://preview.example.test');await delay();button('Create project').click();await wait(()=>window.__calls.some(c=>c[0]==='create'));
+ const created=window.__calls.find(c=>c[0]==='create')[1];if(created.repository.url!=='https://gitlab.com/team/new'||created.repository.originalInput!=='git@gitlab.com:team/new.git'||created.deploymentLinks.length!==1)throw Error('Create metadata not persisted');
+ let resolveOrigin;window.relay.suggestRepository=()=>new Promise(resolve=>{resolveOrigin=resolve});window.__render('repo');await wait(()=>resolveOrigin);input('Repository URL','https://cursor.com/codebase/zpln/PLTE/tree/main');await delay();resolveOrigin({url:'https://github.com/late/origin'});await delay();if(!document.body.textContent.includes('zpln/PLTE · Cursor Codebase'))throw Error('Late origin overwrote typed input or Cursor preview failed');
+ input('Repository URL','git@internal.example:team/app.git');await delay();if(!document.querySelector('[title="internal.example"]')||!document.body.textContent.includes('team/app · internal.example'))throw Error('Unknown hostname unavailable');button('Repository provider').click();await delay();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await delay();if(document.activeElement!==button('Repository provider'))throw Error('Provider menu did not restore keyboard focus');button('Clear repository').focus();if(document.activeElement!==button('Clear repository'))throw Error('Clear action is not focusable');button('Clear repository').click();await delay();if(document.querySelector('[aria-label="Repository URL"]').value)throw Error('Explicit clear lost');
+ window.__render('cleared');await wait(()=>document.querySelector('.project-page'));if(document.querySelector('.git-section__repo'))throw Error('Explicitly cleared repository fell back to origin');
+ return 'Project integration UI checks passed: unsaved/replacement discovery, pagination, selection, explicit token save, cancel/late-result cleanup, sanitized errors, create/edit metadata, origin fallback kept on edit, environments/dashboard/association, manual refresh and stale snapshot.';
+})()`)}));
+await win.webContents.executeJavaScript('window.__render("project")');await new Promise(r=>setTimeout(r,150));
+if(process.env.RELAY_UI_SCREENSHOT)require('node:fs').writeFileSync(process.env.RELAY_UI_SCREENSHOT,(await win.webContents.capturePage()).toPNG());
+app.exit(0);
+}catch(e){console.error(e);app.exit(1)}});
+`);
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const virtualDisplay = process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+  const code = await new Promise(resolve => {
+    const child = spawn(virtualDisplay ? 'xvfb-run' : electron, virtualDisplay ? ['-a', electron, runner, '--no-sandbox'] : [runner, '--no-sandbox'], { stdio: 'inherit', env });
+    const timer = setTimeout(() => child.kill('SIGTERM'), 30000);
+    child.on('error', error => { clearTimeout(timer); console.error(error); resolve(1); });
+    child.on('exit', code => { clearTimeout(timer); resolve(code); });
+  });
+  if (code !== 0) process.exitCode = 1;
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }

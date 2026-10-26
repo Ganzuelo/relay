@@ -5,6 +5,8 @@ import path from 'node:path';
 import os from 'node:os';
 import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
 import { isAvatarColor, LEGACY_PROJECT_TINTS } from '../shared/types';
+import { parseRepository, validateRepository } from '../shared/repository';
+import { validateDeploymentLinks } from '../shared/deployments';
 import { comparablePath, realFolderPath } from './paths';
 import { quote, runSsh } from './ssh';
 import { isUnknownHostKey } from './sshHostKeys';
@@ -90,11 +92,21 @@ const DOC_FOLDERS = ['docs', 'doc', 'documentation', 'research', 'notes', 'desig
 
 /** `origin` as a browsable https link; credentials are dropped and anything that isn't a host/owner/repo URL is ignored. */
 export function remoteLink(remote: string): ProjectGit['remote'] {
-  if (/^file:/i.test(remote)) return undefined;
-  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/\s]+@)?([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?[:/]+([\w.~-]+(?:\/[\w.~-]+)+)\/?$/i.exec(remote.trim());
-  if (!m) return undefined;
-  const host = m[1].toLowerCase(), label = m[2].replace(/\.git$/i, '');
-  return { url: `https://${host}/${label}`, label, github: host === 'github.com' };
+  try {
+    const parsed = parseRepository(remote.trim());
+    if (!parsed.label.includes('/')) return undefined;
+    return { url: parsed.url, label: parsed.label, github: parsed.provider === 'github' };
+  } catch { return undefined; }
+}
+
+/** Remote and missing folders never trigger local Git reads. */
+export async function suggestRepository(folder?: string, remote = false) {
+  if (remote || !folder || typeof folder !== 'string' || !path.isAbsolute(folder)) return undefined;
+  try {
+    if (!isFolder(folder)) return undefined;
+    const parsed = parseRepository((await git(folder, ['remote', 'get-url', 'origin'])).trim());
+    return { url: parsed.url, provider: parsed.provider };
+  } catch { return undefined; }
 }
 
 /** A clone URL from what the user typed: owner/repo (GitHub), an https URL or an SSH address. */
@@ -272,6 +284,8 @@ export class ProjectService {
   }
 
   async save(input: ProjectInput, id?: string): Promise<Project> {
+    const repository = validateRepository(input.repository);
+    const deploymentLinks = input.deploymentLinks === undefined ? undefined : validateDeploymentLinks(input.deploymentLinks);
     const name = this.validateName(input.name, id);
     if (typeof input.instructions !== 'string' || input.instructions.length > 8000) throw new Error('Project instructions must be 8,000 characters or fewer.');
     if (!['allow', 'ask', 'never'].includes(input.instructionFilePolicy)) throw new Error('Invalid instruction-file policy.');
@@ -300,7 +314,13 @@ export class ProjectService {
       if (this.host.state.projects.some(p => p.id !== id && this.folderKey(p.path, p.location) === key)) throw new Error('This project folder has already been added.');
       if (existing && this.folderKey(existing.path, existing.location) !== key && this.host.state.bots.some(b => (b.status === 'working' || b.status === 'waiting') && (b.sessions?.some(s => s.projectId === id) || (existing.location && b.mcpConnectionIds?.includes(existing.location.connectionId))))) throw new Error('Stop agents working in this project before changing its location.');
       const now = Date.now();
-      const project: Project = { id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
+      const savedRepository = repository === undefined ? existing?.repository : repository;
+      const savedLinks = deploymentLinks ?? existing?.deploymentLinks;
+      if (deploymentLinks?.some(link => link.connectionId && !existing?.deploymentConnections?.some(c => c.id === link.connectionId && c.provider === link.provider))) throw new Error('Deployment link connection must belong to this project and provider.');
+      const project: Project = { ...(savedRepository !== undefined ? { repository: savedRepository } : {}),
+        ...(savedLinks !== undefined ? { deploymentLinks: savedLinks } : {}),
+        ...(existing?.deploymentConnections ? { deploymentConnections: existing.deploymentConnections } : {}),
+        id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
         icon: input.icon ?? existing?.icon ?? 'folder', color: input.color ?? existing?.color ?? 'black', pinned: existing?.pinned ?? false,
         lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, ...(existing?.ticketPrefix ? { ticketPrefix: existing.ticketPrefix } : {}) };
       if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
@@ -309,6 +329,8 @@ export class ProjectService {
       return existing ?? project;
     } finally { this.creatingProjects.delete(reservation); }
   }
+
+  notifyChanged() { this.host.changed(); }
 
   get(id: string): Project {
     const project = this.host.state.projects.find(p => p.id === id);

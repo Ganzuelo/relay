@@ -15,6 +15,8 @@ import { ProjectTickets } from './Tickets';
 import { SshFields, type SshServer } from './SshFields';
 import { RemoteFolderBrowser } from './RemoteFolderBrowser';
 import { ConnectionAccess, ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
+import { RepositoryFields, checkedRepository } from './ProjectRepository';
+import { DeploymentFields, ProjectDeployments, checkedDeployments } from './ProjectDeployments';
 
 const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
   { value: 'ask', label: 'Ask first' },
@@ -313,6 +315,8 @@ function InstructionsDialog({ project, onClose }: { project: Project; onClose():
 }
 
 function ProjectLocationDialog({ project, connection, onClose }: { project: Project; connection?: McpConnection; onClose(): void }) {
+  const [repository, setRepository] = useState(project.repository);
+  const [deploymentLinks, setDeploymentLinks] = useState(project.deploymentLinks ?? []);
   const [server, setServer] = useState<SshServer>(connection?.ssh ?? { host: '' });
   const [name, setName] = useState(project.name);
   const [folder, setFolder] = useState(project.path);
@@ -334,6 +338,9 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
   const save = async () => {
     setSaving(true); setError(''); setHostKey(null);
     try {
+      const metadata: ProjectPatch = {};
+      if (JSON.stringify(repository) !== JSON.stringify(project.repository)) metadata.repository = checkedRepository(repository);
+      if (JSON.stringify(deploymentLinks) !== JSON.stringify(project.deploymentLinks ?? [])) metadata.deploymentLinks = checkedDeployments(deploymentLinks);
       let path = folder;
       if (project.location) {
         validateRemote();
@@ -345,7 +352,7 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
         }
         if (serverChanged) await api().saveMcpConnection({ ...connection!, ssh: server }, connection!.id);
       }
-      await api().updateProject(project.id, { name, path });
+      await api().updateProject(project.id, { name, path, ...metadata });
       if (project.location && connection && (path !== project.path || serverChanged)) void api().testMcpConnection(connection.id).catch(() => {});
       onClose();
     }
@@ -381,6 +388,8 @@ function ProjectLocationDialog({ project, connection, onClose }: { project: Proj
       : <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
     {browsing && <RemoteFolderBrowser server={server} start={folder} onPick={next => edited(() => setFolder(next))} onClose={() => setBrowsing(false)} />}
     <p className="settings-section__note">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
+    <RepositoryFields value={repository} onChange={setRepository} disabled={saving} folder={folder} remote={!!project.location} />
+    <DeploymentFields projectId={project.id} value={deploymentLinks} onChange={setDeploymentLinks} disabled={saving} />
     {tested && !tested.ok && <p className="confirm-dialog__error" role="alert">{tested.text}</p>}
     {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
     <div className="confirm-dialog__actions">
@@ -514,6 +523,9 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
   const nameProblem = (name: string) => name.includes('@') ? 'Project names can’t contain @.' : '';
   const create = async () => {
     setTrustable(false);
+    let metadata: Pick<ProjectInput, 'repository' | 'deploymentLinks'>;
+    try { metadata = { repository: checkedRepository(form.repository), deploymentLinks: checkedDeployments(form.deploymentLinks ?? []) }; }
+    catch (e) { setErrors({ form: cleanError(e) }); return; }
     const name = form.name.trim() ? nameProblem(form.name) || undefined : 'Enter a name.';
     let folder = form.path;
     if (source === 'ssh') {
@@ -524,7 +536,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
       try {
         const check = await api().checkSshProject(server, remoteFolder);
         if ('hostKey' in check) { setHostKey(check.hostKey); setSaving(false); return; }
-        const project = await api().createSshProject({ ...form, path: check.path, name: form.name.trim() }, server);
+        const project = await api().createSshProject({ ...form, ...metadata, path: check.path, name: form.name.trim() }, server);
         // The check just connected, so mark the connection verified instead of leaving it untested.
         if (project.location) void api().testMcpConnection(project.location.connectionId).catch(() => {});
         onCreated(project.id);
@@ -553,7 +565,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
       if (local.path || local.name) { setErrors(local); return; }
       setSaving(true);
     }
-    api().createProject({ ...form, path: folder, name: form.name.trim() }).then(p => onCreated(p.id), e => {
+    api().createProject({ ...form, ...metadata, path: folder, name: form.name.trim() }).then(p => onCreated(p.id), e => {
       setSaving(false);
       const message = cleanError(e);
       setTrustable(/doesn’t trust this repository/.test(message));
@@ -670,6 +682,8 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose(): void; onCr
         </span>
       )}
 
+      <RepositoryFields value={form.repository} onChange={repository => set({ repository })} disabled={saving} folder={source === 'folder' ? form.path : undefined} remote={source === 'ssh'} autofill />
+      <DeploymentFields value={form.deploymentLinks ?? []} onChange={deploymentLinks => set({ deploymentLinks })} disabled={saving} />
       {showInstructions && (
         <>
           <label className="project-create__label" htmlFor="project-instructions">Instructions</label>
@@ -781,6 +795,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
         {remote && (connection ? <ConnectionProblem connection={connection} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>)}
         {!folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
         {folderMissing && <ProjectGitSection key={'git-' + project.id} project={project} git={{ repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] }} loading={false} onRefresh={() => {}} unavailable="Locate the project folder to read Git history." />}
+        <ProjectDeployments key={project.id} project={project} />
         <ProjectTickets state={state} project={project} onOpenAgent={onOpenAgent} />
         <ProjectDocs key={'docs-' + project.id} project={project} folderMissing={folderMissing} />
 
