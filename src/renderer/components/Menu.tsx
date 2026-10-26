@@ -4,7 +4,7 @@ import { Icon, type IconName } from '../lib/ui';
 export type MenuItem =
   | { separator: true }
   | { heading: string }
-  | { icon?: IconName; leading?: ReactNode; label: string; sub?: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
+  | { icon?: IconName; leading?: ReactNode; label: string; sub?: string; trailing?: ReactNode; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
 
 /** Menus that take keyboard focus and arrow keys (pickers and right-click menus). */
 const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu', 'assignee-menu', 'branch-menu']);
@@ -12,7 +12,7 @@ const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu', 'assi
 interface Props {
   anchor: HTMLElement;
   items: MenuItem[];
-  placement: 'above-start' | 'below-start' | 'below-end' | 'panel-center';
+  placement: 'above-start' | 'below-start' | 'below-center' | 'below-end' | 'panel-center';
   /** Right-click menus open at the pointer (viewport coordinates) instead of beside the anchor. */
   point?: { x: number; y: number };
   width?: number;
@@ -32,7 +32,7 @@ export function Menu({ anchor, items, placement, point, width, className, onClos
       const w = menu.offsetWidth, h = menu.offsetHeight;
       const p = panel?.getBoundingClientRect();
       const left = point ? (point.x + w > innerWidth - 8 ? point.x - w : point.x)
-        : p ? p.left + (p.width - w) / 2 : placement === 'below-end' ? a.right - w : a.left;
+        : p ? p.left + (p.width - w) / 2 : placement === 'below-end' ? a.right - w : placement === 'below-center' ? a.left + (a.width - w) / 2 : a.left;
       const top = point ? (point.y + h > innerHeight - 8 ? point.y - h : point.y)
         : p ? p.top + (p.height - h) / 2 : placement === 'above-start' ? a.top - h - 6 : a.bottom + 6;
       setPos({ left: Math.max(8, Math.min(left, innerWidth - w - 8)), top: Math.max(8, Math.min(top, innerHeight - h - 8)) });

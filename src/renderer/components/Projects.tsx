@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type Keyb
 import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, RepositoryProvider, SshConnection, SshHostKey } from '../../shared/types';
 import { projectModules } from '../../shared/projectModules';
 import { parseRepository, resolveRepository } from '../../shared/repository';
-import { sshConnectionLabel, sshServerFromConnection } from '../../shared/sshConnection';
+import { sshServerFromConnection } from '../../shared/sshConnection';
 import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
 import { api, Icon, inkColor } from '../lib/ui';
 import { PROJECT_ICONS, projectIcon } from '../lib/icons';
@@ -648,21 +648,23 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
   };
   const repos = connectedRepositories(projects);
   const placeLabel = pickedRepo?.label ?? (place === 'remote' && selected ? selected.displayName : 'this computer');
+  const chosen = (on: boolean) => on ? <Icon name="check" size={16} /> : undefined;
   const placeItems: MenuItem[] = [
-    { label: 'This computer', trailing: place === 'local' && !pickedRepo ? '✓' : undefined, onSelect: chooseLocal },
-    { heading: 'Remote' },
+    { icon: 'laptop', label: 'This computer', trailing: chosen(place === 'local' && !pickedRepo), onSelect: chooseLocal },
+    { heading: 'Remote devices' },
     ...connections.map((connection): MenuItem => ({
+      icon: 'laptop',
       label: connection.displayName,
-      sub: sshConnectionLabel(connection),
-      trailing: place === 'remote' && selected?.id === connection.id ? '✓' : undefined,
+      trailing: chosen(place === 'remote' && selected?.id === connection.id),
       onSelect: () => chooseConnection(connection),
     })),
-    { icon: 'plus', label: 'Add SSH connection', onSelect: () => setAddingConnection(true) },
+    { icon: 'plus', label: 'Add remote', onSelect: () => setAddingConnection(true) },
     ...(repos.length ? [
-      { heading: 'Repository' } satisfies MenuItem,
+      { heading: 'Repositories' } satisfies MenuItem,
       ...repos.map((item): MenuItem => ({
+        icon: 'git-branch',
         label: item.label,
-        trailing: pickedRepo?.url === item.url ? '✓' : undefined,
+        trailing: chosen(pickedRepo?.url === item.url),
         onSelect: () => pickConnectedRepo(item),
       })),
     ] : []),
@@ -698,7 +700,7 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
           <div className="source-folders__prompt">
             <span>Add a folder on</span>
             <button type="button" className="source-folders__place" aria-label="Folder location" aria-haspopup="menu" aria-expanded={!!placeMenu} disabled={saving}
-              onClick={e => setPlaceMenu(placeMenu ? null : e.currentTarget)}>
+              onClick={e => setPlaceMenu(placeMenu ? null : e.currentTarget.parentElement)}>
               <span className="source-folders__place-label">{placeLabel}</span>
               <Icon name="chevron-down" size={12} />
             </button>
@@ -782,7 +784,7 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
         if (!nameEdited && folder !== '~' && folder !== '/') set({ name: folderName(folder).slice(0, 40) });
       }} />}
       {addingConnection && <SshConnectionDialog onClose={() => setAddingConnection(false)} onSaved={saved => { rememberConnection(saved); setAddingConnection(false); setBrowsing(true); }} />}
-      {placeMenu && <Menu className="source-place-menu" anchor={placeMenu} placement="below-start" onClose={() => { setPlaceMenu(null); placeMenu.focus(); }} items={placeItems} />}
+      {placeMenu && <Menu className="source-place-menu" anchor={placeMenu} placement="below-center" onClose={() => { const opener = placeMenu.querySelector<HTMLButtonElement>('[aria-label="Folder location"]'); setPlaceMenu(null); opener?.focus(); }} items={placeItems} />}
       {styling && <IconPopover anchor={styling} icon={form.icon} color={form.color} onChange={set} onClose={() => setStyling(null)} />}
     </Modal>
   );

@@ -56,10 +56,10 @@ app.whenReady().then(async()=>{
     window.__render('create');await wait(()=>document.querySelector('[aria-label="Folder location"]'));
     const name=document.querySelector('#project-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(name,'Remote app');name.dispatchEvent(new Event('input',{bubbles:true}));await delay();
     clickText('Folder location');await delay();
-    if(![...document.querySelectorAll('.menu__heading')].some(el=>el.textContent==='Remote'))throw Error('Remote subheader missing');
-    if([...document.querySelectorAll('.source-folders button')].some(b=>b.textContent.trim()==='Add SSH connection'))throw Error('Add SSH connection should live in the folder menu');
-    if(![...document.querySelectorAll('[role=menuitem]')].some(el=>el.getAttribute('aria-label')==='Add SSH connection'))throw Error('Add SSH connection missing from the folder menu');
-    if(![...document.querySelectorAll('.menu__heading')].some(el=>el.textContent==='Repository')||![...document.querySelectorAll('[role=menuitem]')].some(el=>el.getAttribute('aria-label')==='team/app')||![...document.querySelectorAll('[role=menuitem]')].some(el=>el.getAttribute('aria-label')==='team/pages'))throw Error('Connected repositories were not listed');
+    if(![...document.querySelectorAll('.menu__heading')].some(el=>el.textContent==='Remote devices'))throw Error('Remote devices subheader missing');
+    if([...document.querySelectorAll('.source-folders button')].some(b=>b.textContent.trim()==='Add remote'||b.textContent.trim()==='Add SSH connection'))throw Error('Add remote should live in the folder menu');
+    if(![...document.querySelectorAll('[role=menuitem]')].some(el=>el.getAttribute('aria-label')==='Add remote'))throw Error('Add remote missing from the folder menu');
+    if(![...document.querySelectorAll('.menu__heading')].some(el=>el.textContent==='Repositories')||![...document.querySelectorAll('[role=menuitem]')].some(el=>el.getAttribute('aria-label')==='team/app')||![...document.querySelectorAll('[role=menuitem]')].some(el=>el.getAttribute('aria-label')==='team/pages'))throw Error('Connected repositories were not listed');
     clickText('Example');await delay();
     if(document.querySelector('[aria-label="Folder location"]').textContent.trim()!=='Example')throw Error('Folder location did not show the SSH connection');
     clickText('Add');
