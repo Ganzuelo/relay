@@ -41,6 +41,7 @@ console.log(await win.webContents.executeJavaScript(${JSON.stringify(`(async()=>
  if(!document.querySelector('[aria-label="Open Review dashboard"]')||!document.body.textContent.includes('Preview'))throw Error('Missing deployment links/environment');
  // Recent activity is read once when the section opens, then only on Refresh.
  await wait(()=>window.__calls.length===1);for(let i=0;i<10;i++)await delay();if(window.__calls.length!==1||window.__calls[0][0]!=='status')throw Error('Status should be read once on open, never polled');
+ if(!button('All modules added').disabled)throw Error('A project with every module should show a disabled Add module button');
  // Deployed commits link into the project's repository.
  await wait(()=>document.querySelector('.deployment-activity__commit'));const commit=document.querySelector('.deployment-activity__commit');
  if(commit.getAttribute('href')!=='https://gitlab.com/team/app/-/commit/abcdef1234567'||commit.textContent!=='abcdef1'||!document.body.textContent.includes('Fix the login form'))throw Error('Deployment commit not linked to the repository');

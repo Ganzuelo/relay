@@ -21,7 +21,12 @@ export const MODULE_INFO: Record<ProjectModuleKind, { label: string; icon: IconN
 export function AddModule({ modules, onAdd }: { modules: ProjectModule[]; onAdd(kind: ProjectModuleKind): void }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const missing = PROJECT_MODULE_KINDS.filter(kind => !modules.some(m => m.kind === kind));
-  if (!missing.length) return null;
+  // With every module added the button stays, disabled, so it's clear where adding happens.
+  if (!missing.length) return (
+    <div className="project-modules__add">
+      <button type="button" className="pill-button pill-button--small" disabled title="This project has every module. Remove one from its ⋯ menu to add it again later."><Icon name="plus" size={14} />All modules added</button>
+    </div>
+  );
   if (!modules.length) return (
     <section className="settings-section project-modules__empty" aria-label="Add modules">
       <p className="text-secondary">Add what this project needs. You can rearrange or remove modules later.</p>
