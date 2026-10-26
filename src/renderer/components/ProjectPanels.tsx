@@ -1,10 +1,11 @@
-// Project page sections: a read-only Git overview (where you left off, branches and recent commits) and the
+// Project page sections: a read-only Git overview (where you left off, one branch at a time and its commits) and the
 // project's docs. The Tickets section is in Tickets.tsx.
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import type { GitChange, GitCommit, Project, ProjectDoc, ProjectGit } from '../../shared/types';
+import type { GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Select, type SelectOption } from './controls';
+import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { resolveRepository } from '../../shared/repository';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
@@ -35,23 +36,24 @@ export function useProjectGit(projectId: string, folderMissing: boolean) {
   return { git, loading, load };
 }
 
-const BRANCHES_SHOWN = 5;
-
-/** The project's repository in one section: a link to the remote, the current branch with its uncommitted
- *  changes and last commit, then branches (most recent first) that expand to their commits. */
+/** The project's repository in one section: a link to the remote, then one branch at a time — the checked-out
+ *  branch by default, with its uncommitted changes and recent commits. The picker views another branch's
+ *  commits; it never checks anything out. */
 export function ProjectGitSection({ project, git, loading, onRefresh, unavailable }: { project: Project; git: ProjectGit | null; loading: boolean; onRefresh(): void; unavailable?: string }) {
-  const [open, setOpen] = useState<string | null>(null);
+  // null views the checked-out branch.
+  const [selected, setSelected] = useState<string | null>(null);
   const [commits, setCommits] = useState<Record<string, GitCommit[] | string>>({});
-  const [allBranches, setAllBranches] = useState(false);
+  const [picker, setPicker] = useState<HTMLElement | null>(null);
   const [viewing, setViewing] = useState(false);
   // Branch tips move on refresh, so commit lists are fetched again.
-  useEffect(() => { setCommits({}); setOpen(null); }, [git]);
+  useEffect(() => { setCommits({}); }, [git]);
 
-  const toggle = (name: string) => {
-    if (open === name) { setOpen(null); return; }
-    setOpen(name);
-    if (!commits[name]) api().branchCommits(project.id, name).then(list => setCommits(c => ({ ...c, [name]: list })), e => setCommits(c => ({ ...c, [name]: cleanError(e) })));
-  };
+  const branch = selected ? git?.branches.find(b => b.name === selected) : undefined;
+  // A viewed branch that was deleted or checked out falls back to the current one.
+  const other = branch && !branch.current ? branch : undefined;
+  useEffect(() => {
+    if (other && !commits[other.name]) api().branchCommits(project.id, other.name).then(list => setCommits(c => ({ ...c, [other.name]: list })), e => setCommits(c => ({ ...c, [other.name]: cleanError(e) })));
+  }, [other, commits, project.id]);
 
   const remote = resolveRepository(project, git?.remote?.url);
   const head = <>
@@ -62,11 +64,26 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
   if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{unavailable ?? (project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.')}{!remote && ' Add a repository link in Edit project.'}</div></div></div>;
   if (git.error) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row"><span className="confirm-dialog__error">{git.error}</span></div></div></div>;
 
-  const last = git.recent[0];
-  // The current branch is the summary row, so the list holds the others.
-  const others = git.branches.filter(b => !b.current);
-  const branches = allBranches ? others : others.slice(0, BRANCHES_SHOWN);
-  const hidden = others.length - branches.length;
+  const current = git.branches.find(b => b.current);
+  const shown = other ?? current;
+  const name = other ? other.name : git.current;
+  const last = other ? other.last : git.recent[0];
+  const list = other ? commits[other.name] : git.recent;
+  const counts = shown?.ahead !== undefined ? shown : undefined;
+  // The picker lists the checked-out branch, then other branches, then agent task branches, each most recent first.
+  const rest = git.branches.filter(b => !b.current);
+  const groups = [rest.filter(b => !b.relayTask), rest.filter(b => b.relayTask)].filter(g => g.length);
+  const older = git.branchCount - git.branches.length;
+  const item = (b: GitBranch): MenuItem => ({
+    label: b.name, sub: `${b.current ? 'Checked out · ' : ''}${ago(b.last.at)}`,
+    trailing: b.name === (name ?? '') ? '✓' : b.relayTask ? 'Agent task' : b.name === git.base ? 'Base' : undefined,
+    onSelect: () => setSelected(b.current ? null : b.name),
+  });
+  const items: MenuItem[] = [
+    ...(current ? [item(current)] : [{ label: 'Detached HEAD', sub: 'Checked out', trailing: other ? undefined : '✓', onSelect: () => setSelected(null) }]),
+    ...groups.flatMap(g => [{ separator: true } as const, ...g.map(item)]),
+    ...(older > 0 ? [{ separator: true } as const, { label: `${older} older ${older === 1 ? 'branch' : 'branches'} not listed`, disabled: true }] : []),
+  ];
   return (
     <div className="settings-section">
       {head}
@@ -74,53 +91,36 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
         <div className="settings-row git-summary">
           <Icon name="git-branch" size={16} />
           <span className="settings-row__stack">
-            <span><strong className="git-branch-name">{git.current ?? 'no branch'}</strong>
-              {git.current && <span className="git-pill is-current">Current</span>}
-              {git.current && git.current === git.base && <span className="git-pill">Base</span>}
-              {git.uncommitted > 0
+            <span className="git-summary__head">
+              {rest.length
+                ? <button type="button" className="git-branch-picker" aria-haspopup="menu" aria-expanded={!!picker} aria-label={`Branch ${name ?? 'detached HEAD'}. Choose a branch to view`} title="View another branch" onClick={e => setPicker(e.currentTarget)}>
+                    <span className="git-branch-name">{name ?? 'no branch'}</span><Icon name="chevron-down" size={12} />
+                  </button>
+                : <strong className="git-branch-name">{name ?? 'no branch'}</strong>}
+              {!other && git.current && <span className="git-pill is-current">Current</span>}
+              {other?.relayTask && <span className="git-pill">Agent task</span>}
+              {name && name === git.base && <span className="git-pill">Base</span>}
+              {!other && (git.uncommitted > 0
                 ? <button className="git-pill is-warn is-button" title="See uncommitted changes" onClick={() => setViewing(true)}>{git.uncommitted} uncommitted {git.uncommitted === 1 ? 'change' : 'changes'}</button>
-                : <span className="git-pill">Clean</span>}</span>
+                : <span className="git-pill">Clean</span>)}
+              {counts && (
+                <span className="git-branch__counts" title={`${counts.ahead} ahead of ${git.base}, ${counts.behind} behind`} aria-label={`${counts.ahead} ahead, ${counts.behind} behind`}>
+                  <span className={counts.ahead ? '' : 'text-tertiary'}>↑{counts.ahead}</span><span className={counts.behind ? '' : 'text-tertiary'}>↓{counts.behind}</span>
+                </span>
+              )}
+            </span>
             <span className="text-secondary git-branch__last">{last ? `Last commit ${ago(last.at)}: ${last.subject} (${last.author})` : 'No commits yet.'}</span>
           </span>
+          {other && <button type="button" className="git-summary__back text-secondary" onClick={() => setSelected(null)}>Back to {git.current ?? 'HEAD'}</button>}
         </div>
-        {branches.map(b => {
-          const expanded = open === b.name, list = commits[b.name];
-          return (
-            <div key={b.name} className="git-branch">
-              <button className="settings-row git-branch__row" aria-expanded={expanded} onClick={() => toggle(b.name)}>
-                <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
-                <span className="settings-row__stack git-branch__text">
-                  <span className="git-branch__name">
-                    <span className="git-branch-name">{b.name}</span>
-                        {b.name === git.base && <span className="git-pill">Base</span>}
-                    {b.relayTask && <span className="git-pill">Agent task</span>}
-                  </span>
-                  <span className="text-secondary git-branch__last">{b.last.subject} · {b.last.author} · {ago(b.last.at)}</span>
-                </span>
-                {b.ahead !== undefined && (
-                  <span className="git-branch__counts" title={`${b.ahead} ahead of ${git.base}, ${b.behind} behind`} aria-label={`${b.ahead} ahead, ${b.behind} behind`}>
-                    <span className={b.ahead ? '' : 'text-tertiary'}>↑{b.ahead}</span><span className={b.behind ? '' : 'text-tertiary'}>↓{b.behind}</span>
-                  </span>
-                )}
-              </button>
-              {expanded && (
-                <div className="git-commits">
-                  {!list ? <div className="text-tertiary">Loading…</div>
-                    : typeof list === 'string' ? <div className="confirm-dialog__error">{list}</div>
-                    : list.length === 0 ? <div className="text-tertiary">No commits beyond {git.base}.</div>
-                    : <CommitList commits={list} note={b.name !== git.base ? `Not on ${git.base} yet` : 'Latest commits'} />}
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {others.length > BRANCHES_SHOWN && (
-          <button className="settings-row project-doc__more text-secondary" onClick={() => setAllBranches(a => !a)}>
-            {allBranches ? 'Show fewer branches' : `Show ${hidden} more ${hidden === 1 ? 'branch' : 'branches'}`}
-          </button>
-        )}
-        {allBranches && git.branchCount > git.branches.length && <div className="settings-row text-tertiary">{git.branchCount - git.branches.length} older branches not shown.</div>}
+        <div className="git-commits">
+          {!list ? <div className="text-tertiary">Loading…</div>
+            : typeof list === 'string' ? <div className="confirm-dialog__error">{list}</div>
+            : list.length === 0 ? <div className="text-tertiary">{other ? `No commits beyond ${git.base}.` : 'No commits yet.'}</div>
+            : <CommitList commits={list} note={other && other.name !== git.base ? `Not on ${git.base} yet` : 'Latest commits'} />}
+        </div>
       </div>
+      {picker && <Menu anchor={picker} placement="below-start" className="branch-menu" items={items} onClose={() => { setPicker(null); picker.focus(); }} />}
       {viewing && <ChangesDialog project={project} onClose={() => setViewing(false)} />}
     </div>
   );

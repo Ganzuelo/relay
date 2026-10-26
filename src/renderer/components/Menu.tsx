@@ -6,7 +6,7 @@ export type MenuItem =
   | { icon?: IconName; leading?: ReactNode; label: string; sub?: string; trailing?: string; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
 
 /** Menus that take keyboard focus and arrow keys (pickers and right-click menus). */
-const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu', 'assignee-menu']);
+const KEYBOARD_MENUS = new Set(['role-menu', 'model-menu', 'context-menu', 'assignee-menu', 'branch-menu']);
 
 interface Props {
   anchor: HTMLElement;
