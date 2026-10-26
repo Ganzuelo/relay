@@ -1261,8 +1261,6 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .pill-button.is-recording { border-color: var(--sand-text-accent-primary); color: var(--sand-text-accent-primary); }
 
 .sidebar__header .icon-button.is-active { background: var(--sand-bg-active); color: var(--sand-icon-primary); }
-/* The board glyph fills its box, so the count sits further out than the bell's. */
-.tickets-button .notification-badge { top: -3px; right: -6px; }
 .tickets-page__icon { width: 52px; height: 52px; flex: none; display: grid; place-items: center; border-radius: 14px; background: var(--sand-bg-elevated); border: 0.909px solid var(--hairline); color: var(--sand-icon-primary); }
 .tickets-page__filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: -12px; }
 .tickets-page__empty { line-height: 20px; }

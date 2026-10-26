@@ -15,6 +15,7 @@ try {
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import '../../src/renderer/styles/tokens.css'; import '../../src/renderer/styles/app.css';
 import {TicketsPage,ProjectTickets,QuickCapture,CaptureShortcutSetting,ticketsBadge} from '../../src/renderer/components/Tickets';
+import {Sidebar} from '../../src/renderer/components/Sidebar';
 const calls=[]; const now=Date.now(), h=3600e3;
 const avatar={color:'blue',shape:'circle'};
 const bots=[{id:'b1',name:'Bea',label:'Frontend',status:'working',avatar,queue:[]},{id:'b2',name:'Cy',label:'Backend',status:'waiting',avatar,queue:[]},{id:'b3',name:'Dee',status:'idle',avatar,queue:[]}];
@@ -40,6 +41,13 @@ window.relay={updateTicket:record('updateTicket'),mergeTicket:record('mergeTicke
   addTicket:record('addTicket'),sendTicket:record('sendTicket'),setTicketPrefix:record('setTicketPrefix'),updateSettings:record('updateSettings'),onEvent:()=>()=>{}};
 window.__calls=calls; window.__count=ticketsBadge(state);
 const root=createRoot(document.getElementById('root'));
+window.__badges=(ticketCount,notificationCount)=>root.render(<Sidebar
+  state={{...state,bots:[],projects:[],tickets:Array.from({length:ticketCount},(_,i)=>t('RLY-'+i,'Inbox '+i,{status:'inbox'})),
+    notifications:Array.from({length:notificationCount},(_,i)=>({id:'n'+i,title:'Notice',createdAt:now}))}}
+  selectedId={null} selectedProjectId={null} missingFolders={new Set()} ticketsSelected={true}
+  onSelect={()=>{}} onSearch={()=>{}} onNewAgent={()=>{}} onSettings={()=>{}} onMarkUnread={()=>{}}
+  onChoosePrimary={()=>{}} onOpenProject={()=>{}} onOpenTask={()=>{}} onOpenTickets={()=>{}} onNewTicket={()=>{}}/>);
+
 window.__render=page=>root.render(<div className="app" style={{height:'100vh'}}><main className="main">{
   page==='work'?<TicketsPage state={state} onOpenAgent={id=>calls.push(['openAgent',id])} onOpenProject={id=>calls.push(['openProject',id])} onCapture={()=>calls.push(['capture'])}/>
   :page==='project'?<section className="project-page"><div className="project-page__content"><ProjectTickets state={state} project={projects.find(p=>p.id===window.__project)} onOpenAgent={()=>{}}/></div></section>
@@ -127,7 +135,21 @@ app.whenReady().then(async()=>{
     b.dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,altKey:true,bubbles:true}));await delay();
     return window.__calls.filter(c=>c[0]==='updateSettings');`)});
   assert.deepEqual(shortcut,[['updateSettings',{captureShortcut:'CommandOrControl+Alt+J'}]]);
-  console.log('PASS: Tickets page sections and order, Inbox accept/merge/dismiss, New ticket button, inline edit, project prefix chip and editor, quick capture default project and project picker, shortcut recording. Screenshots in scratch/tickets-ui.'); app.exit(0);
+  for (const [tickets, notifications] of [[1,1],[12,34],[1,12],[12,1],[100,1],[1,100]]) {
+    const metrics=await run(${page(`
+      window.__badges(TICKET_COUNT,NOTIFICATION_COUNT);
+      await wait(()=>document.querySelectorAll('.sidebar__header .notification-badge').length===2);
+      await delay();
+      return [...document.querySelectorAll('.sidebar__header .notification-badge')].map(b=>{
+        const r=b.getBoundingClientRect(),p=b.parentElement.getBoundingClientRect();
+        return {text:b.textContent,top:r.top-p.top,right:p.right-r.right,height:r.height,padding:getComputedStyle(b).padding};
+      });`)}.replace('TICKET_COUNT',tickets).replace('NOTIFICATION_COUNT',notifications));
+    assert.deepEqual(metrics.map(m=>m.text),[tickets>99?'99+':String(tickets),notifications>99?'99+':String(notifications)]);
+    const geometry=metrics.map(({text,...rest})=>rest);
+    assert.deepEqual(geometry[0],geometry[1],'Sidebar badge alignment for '+tickets+'/'+notifications);
+  }
+  await shot('sidebar-badges');
+  console.log('PASS: Sidebar badge alignment (single, multi, mixed, capped counts), Tickets page sections and order, Inbox accept/merge/dismiss, New ticket button, inline edit, project prefix chip and editor, quick capture default project and project picker, shortcut recording. Screenshots in scratch/tickets-ui.'); app.exit(0);
  }catch(e){console.error(e);app.exit(1)}
 });
 `);
