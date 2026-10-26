@@ -146,16 +146,18 @@ try {
   c.updateBot(b.id,{name:'Renamed peer'});behavior=async()=>{};command({action:'resume'});await poll(drained);
   const message=users().find(m=>m.text==='@Peer help');assert.equal(message.mentions[0].id,b.id);assert.equal(message.mentions[0].name,'Renamed peer');
  });
- await check('report arbitration: user pause/hold does not block reports; alternating lanes avoid starvation',async()=>{
+ await check('agent-message arbitration: user pause/hold does not block messages from agents; alternating lanes avoid starvation',async()=>{
+  const peerB=()=>c.state.bots.find(x=>x.id===b.id),tell=text=>c.postPeer(peerB(),bot(),text,{hop:1,initiatedBy:'user'});
   pause();submit('user after reports');let release;behavior=ctx=>ctx.prompt.includes('report one')?new Promise(r=>{release=r;}):Promise.resolve();
-  c.reports.push({to:a.id,from:{id:b.id,name:b.name},text:'report one'},{to:a.id,from:{id:b.id,name:b.name},text:'report two'});c.flushReports();
-  await poll(()=>calls.at(-1).includes('report one'));assert.equal(bot().queue.length,1);
-  command({action:'hold',id:bot().queue[0].id,token:'reports-editor'});release();await poll(()=>calls.at(-1).includes('report two'));await poll(idle);
+  tell('report one');
+  await poll(()=>calls.some(x=>x.includes('report one')));tell('report two');assert.equal(bot().queue.length,1);
+  command({action:'hold',id:bot().queue[0].id,token:'reports-editor'});release();await poll(()=>calls.some(x=>x.includes("report two")));await poll(idle);
   assert.equal(bot().queue.length,1);command({action:'cancel',id:bot().queue[0].id,token:'reports-editor'});clear();
   pause();submit('fair user');let releaseFair;behavior=ctx=>ctx.prompt.includes('fair report one')?new Promise(r=>{releaseFair=r;}):Promise.resolve();
-  c.preferQueue.delete(a.id);c.reports.push({to:a.id,from:{id:b.id,name:b.name},text:'fair report one'},{to:a.id,from:{id:b.id,name:b.name},text:'fair report two'});c.flushReports();
-  await poll(()=>calls.at(-1).includes('fair report one'));command({action:'resume'});releaseFair();await poll(()=>calls.at(-1).includes('fair report two'));await poll(idle);
-  assert.ok(calls.at(-2)==='fair user');
+  c.preferQueue.delete(a.id);tell('fair report one');
+  await poll(()=>calls.some(x=>x.includes('fair report one')));tell('fair report two');command({action:'resume'});releaseFair();await poll(()=>calls.some(x=>x.includes('fair report two')));await poll(idle);
+  // Alternating lanes: the user's message runs before the second waiting agent message.
+  assert.ok(calls.indexOf('fair user')>=0&&calls.indexOf('fair user')<calls.findIndex(x=>x.includes('fair report two')));
  });
  await check('immediate durable queue-to-transcript boundary precedes runtime, and restart never replays',async()=>{
   let release;
@@ -170,7 +172,7 @@ try {
   command({action:'hold',id:bot().queue[0].id,token:'restart-editor'});
   c.closeMemory();const restarted=new Coordinator();restarted.state.settings.memory=false;const restored=restarted.state.bots.find(x=>x.id===a.id);
   assert.equal(restored.queuePaused.reason,'Relay restarted');assert.deepEqual(restored.queue.map(x=>x.text),['restart retained']);
-  assert.equal(restored.queueEditing,undefined);const n=calls.length;restarted.flushReports();await tick();assert.equal(calls.length,n);restarted.closeMemory();
+  assert.equal(restored.queueEditing,undefined);const n=calls.length;restarted.flushInbox();await tick();assert.equal(calls.length,n);restarted.closeMemory();
   c.interrupt(a.id);release();await poll(idle);command({action:'cancel',id:bot().queue[0].id,token:'restart-editor'});clear();
  });
  await check('failed acceptance and hold saves roll back without ghost items or stuck edits',async()=>{

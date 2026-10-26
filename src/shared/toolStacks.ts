@@ -4,7 +4,8 @@ import type { Message } from './types';
 export function visibleTool(m: Message): boolean {
   if (m.role !== 'tool' || !m.tool || m.tool.name === 'ToolSearch') return false;
   const relay = m.tool.name.match(/^(?:mcp__relay__|relay · )(\w+)$/)?.[1];
-  if (relay === 'message_agent' || relay === 'message_agents') return false;
+  // The agent-message row shows what send_message did; only a failed call needs a tool card.
+  if (relay === 'send_message') return m.tool.status === 'error';
   if (relay === 'render_ui' && m.tool.status === 'done') return false;
   // The card itself (question, table, form, setup) shows what the call did; only failures need a tool card.
   return !(['remember', 'update_memory', 'forget_memory', 'ask_user', 'show_table', 'show_form', 'propose_setup'].includes(relay ?? '') && m.tool.status !== 'error');

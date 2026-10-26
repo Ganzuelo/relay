@@ -816,6 +816,8 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .exchange-line__row:hover, .exchange-line__row:focus-visible { background: var(--sand-bg-hover); color: var(--sand-text-secondary); }
 .exchange-line__row.is-reply { animation: fade 0.2s ease-out; }
 .exchange-line__agent { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.exchange-line__avatar { display: inline-flex; margin-left: -4px; }
+.exchange-line__avatar:first-of-type { margin-left: 0; }
 .exchange-line__agent b { font-weight: 500; color: var(--sand-text-secondary); overflow: hidden; text-overflow: ellipsis; }
 .exchange-line__row:hover .exchange-line__agent b { color: var(--sand-text-primary); }
 .exchange-line__status::before { content: '·'; margin-right: 5px; }

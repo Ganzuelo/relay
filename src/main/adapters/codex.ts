@@ -183,7 +183,7 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
     sandbox: mode === 'chat' || bot.permissions === 'read-only' ? 'read-only' : 'workspace-write',
     developerInstructions: instructions || null,
     // Same dotted keys as `codex -c`; scoped to this thread, nothing is written to the user's config.toml.
-    // Asking another agent (message_agent) waits for that agent's whole run; Codex's default tool timeout is 60 s.
+    // Relay tools can wait on the user's approval (send_message, handoff_task); Codex's default tool timeout is 60 s.
     modelProvider: 'openai_chatgpt_plan',
     config: { ...codexLaunch(server.credentials, server.transport.baseUrl).config, ...(ctx.relay ? { 'mcp_servers.relay.url': ctx.relay.mcpUrl, 'mcp_servers.relay.tool_timeout_sec': 3600 } : {}) },
     ...(ctx.ephemeral ? { ephemeral: true } : {}),

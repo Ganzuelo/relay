@@ -100,7 +100,7 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
       resume: ctx.ephemeral ? undefined : bot.sessionRef || undefined,
       persistSession: !ctx.ephemeral,
       includePartialMessages: true,
-      // Asking another agent (message_agent) waits for that agent's whole run; match Codex's one-hour tool timeout.
+      // Relay tools can wait on the user's approval (send_message, handoff_task); match Codex's one-hour tool timeout.
       ...(ctx.relay ? { mcpServers: { relay: { type: 'http' as const, url: ctx.relay.mcpUrl } }, allowedTools: relayTools, env: { ...process.env, MCP_TOOL_TIMEOUT: '3600000' } } : {}),
       ...(mode === 'chat'
         ? { tools: [], settingSources: [], systemPrompt: instructions || 'You are a helpful assistant in a chat app.' }

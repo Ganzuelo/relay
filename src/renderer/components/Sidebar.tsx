@@ -21,6 +21,11 @@ function preview(state: AppState, bot: Bot) {
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i];
     if (m.role === 'assistant' || m.role === 'user') return m.text.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim();
+    // Grok Bot's sent/received agent message previews: "Messaged Jim: …", "Message from Jim: …".
+    if (m.role === 'peer' && m.peer) {
+      const name = state.bots.find(b => b.id === m.peer!.agent.id)?.name ?? m.peer.agent.name;
+      return `${m.peer.direction === 'in' ? 'Message from' : 'Messaged'} ${name}: ${m.text.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim()}`;
+    }
     if (m.role === 'error') return m.text;
   }
   return '';

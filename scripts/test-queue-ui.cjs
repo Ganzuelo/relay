@@ -24,7 +24,7 @@ async function main() {
       }};
       export const codexAdapter=adapter,codexChatAdapter=adapter;
       export const detectCodex=async()=>({available:true});
-      export const readOpenAIAccount=async()=>({signedIn:false}),signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount;
+      export const readOpenAIAccount=async()=>({signedIn:false}),signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{},closeCodexServers=()=>{};
     `,loader:'js'}));
   }}]});
   await new Promise((resolve,reject)=>{const probe=net.createServer();probe.once('error',reject);probe.listen(9237,'127.0.0.1',()=>probe.close(resolve));});
@@ -60,7 +60,7 @@ async function main() {
   ];
   fs.writeFileSync(path.join(base,'state.json'),JSON.stringify(seeded));
   async function launch() {
-    electron=spawn(path.join(cwd,'node_modules','electron','dist','electron.exe'),[fixtureMain,'--user-data-dir='+profile,'--remote-debugging-port=9237','--remote-debugging-address=127.0.0.1'],{cwd,windowsHide:true,stdio:'ignore'});
+    electron=spawn(path.join(cwd,'node_modules','electron','dist',process.platform==='win32'?'electron.exe':'electron'),[fixtureMain,...(process.platform==='linux'?['--no-sandbox']:[]),'--user-data-dir='+profile,'--remote-debugging-port=9237','--remote-debugging-address=127.0.0.1'],{cwd,windowsHide:true,stdio:'ignore'});
     electron.on('error',e=>{throw e});
     const target=await wait(async()=>{const list=await(await fetch('http://127.0.0.1:9237/json/list')).json();return list.find(x=>x.type==='page'&&x.url.includes('/dist/renderer/index.html'));},'test renderer');
     ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
@@ -164,33 +164,31 @@ async function main() {
   await wait(async()=>(await agent()).queue.length===0&&(await agent()).status==='idle','queue drained');assert.equal(requests.length,3);
   assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT');
   await capture('queue-03-drained');
-  // A live peer run has no text/tool bubbles; Review opens real approval controls in the asked chat.
+  // Agent messages are one-way: the recipient's own work and approvals are normal, visible chat (Grok Bot's model).
   for(const decision of ['Allow','Decline']) {
     await evaluate('void window.relay.sendPrompt("roles-test-agent","@Other Agent review this",["other-agent"])');
     await wait(async()=>(await state()).bots.find(b=>b.id==='other-agent').status==='waiting','peer approval');
     await choose('other-agent');
-    assert.equal(await evaluate('document.querySelectorAll(".bubble,.tool-card,.question-card").length'),0,'peer output and approval hidden by default');
-    assert.ok(await evaluate('document.querySelector(".transcript").textContent.includes("needs your approval")'));
-    await capture('queue-04-peer-line-'+decision.toLowerCase());
-    await click('.exchange-line__review');await wait(()=>evaluate('!!document.querySelector(".question-card__actions")'),'Review opens approval');
-    assert.deepEqual(await evaluate('[...document.querySelectorAll(".question-card__actions button")].map(b=>b.textContent)'),['Decline','Allow']);
-    await capture('queue-05-peer-review-'+decision.toLowerCase());
+    assert.ok(await evaluate('[...document.querySelectorAll(".exchange-line__row")].some(r=>r.innerText.replace(/\\s+/g," ").trim()==="Message from Roles Test Agent")'),'the incoming message is one row');
+    assert.ok(await evaluate('document.querySelector(".transcript").textContent.includes("PRIVATE_PEER_DRAFT")'),"the recipient's own text is visible");
+    await capture('queue-04-agent-message-'+decision.toLowerCase());
     await evaluate(`[...document.querySelectorAll('.question-card__actions button')].find(b=>b.textContent===${JSON.stringify(decision)}).click()`);
     await wait(async()=>(await state()).bots.find(b=>b.id==='other-agent').status==='idle'&&(await agent()).status==='idle','peer decision completed');
     assert.equal((await state()).messages['other-agent'].filter(m=>m.approval).at(-1).approval.status,decision==='Allow'?'approved':'denied');
-    await evaluate('[...document.querySelectorAll(".scrim button")].find(b=>b.textContent==="Close").click()');
-    assert.equal(await evaluate('document.querySelectorAll(".bubble,.tool-card").length'),0);
+    await wait(()=>evaluate(`document.querySelector('.transcript').textContent.includes(${JSON.stringify(decision==='Allow'?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY')})`),'reply visible');
+    await capture('queue-05-agent-message-answered-'+decision.toLowerCase());
     await evaluate('[...document.querySelectorAll(".exchange-line__row")].at(-1).click()');
     await wait(()=>evaluate('!!document.querySelector(".pair-view")'),'live pair');
-    assert.ok(await evaluate(`document.querySelector('.pair-view').textContent.includes(${JSON.stringify(decision==='Allow'?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY')})`));
-    assert.ok(await evaluate('document.querySelector(".pair-view").textContent.includes("@Other Agent review this")'),'pair request text retained');
-    await capture('queue-06-peer-pair-'+decision.toLowerCase());
+    assert.ok(await evaluate('document.querySelector(".pair-view").textContent.includes("review this")'),'the pair view shows the message');
+    await capture('queue-06-agent-pair-'+decision.toLowerCase());
     await click('.pair-view__footer button');await choose('roles-test-agent');
+    assert.ok(await evaluate('[...document.querySelectorAll(".exchange-line__row")].some(r=>r.innerText.replace(/\\s+/g," ").trim()==="Messaged Other Agent")'),'the sender shows one row');
     assert.ok(await evaluate('document.querySelector(".transcript").textContent.includes("QUEUE_UI_OK")'),'asking agent answer to user stays visible');
   }
-  await close();await launch();assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT','draft survives restart');
+  // The recipient finishes after the sender now (sends are one-way), so the relaunch may open it first.
+  await close();await launch();await choose('roles-test-agent');assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT','draft survives restart');
   await close();
-  const report={verified:['busy Stop + Queue','Enter queues, IME Enter and Shift Enter do not submit','inline Save/Cancel preserves unsent draft','main edit hold','Run next','navigation restores queue/draft/editor buffer','reader scroll restore','exchange lines open the pair view at the clicked message; Escape returns to the same place','legacy asked-run assistant and tool messages collapse into one line','live peer output stays hidden; Review can Allow and Decline real approvals','pair view retains request and reply; user answer stays visible','mention chip color and Backspace back to @','720x520 and reduced motion controls','FIFO auto-drain after explicit Resume','draft restart'],loopbackCalls:requests.length,vendorCalls:0,profile};
+  const report={verified:['busy Stop + Queue','Enter queues, IME Enter and Shift Enter do not submit','inline Save/Cancel preserves unsent draft','main edit hold','Run next','navigation restores queue/draft/editor buffer','reader scroll restore','exchange lines open the pair view at the clicked message; Escape returns to the same place','legacy asked-run assistant and tool messages collapse into one line','agent messages are one row on each side; the recipient own text and approvals are visible and Allow/Decline work in its chat','pair view shows the message; user answer stays visible','mention chip color and Backspace back to @','720x520 and reduced motion controls','FIFO auto-drain after explicit Resume','draft restart'],loopbackCalls:requests.length,vendorCalls:0,profile};
   fs.writeFileSync(path.join(captures,'queue-verification.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(ws)ws.close();if(electron&&electron.exitCode===null)electron.kill();if(server)server.close()});

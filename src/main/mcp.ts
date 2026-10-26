@@ -35,12 +35,10 @@ export interface AgentToolHost {
   routines?: { list(botId: string): Routine[] };
   manageRoutine?(botId: string, action: 'save' | 'pause' | 'resume' | 'delete', input?: RoutineInput, id?: string): Promise<unknown>;
   listAgents(agentId: string): { id: string; name: string; role?: string; busy: boolean }[];
-  messageAgent(agentId: string, target: string, message: string, signal?: AbortSignal): Promise<string>;
-  messageAgents(agentId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string>;
+  sendMessage(agentId: string, p: { agent: string; message: string; reply_to?: string }): Promise<string>;
   handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, signal?: AbortSignal): Promise<string>;
   notifyUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
-  sendReport(agentId: string, report: string): string;
   listProjectTodos?(agentId: string, project?: string): string;
   manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null; dispatch?: boolean }): string;
   listTickets?(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string }): string;
@@ -66,7 +64,7 @@ export interface SetupToolHost {
 }
 
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
-const LONG_RUNNING_TOOLS = new Set(['message_agent', 'message_agents', 'handoff_task', 'manage_routine', 'use_folder', 'environment_exec']);
+const LONG_RUNNING_TOOLS = new Set(['send_message', 'handoff_task', 'manage_routine', 'use_folder', 'environment_exec']);
 
 export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
@@ -161,25 +159,17 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: {},
       annotations: { readOnlyHint: true },
     }, async () => text(JSON.stringify(agents.listAgents(agentId))));
-    server.registerTool('message_agent', {
-      description: 'Ask another agent on your Relay team and wait for its reply. Use it when the user @mentions an agent, and for questions whose answer you need to continue; to give another agent ownership of work, use handoff_task. Write as yourself and address that agent as "you"; do not talk about them in the third person (not "Ask Bandit to…"). The other agent can\'t see your chat, so include the context they need. Messaging an agent the user didn\'t mention asks the user for approval first.',
+    server.registerTool('send_message', {
+      description: 'Send a message to another agent on your Relay team. It is one-way: the call returns right away, the other agent reads it in its own turn, and any reply arrives in your chat later as a new message, so finish your turn instead of waiting. Your own text always goes to the user, never to other agents; this tool is the only way to reach them. Write as yourself, addressing that agent as "you", and include the context they need: they can\'t see your chat. Messaging an agent the user didn\'t mention asks the user for approval first; answering an agent that messaged you doesn\'t.',
       inputSchema: {
-        agent: z.string().describe('Agent name (as mentioned, without @) or id from list_agents'),
-        message: z.string().describe('What you need from them, written as yourself and addressed to them as "you"'),
+        agent: z.string().describe('Agent name (without @) or id from list_agents'),
+        message: z.string().describe('The message, written as yourself and addressed to them as "you"'),
+        reply_to: z.string().optional().describe("The id of the agent's message you are answering (from the message you received). Leave out to start a new conversation; answering the agent that just messaged you is detected automatically."),
       },
-    }, async ({ agent, message }, extra) => { try { return text(await agents.messageAgent(agentId, agent, message, extra.signal)); } catch (e) { return fail(e); } });
-    server.registerTool('message_agents', {
-      description: 'Ask several agents on your Relay team at once (in parallel) and wait for all their replies. Use it to split work across agents whose roles fit each part. Write each message as yourself, addressing that agent as "you" — not in the third person. Each message must stand on its own: the agents cannot see your chat or each other.',
-      inputSchema: {
-        requests: z.array(z.object({
-          agent: z.string().describe('Agent name (without @) or id from list_agents'),
-          message: z.string().describe('What you need from this agent, written as yourself and addressed to them as "you"'),
-        })).min(1).max(5).describe('One request per agent (up to 5, each agent once)'),
-      },
-    }, async ({ requests }, extra) => { try { return text(await agents.messageAgents(agentId, requests, extra.signal)); } catch (e) { return fail(e); } });
+    }, async p => { try { return text(await agents.sendMessage(agentId, p)); } catch (e) { return fail(e); } });
     if (agents.handoffTask) {
       server.registerTool('handoff_task', {
-        description: 'Hand off a task asynchronously to another agent on your Relay team. Unlike message_agent (which blocks waiting for a reply), handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. Write remaining work and the optional message as yourself, addressing the receiving agent as "you". The receiving agent then owns the task and works on it with the user in its own chat. If it is busy, the handoff is queued and starts when it is free; when the task is done, its short report arrives in your chat.',
+        description: 'Hand off a task to another agent on your Relay team. Like send_message it returns right away; in addition, handoff_task creates a structured task session on the receiving agent with your objective, decisions, touched files, and working folder permissions, then returns immediately so you can finish your turn. Write remaining work and the optional message as yourself, addressing the receiving agent as "you". The receiving agent then owns the task and works on it with the user in its own chat. If it is busy, the handoff is queued and starts when it is free; when the task is done, its short report arrives in your chat as a message.',
         inputSchema: {
           agent: z.string().describe('Agent name (without @) or id from list_agents'),
           objective: z.string().describe('What the receiving agent needs to accomplish'),
@@ -195,10 +185,6 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       description: "Ping the user in the Relay notification inbox, with a desktop alert when Relay is unfocused. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
-    server.registerTool('send_report', {
-      description: "Send your report to the agent that handed you this task. Use it only when your instructions say an agent is waiting for your report, once the work is done. Relay delivers it to that agent's chat and they act on it.",
-      inputSchema: { report: z.string().describe('The outcome, what is left, and anything that agent must do or answer. For a handed-off task, a short note: the user already read your work.') },
-    }, async ({ report }) => { try { return text(agents.sendReport(agentId, report)); } catch (e) { return fail(e); } });
     if (agents.listTickets && agents.manageTicket) {
       server.registerTool('list_tickets', {
         description: "List Relay tickets (stories, bugs and tasks with keys like REL-12): key, project, type, title, status, priority, labels, assigned agent and notes. Status inbox means the user hasn't triaged it yet. youManage says whether you keep the tickets.",

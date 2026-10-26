@@ -1,11 +1,11 @@
 // What an agent is doing right now, derived once and shown the same way everywhere: the sidebar preview,
-// the chat header, the typing indicator, the "Messaged X" exchange lines and the avatar's motion.
+// the chat header, the typing indicator, the "Messaged X" rows and the avatar's motion.
 import type { AgentExchange, AgentRef, Bot, Message } from './types';
 
 export type AgentPhaseKind = 'idle' | 'working' | 'streaming' | 'checking' | 'approval' | 'error';
 export interface AgentPhase {
   kind: AgentPhaseKind;
-  /** Agents this one is waiting on (checking). */
+  /** Agents this one messaged and is waiting to hear back from (checking). */
   peers: AgentRef[];
   /** Waited-on agents that are paused for the user's approval. */
   peersNeedingApproval: AgentRef[];
@@ -21,24 +21,49 @@ export function listNames(agents: AgentRef[]): string {
 }
 
 /**
- * `streaming`: the agent's latest message is still receiving text. Waiting on another agent is checking, not
- * composing; the agent's own approval prompt takes priority over everything.
+ * `streaming`: the agent's latest message is still receiving text. Messages to other agents are one-way, so an agent
+ * is only checking while it's idle and waiting to hear back; its own work and approval prompts come first.
  */
 export function agentPhase(bot: Pick<Bot, 'status' | 'waitingOn'>, bots: Pick<Bot, 'id' | 'name' | 'status'>[], streaming = false): AgentPhase {
   const none = { peers: [], peersNeedingApproval: [] };
   if (bot.status === 'waiting') return { kind: 'approval', ...none, label: 'Waiting for your approval' };
   if (bot.status === 'error') return { kind: 'error', ...none, label: '' };
-  if (bot.status !== 'working') return { kind: 'idle', ...none, label: '' };
-  // Current names, in case a waited-on agent was renamed during the handoff.
-  const peers = (bot.waitingOn ?? []).map(a => ({ id: a.id, name: bots.find(b => b.id === a.id)?.name ?? a.name }));
-  if (peers.length) {
-    const peersNeedingApproval = peers.filter(a => bots.find(b => b.id === a.id)?.status === 'waiting');
-    const label = peersNeedingApproval.length
-      ? `${listNames(peersNeedingApproval)} ${peersNeedingApproval.length === 1 ? 'needs' : 'need'} your approval`
-      : `Checking with ${listNames(peers)}`;
-    return { kind: 'checking', peers, peersNeedingApproval, label };
+  if (bot.status === 'working') return { kind: streaming ? 'streaming' : 'working', ...none, label: 'Working…' };
+  // Current names, in case a messaged agent was renamed since.
+  const peers = (bot.waitingOn ?? []).flatMap(a => { const b = bots.find(b => b.id === a.id); return b ? [{ id: a.id, name: b.name }] : []; });
+  if (!peers.length) return { kind: 'idle', ...none, label: '' };
+  const peersNeedingApproval = peers.filter(a => bots.find(b => b.id === a.id)?.status === 'waiting');
+  const label = peersNeedingApproval.length
+    ? `${listNames(peersNeedingApproval)} ${peersNeedingApproval.length === 1 ? 'needs' : 'need'} your approval`
+    : `Waiting for ${listNames(peers)}`;
+  return { kind: 'checking', peers, peersNeedingApproval, label };
+}
+
+/**
+ * Consecutive agent messages in one chat, shown as one row (Grok Bot's agent-comm-group): a single message, one
+ * message sent to several agents, or a back-and-forth thread.
+ */
+export type AgentCommSummary =
+  | { kind: 'single'; direction: 'out' | 'in'; peer: AgentRef }
+  | { kind: 'fanout'; peers: AgentRef[] }
+  | { kind: 'thread'; messageCount: number; peers: AgentRef[] };
+
+export function agentCommSummary(messages: Message[]): AgentCommSummary | null {
+  const peerMessages = messages.filter(m => m.role === 'peer' && m.peer);
+  if (!peerMessages.length) return null;
+  const peers = [...new Map(peerMessages.map(m => [m.peer!.agent.id, m.peer!.agent] as const)).values()];
+  if (peerMessages.length === 1) return { kind: 'single', direction: peerMessages[0].peer!.direction, peer: peerMessages[0].peer!.agent };
+  if (peerMessages.every(m => m.peer!.direction === 'out') && peers.length === peerMessages.length) return { kind: 'fanout', peers };
+  return { kind: 'thread', messageCount: peerMessages.length, peers };
+}
+
+/** "Message from Jim", "Messaged Jim", "Messaged 3 agents", "4 messages with Jim and Pam". */
+export function agentCommLabel(summary: AgentCommSummary, nameOf: (a: AgentRef) => string = a => a.name): string {
+  switch (summary.kind) {
+    case 'single': return `${summary.direction === 'in' ? 'Message from' : 'Messaged'} ${nameOf(summary.peer)}`;
+    case 'fanout': return `Messaged ${summary.peers.length} agents`;
+    case 'thread': return `${summary.messageCount} messages with ${listNames(summary.peers.map(p => ({ ...p, name: nameOf(p) })))}`;
   }
-  return { kind: streaming ? 'streaming' : 'working', ...none, label: 'Working…' };
 }
 
 /** The title and cue of a "Checking with…" card, worded like the asking agent's sidebar row and header. */
@@ -75,7 +100,7 @@ export function exchangeLine(x: Pick<AgentExchange, 'agent' | 'status' | 'handof
 
 /** One message in the conversation between two agents, as the pair view shows it. */
 export interface PairMessage {
-  /** `<exchange message id>:request` or `:reply`. */
+  /** An agent message's shared id, or for older exchanges `<exchange message id>:request` / `:reply`. */
   key: string;
   exchangeId: string;
   from: AgentRef;
@@ -108,14 +133,16 @@ export function peerRuns(messages: Message[]): PeerRun[] {
   const reportRuns = new Map<string, AgentRef>();
   let requester: AgentRef | undefined, sessionId: string | undefined;
   for (const m of messages) {
-    if (m.sessionId !== sessionId) requester = undefined;
+    if (m.sessionId !== sessionId || m.role === 'peer') requester = undefined;
     sessionId = m.sessionId;
     if (m.fromAgent && !isReport(m) && !m.peerHandoff) requester = m.fromAgent;
     if (requester && m.runId && /(?:^mcp__relay__|^relay · )send_report$/.test(m.tool?.name ?? '')) reportRuns.set(m.runId, requester);
   }
   let legacy: PeerRun | undefined;
   for (const m of messages) {
-    if (legacy && m.sessionId !== legacy.anchor.sessionId) legacy = undefined;
+    // A newer agent message ends an old run, like a user message or a task boundary.
+    if (legacy && (m.sessionId !== legacy.anchor.sessionId || m.role === 'peer')) legacy = undefined;
+    if (m.role === 'peer') continue;
     if (m.role === 'user') {
       legacy = undefined;
       // A handed-off task belongs to the receiving agent and the user, so its turns aren't hidden behind the line.
@@ -147,6 +174,13 @@ export function peerRuns(messages: Message[]): PeerRun[] {
  */
 export function pairHistory(messages: Record<string, Message[] | undefined>, a: AgentRef, b: AgentRef): PairMessage[] {
   const out: PairMessage[] = [];
+  // Agent messages: each is stored in both chats, so read only the sender's copy.
+  for (const [sender, recipient] of [[a, b], [b, a]] as const) {
+    for (const m of messages[sender.id] ?? []) {
+      if (m.role !== 'peer' || m.peer?.direction !== 'out' || m.peer.agent.id !== recipient.id) continue;
+      out.push({ key: m.peer.messageId, exchangeId: m.peer.messageId, from: sender, text: m.text, at: m.createdAt, ...(m.peer.error ? { error: m.peer.error } : {}) });
+    }
+  }
   for (const [asker, asked] of [[a, b], [b, a]] as const) {
     for (const m of messages[asker.id] ?? []) {
       const x = m.exchange;

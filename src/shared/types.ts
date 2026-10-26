@@ -354,7 +354,7 @@ export interface Bot {
   pinned?: boolean;
   /** Guided setup after creation: 'pending' while the agent interviews the user and proposes its setup. */
   setup?: 'pending' | 'done';
-  /** Agents this agent's run is waiting on right now (message_agent calls in flight). Live only; cleared on load. */
+  /** Agents this agent messaged that haven't replied yet (send_message). Live only; cleared on load. */
   waitingOn?: AgentRef[];
   /** How the latest run ended; avatars react only to a new 'done' or 'error', never to a stop or a chat switch. */
   lastRun?: { outcome: 'done' | 'stopped' | 'error'; at: number; id?: string };
@@ -383,7 +383,7 @@ export interface SetupProposal {
 /** What the user approved, after editing the proposal card. */
 export interface SetupApproval { role: string; instructions: string; skillKeys: string[] }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'memory' | 'question' | 'setup';
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'peer' | 'memory' | 'question' | 'setup';
 
 // ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
 
@@ -450,6 +450,29 @@ export interface AgentExchange {
   handoff?: HandoffInfo;
 }
 
+/**
+ * One message between two agents (Grok Bot's SendGrokBotAgentMessage): a one-way send, stored in both chats. A reply
+ * is another send with `replyTo`. Neither agent's own text is ever part of it.
+ */
+export interface PeerMessageInfo {
+  /** The other agent: the recipient on the sender's copy, the sender on the recipient's. */
+  agent: AgentRef;
+  direction: 'out' | 'in';
+  /** Shared by both copies (the sender's copy has it as its own id). */
+  messageId: string;
+  /** The first message's messageId. */
+  threadId: string;
+  replyTo?: string;
+  /** Agent messages in a row since a user turn (loop control). */
+  hop: number;
+  /** As AgentExchange.initiatedBy; 'reply' answers an agent that messaged first. */
+  initiatedBy: 'user' | 'agent' | 'primary' | 'role' | 'reply';
+  /** A structured task handoff (handoff_task or the "Hand off task to…" dialog). */
+  handoff?: HandoffInfo;
+  /** Why the recipient couldn't take it (sender's copy only). */
+  error?: string;
+}
+
 export interface HandoffInfo {
   sessionId: string;
   checkpoint: TaskCheckpoint;
@@ -508,14 +531,16 @@ export interface Message {
   mentions?: AgentRef[];
   /** A request from another agent (role 'user' in this agent's chat). */
   fromAgent?: AgentRef;
-  /** All output of a turn answering another agent (also set retrospectively by send_report). */
+  /** All output of a turn answering another agent's message_agent call, or re-tagged by send_report (saved before send_message; read-only). */
   peerRunOf?: AgentRef & { exchangeId?: string };
   /** Incoming report: its recipient may answer the user, so this does not start a hidden peer run. */
   peerReport?: boolean;
   /** Incoming task handoff: the receiving agent now owns the task and works on it with the user, so its run stays visible. */
   peerHandoff?: boolean;
-  /** role 'agent': this agent asking another one. */
+  /** role 'agent': this agent asking another one (saved before send_message; read-only). */
   exchange?: AgentExchange;
+  /** role 'peer': a message to or from another agent. */
+  peer?: PeerMessageInfo;
   /** role 'memory': the agent saved, changed or forgot a memory. */
   memory?: MemoryNote;
   question?: QuestionCard;

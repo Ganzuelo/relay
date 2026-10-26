@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AgentRef, AppEvent, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
 import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
@@ -33,6 +33,7 @@ import { resolveAttachments } from './attachments';
 import type { Attachment } from '../shared/types';
 import { triggerLabel, validateRoutine } from '../shared/routines';
 import type { RoutineInput } from '../shared/types';
+import { listNames } from '../shared/agentPhase';
 import { samePinList, withPinnedAgent, withoutPinnedAgent } from '../shared/sidebarOrder';
 
 const providerAdapters: Record<ProviderKind, ProviderAdapter> = { anthropic: anthropicAdapter, openai: openaiAdapter, xai: xaiAdapter, muse: museAdapter };
@@ -47,26 +48,21 @@ interface ActiveRun {
   breakText?: () => void;
   /** Views being written (Claude Code streams render_ui), oldest first. Shown live, never saved; render_ui replaces one. */
   uiDrafts: Message[];
-  /** 0 for a run the user started; n for a run answering a chain of n agent-to-agent messages. */
-  depth: number;
   /** notify_user calls in this run (capped so an agent can't spam notifications). */
   notifications: number;
   /** Agents the user @mentioned for this run; asking them needs no extra approval. */
   mentioned: Set<string>;
   /** remember/update_memory/forget_memory calls in this run (capped so one turn can't flood memory). */
   memoryWrites: number;
-  /** The agent waiting on this run's reply (message_agent); its final reply goes straight back. */
-  caller?: AgentRef;
-  peerRunOf?: Message['peerRunOf'];
+  /** send_message calls in this run (capped so one turn can't flood other agents). */
+  sends: number;
+  /** For a run started by other agents' messages: the senders, their latest messages, and the hop count reached. */
+  inbound?: { hop: number; latest: Map<string, Message> };
 }
 
-/** user -> A -> B -> C: C answers but can't ask further, which also bounds agents bouncing work around. */
-const MAX_AGENT_DEPTH = 2;
-const AGENT_REPLY_LIMIT = 24000;
-/** A report starts a turn for the receiving agent, so it stays under a message's limit. */
-const REPORT_LIMIT = 15000;
-/** message_agent's tool call gave up waiting; the other agent keeps working and reports back later. */
-class HandedOff extends Error {}
+/** Agent messages in a row without a user turn; the next send is refused, so agents can't bounce work around forever. */
+const MAX_PEER_HOPS = 6;
+const MAX_PEER_SENDS = MAX_MENTIONS;
 const MAX_MEMORY_WRITES = 10;
 const MEMORY_INSTRUCTIONS = [
   'Relay memory is shared by your Relay team across chats, tasks and runtimes. Relevant memories are listed in your instructions under "Relay memory" at the start of each turn.',
@@ -76,7 +72,7 @@ const MEMORY_INSTRUCTIONS = [
 ].join(' ');
 /** When to keep talking to another agent and when to hand the work over so its owner talks to the user directly. */
 const DELEGATION_INSTRUCTIONS = (user: string) => [
-  `Use message_agent for a question whose answer you need to continue your own work. When ${user} asks you to give work to another agent, or the work belongs to that agent, use handoff_task: the receiving agent then owns it, works on it with ${user} in its own chat, and sends you a short report when it is done.`,
+  `Everything you write goes to ${user}; other agents only see what you send them with send_message. Messages are one-way: after sending, tell ${user} who you asked and finish your turn. Replies arrive later as new messages and start a new turn for you. When ${user} asks you to give work to another agent, or the work belongs to that agent, use handoff_task: the receiving agent then owns it, works on it with ${user} in its own chat, and sends you a short report when it is done.`,
   "In a handoff, write what you know that the receiving agent doesn't (the request, constraints, decisions); don't restate its own findings back to it.",
 ].join(' ');
 /** Tool names whose detail is a file path (Claude Code file tools, Codex file changes). Commands and tool arguments aren't. */
@@ -84,9 +80,6 @@ const FILE_TOOL = /^(Read|Edit|Write|MultiEdit|NotebookEdit|Edited files|create_
 const NOTIFY_INSTRUCTIONS = 'To ping or alert the user (when asked to, or when long work they are waiting on finishes), call the Relay tool notify_user. The user reads your chat in Relay, so do not use other notification tools.';
 
 interface RunOutcome { queueRedirect?: boolean; outcome: 'done' | 'stopped' | 'error'; reply: string; error?: string }
-/** A run started by another agent's message_agent call rather than by the user. */
-/** `exchangeId`: the asking agent's "Checking with…" card, updated when the report arrives later. */
-interface AgentCaller { agent: AgentRef; depth: number; signal: AbortSignal; exchangeId?: string }
 
 interface QueuedHandoff {
   to: string;
@@ -94,7 +87,8 @@ interface QueuedHandoff {
   sessionId: string;
   exchangeId: string;
   prompt: string;
-  depth: number;
+  /** The recipient's copy of the handoff message. */
+  messageId: string;
 }
 
 export class Coordinator implements AgentToolHost {
@@ -102,8 +96,8 @@ export class Coordinator implements AgentToolHost {
   private openAIProbes = 0;
   state: AppState = loadState();
   private runs = new Map<string, ActiveRun>();
-  /** Reports from agents that finished handed-over work, waiting for the receiving agent to be free. */
-  private reports: { to: string; from: AgentRef; text: string }[] = [];
+  /** Messages from other agents (recipient copies), waiting for the recipient to be free. Delivered together in one turn. */
+  private inbox: { to: string; messageId: string }[] = [];
   /** Asynchronous task handoffs waiting for the receiving agent to become idle. */
   private handoffs: QueuedHandoff[] = [];
   private dispatching = new Set<string>();
@@ -574,10 +568,7 @@ export class Coordinator implements AgentToolHost {
     const i = list.findIndex(x => x.id === m.id);
     const run = this.runs.get(m.botId);
     // New run output, including notices from tool hosts that don't supply a run id. Never retag old cards.
-    if (run && m.role !== 'user' && (m.runId === run.id || (i < 0 && !m.runId))) {
-      m.runId ??= run.id;
-      if (run.peerRunOf) m.peerRunOf = run.peerRunOf;
-    }
+    if (run && m.role !== 'user' && m.peer?.direction !== 'in' && (m.runId === run.id || (i < 0 && !m.runId))) m.runId ??= run.id;
     if (i >= 0) list[i] = m; else list.push(m);
     if (m.approval) {
       const n = this.state.notifications.find(n => n.messageId === m.id && n.kind === 'approval');
@@ -592,7 +583,7 @@ export class Coordinator implements AgentToolHost {
     this.persist();
   }
 
-  /** Whether the agent's runtime connects to Relay's MCP server (message_agent, send_report, notify_user...). */
+  /** Whether the agent's runtime connects to Relay's MCP server (send_message, handoff_task, notify_user...). */
   private hasRelayTools(bot: Bot): boolean {
     return !!this.mcp && RELAY_CAPABLE.has(this.adapterFor(bot));
   }
@@ -954,7 +945,16 @@ export class Coordinator implements AgentToolHost {
     this.putBot(bot);
   }
 
-  interrupt(botId: string) { this.queueRedirects.delete(botId); const bot = this.bot(botId); try { this.pauseQueue(bot, 'Stopped'); } finally { this.runs.get(botId)?.abort.abort(); } }
+  interrupt(botId: string) {
+    this.queueRedirects.delete(botId);
+    const bot = this.bot(botId);
+    // Stop also drops messages other agents sent meanwhile; the agents themselves keep working.
+    const dropped = this.inbox.filter(r => r.to === botId).length + this.handoffs.filter(h => h.to === botId).length;
+    this.inbox = this.inbox.filter(r => r.to !== botId);
+    this.handoffs = this.handoffs.filter(h => h.to !== botId);
+    if (dropped) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Stopped before reading ${dropped === 1 ? 'a message' : `${dropped} messages`} from other agents.`, createdAt: Date.now() });
+    try { this.pauseQueue(bot, 'Stopped'); } finally { this.runs.get(botId)?.abort.abort(); }
+  }
 
   private publishNotifications() {
     this.emit({ type: 'notifications', notifications: this.state.notifications });
@@ -1052,7 +1052,7 @@ export class Coordinator implements AgentToolHost {
     queue.push(item);
     try { saveState(this.state, true); } catch (e) { queue.pop(); throw e; }
     this.putBot(bot);
-    setImmediate(() => this.flushReports());
+    setImmediate(() => this.flushInbox());
   }
 
   /** Edit tokens establish a main-process hold before the editor opens. Cancel never changes the original. */
@@ -1115,7 +1115,7 @@ export class Coordinator implements AgentToolHost {
       if (run) { this.queueRedirects.set(botId, run.id); run.abort.abort(); }
     }
     this.putBot(bot);
-    setImmediate(() => this.flushReports());
+    setImmediate(() => this.flushInbox());
   }
 
   private validateQueued(bot: Bot, item: QueuedMessage) {
@@ -1129,16 +1129,15 @@ export class Coordinator implements AgentToolHost {
     if (this.runs.has(botId) || this.dispatching.has(botId)) return;
     const bot = this.state.bots.find(b => b.id === botId); if (!bot) return;
     const item = !bot.queuePaused && !bot.queueEditing ? bot.queue?.[0] : undefined;
-    const reportIndex = this.reports.findIndex(r => r.to === botId);
+    const inboxed = this.inbox.filter(r => r.to === botId);
     const handoffIndex = this.handoffs.findIndex(h => h.to === botId);
-    if (!item && reportIndex < 0 && handoffIndex < 0) return;
+    if (!item && !inboxed.length && handoffIndex < 0) return;
     this.dispatching.add(botId);
     try {
-      if (reportIndex >= 0 && (!item || !this.preferQueue.has(botId))) {
-        const report = this.reports.splice(reportIndex, 1)[0];
+      if (inboxed.length && (!item || !this.preferQueue.has(botId))) {
+        this.inbox = this.inbox.filter(r => r.to !== botId);
         this.preferQueue.add(botId);
-        try { await this.execute(botId, report.text, { report: report.from }); }
-        catch (e) { this.putMessage({ id: randomUUID(), botId, role: 'error', text: `${report.from.name} sent a report, but it couldn't start: ${(e as Error).message}`, createdAt: Date.now() }); }
+        await this.deliverPeerMessages(bot, inboxed.map(r => r.messageId));
       } else if (handoffIndex >= 0 && (!item || !this.preferQueue.has(botId))) {
         const handoff = this.handoffs.splice(handoffIndex, 1)[0];
         this.preferQueue.add(botId);
@@ -1156,12 +1155,12 @@ export class Coordinator implements AgentToolHost {
       }
     } finally {
       this.dispatching.delete(botId);
-      setImmediate(() => this.flushReports());
+      setImmediate(() => this.flushInbox());
     }
   }
 
-  /** Runs one turn and resolves with the agent's written reply (message_agent hands it to the asking agent). */
-  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; attachments?: Attachment[]; caller?: AgentCaller; handoff?: { from: AgentRef; exchangeId?: string; depth: number }; kickoff?: boolean; report?: AgentRef; queuedId?: string } = {}): Promise<RunOutcome> {
+  /** Runs one turn and resolves with the agent's written reply (for agents without Relay tools, Relay sends it on). */
+  private async execute(botId: string, text: string, opts: { mentions?: AgentRef[]; attachments?: Attachment[]; peer?: Message[]; handoff?: { from: AgentRef; exchangeId?: string }; kickoff?: boolean; queuedId?: string } = {}): Promise<RunOutcome> {
     const bot = this.bot(botId);
     if (usesChatGPT(bot, this.state)) {
       if (this.openAIChanging) throw new Error('Finish connecting ChatGPT before starting work.');
@@ -1171,13 +1170,14 @@ export class Coordinator implements AgentToolHost {
     // Foundation only: don't launch project work before writer scheduling and adapter
     // boundary enforcement are implemented and verified. Cwd/worktrees alone are insufficient.
     if (activeSession(bot).projectId) throw new Error('Project execution is not enabled yet. Workspace isolation and scheduling must be verified first.');
-    const { caller, handoff } = opts;
+    const { handoff } = opts;
+    // Other agents' messages, already in this chat as role 'peer'. They are the turn's prompt, not a user bubble.
+    const incoming = opts.peer ?? [];
     const mentions = opts.mentions ?? [];
-    caller?.signal.throwIfAborted();
-    if (this.runs.has(botId)) throw new Error(caller ? `${bot.name} is busy with another task right now.` : `${bot.name} is still working. Stop it first or wait for it to finish.`);
+    if (this.runs.has(botId)) throw new Error(`${bot.name} is still working. Stop it first or wait for it to finish.`);
     if (RUNTIME_INFO[bot.runtime].comingSoon) {
       const notice = `${RUNTIME_INFO[bot.runtime].title} is coming soon. Use Change model in this agent's details to pick another runtime.`;
-      if (caller || handoff) throw new Error(`${bot.name} can't answer yet. ${notice}`);
+      if (incoming.length) throw new Error(`${bot.name} can't answer yet. ${notice}`);
       this.putMessage({ id: randomUUID(), botId, role: 'error', text: notice, createdAt: Date.now() });
       return { outcome: 'error', reply: '', error: notice };
     }
@@ -1190,32 +1190,33 @@ export class Coordinator implements AgentToolHost {
     if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
     this.connections.assertReady(botId);
     const session = activeSession(bot);
-    if (caller) session.requestedBy = { ...caller.agent, exchangeId: caller.exchangeId };
-    else if (handoff) session.requestedBy = { ...handoff.from, exchangeId: handoff.exchangeId, handoff: true };
+    if (handoff) session.requestedBy = { ...handoff.from, exchangeId: handoff.exchangeId, handoff: true };
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
-    // A report belongs to work this agent already started, so it doesn't name the task or set its objective.
-    if (!session.checkpoint.objective && !opts.kickoff && !opts.report) session.checkpoint.objective = text.slice(0, 2000);
-    if ((session.title === 'New task' || session.title === 'Current task') && !opts.report) session.title = opts.kickoff ? 'Setup' : (text.trim() || attachments.map(a => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 70);
+    // A reply belongs to work this agent already started, so it doesn't name the task or set its objective.
+    const isReply = incoming.some(m => m.peer?.replyTo);
+    // Another agent's message names the task by what it says, not by Relay's framing around it.
+    const topic = incoming.length && !handoff ? incoming.map(m => m.text).join('\n') : text;
+    if (!session.checkpoint.objective && !opts.kickoff && !isReply) session.checkpoint.objective = topic.slice(0, 2000);
+    if ((session.title === 'New task' || session.title === 'Current task') && !isReply) session.title = opts.kickoff ? 'Setup' : (topic.trim() || attachments.map(a => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 70);
     const packet = [contextPacket(bot, session), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
     const recoveryContext = contextPacket(bot, session, history);
     const adapter = this.adapterFor(bot);
     const stateful = RELAY_CAPABLE.has(adapter);
     const attachmentCost = attachments.reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
     if (!stateful && text.length + attachmentCost + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message, attachments, and saved context exceed the API context budget. Shorten the message, attachments, checkpoint, or instructions.');
-    const bounded = boundedHistory(history, Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length));
+    const bounded = boundedHistory(history.filter(m => !incoming.includes(m)), Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length), bot.name);
     const runId = randomUUID();
-    // Only a message_agent turn is peer work up front. A handed-off task belongs to this agent and the user, so its
-    // turns stay visible; so does a turn the user starts in a task that still owes a report (send_report may re-tag it).
-    const peerRunOf = caller ? { ...caller.agent, exchangeId: caller.exchangeId } : undefined;
     const historyNotice = !stateful && bounded.limited && !session.historyLimited;
     session.historyLimited = !stateful && bounded.limited;
     const now = Date.now();
     if (opts.kickoff) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${bot.name} will ask a few questions to set itself up.`, createdAt: now });
-    else {
-      const message: Message = { id: randomUUID(), botId, sessionId: session.id, role: 'user', text, createdAt: now, runId, peerRunOf,
+    else if (incoming.length) {
+      // Messages that waited while the user switched tasks belong to the task they are answered in.
+      for (const m of incoming) if (m.sessionId !== session.id) { m.sessionId = session.id; this.putMessage(m); }
+    } else {
+      const message: Message = { id: randomUUID(), botId, sessionId: session.id, role: 'user', text, createdAt: now, runId,
         ...(attachments.length ? { attachments } : {}),
-        ...(opts.report ? { peerReport: true } : {}), ...(handoff ? { peerHandoff: true } : {}),
-        ...(mentions.length ? { mentions } : {}), ...(caller || opts.report || handoff ? { fromAgent: caller?.agent ?? opts.report ?? handoff?.from } : {}) };
+        ...(mentions.length ? { mentions } : {}) };
       if (opts.queuedId) {
         const queue = bot.queue!, index = queue.findIndex(q => q.id === opts.queuedId);
         if (index !== 0 || bot.queuePaused || bot.queueEditing) throw new Error('The queue changed before delivery.');
@@ -1229,17 +1230,19 @@ export class Coordinator implements AgentToolHost {
       } else this.putMessage(message);
     }
 
-    const run: ActiveRun = { id: runId, peerRunOf, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
-      depth: caller?.depth ?? handoff?.depth ?? (opts.report ? 1 : 0), notifications: 0, uiDrafts: [], memoryWrites: 0, caller: caller?.agent,
-      // Answering the agent that just reported back or handed off a task needs no extra approval.
-      mentioned: new Set([...mentions.map(m => m.id), ...(opts.report ? [opts.report.id] : []), ...(handoff ? [handoff.from.id] : []), ...(session.requestedBy && !caller ? [session.requestedBy.id] : [])]) };
+    const latest = new Map(incoming.map(m => [m.peer!.agent.id, m] as const));
+    const run: ActiveRun = { id: runId, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
+      notifications: 0, uiDrafts: [], memoryWrites: 0, sends: 0,
+      ...(incoming.length ? { inbound: { hop: Math.max(...incoming.map(m => m.peer!.hop)), latest } } : {}),
+      // Messaging the agent that handed over this task needs no extra approval; replies never do (sendMessage).
+      mentioned: new Set([...mentions.map(m => m.id), ...(session.requestedBy ? [session.requestedBy.id] : [])]) };
     this.runs.set(botId, run);
     if (historyNotice) this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Older messages are outside the task API history budget. The saved checkpoint and recent turns remain in context; the full transcript is kept here.', createdAt: Date.now(), runId });
-    // Stopping the asking agent stops the agent it is waiting on.
-    caller?.signal.addEventListener('abort', () => run.abort.abort(), { once: true });
-    // A run another agent asked for moves the agent in the sidebar only when it finishes, so parallel handoffs
-    // don't reorder the list twice each.
-    Object.assign(bot, { status: 'working', ...(caller || handoff ? {} : { lastActivityAt: now }) });
+    // A turn the user starts moves on from agents that never answered.
+    if (!incoming.length) delete bot.waitingOn;
+    // A run another agent's message started moves the agent in the sidebar only when it finishes, so several
+    // messages at once don't reorder the list twice each.
+    Object.assign(bot, { status: 'working', ...(incoming.length ? {} : { lastActivityAt: now }) });
     this.putBot(bot);
 
     let current: Message | undefined; // the assistant bubble currently receiving text
@@ -1306,32 +1309,31 @@ export class Coordinator implements AgentToolHost {
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
       mcpUrl: this.mcp.urlFor(bot.id),
-      instructions: [this.environments ? ENVIRONMENT_INSTRUCTIONS : '', bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot, run), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
+      instructions: [this.environments ? ENVIRONMENT_INSTRUCTIONS : '', bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
     } : undefined;
     const asYou = speakAs(bot);
-    const handoffReport = !!opts.report && this.reportIsHandoff(bot.id, opts.report);
     const user = this.state.settings.userName || 'the user';
     const User = this.state.settings.userName || 'The user';
-    let prompt = caller
-      ? `${asYou} ${caller.agent.name}, another agent on your Relay team, is asking you this while working for ${user}. Your reply goes back to ${caller.agent.name}, who can't see the rest of this chat. ${User} can read this chat in Relay; to get their attention, use the Relay tool notify_user.\n\n${text}`
-      : handoff
-        ? `${asYou} ${handoff.from.name}, another agent on your Relay team, handed this task off to you while working for ${user}. You own it now and work on it directly with ${user}, who reads this chat: address your progress, findings, questions and decisions to ${user}, not to ${handoff.from.name}. A structured task checkpoint and recent conversation excerpts have been loaded into your task context. ${relay ? `Ask ${handoff.from.name} with message_agent only for what only they know, such as their own records or intent. When the task is done, call send_report with a short note for ${handoff.from.name}.` : `Relay sends your final reply to ${handoff.from.name} as your report.`}\n\n${text}`
-        : opts.report
-          ? `${asYou} ${opts.report.name} finished the work you handed over and sent this report; ${user} sees it in your chat too${handoffReport ? `, and has already worked with ${opts.report.name} on it in their chat` : ''}. Act on it: answer what is yours to decide, reply to ${opts.report.name} with message_agent if they need something from you, and tell ${user} briefly what needs their decision${handoffReport ? ` without repeating ${opts.report.name}'s findings` : ''}.\n\n${text}`
-          : text;
+    const senders = [...latest.values()].map(m => m.peer!.agent.name);
+    let prompt = handoff
+      ? `${asYou} ${handoff.from.name}, another agent on your Relay team, handed this task off to you while working for ${user}. You own it now and work on it directly with ${user}, who reads this chat: address your progress, findings, questions and decisions to ${user}, not to ${handoff.from.name}. A structured task checkpoint and recent conversation excerpts have been loaded into your task context. ${relay ? `Message ${handoff.from.name} with send_message only for what only they know, such as their own records or intent. When the task is done, send ${handoff.from.name} a short note with send_message.` : `Relay sends your final reply to ${handoff.from.name} as your report.`}\n\n${text}`
+      : incoming.length
+        ? `${asYou} ${listNames(senders.map(name => ({ id: name, name })))}, ${senders.length > 1 ? 'other agents' : 'another agent'} on your Relay team, sent you ${incoming.length > 1 ? 'these messages' : 'this message'} while working for ${user}. ${User} reads this chat: everything you write here goes to ${user}, not to ${senders.length > 1 ? 'them' : senders[0]}. ${relay ? `To answer ${senders.length > 1 ? 'an agent' : senders[0]}, call send_message; don't reply to a message that needs no answer.` : `Relay sends your reply to ${senders.length > 1 ? 'them' : senders[0]}.`}\n\n${text}`
+        : text;
     if (mentions.length && relay) {
-      prompt += `\n\n[Relay: the user @mentioned ${mentions.map(m => m.name).join(', ')}. Ask with the message_agent tool. Write each request as yourself, addressing that agent as "you" — not in the third person. Give them the context they need since they can't see this chat, then use the replies in your answer.]`;
+      prompt += `\n\n[Relay: the user @mentioned ${mentions.map(m => m.name).join(', ')}. Message them with the send_message tool. Write each message as yourself, addressing that agent as "you" — not in the third person. Give them the context they need since they can't see this chat. Their replies arrive later as new messages, so tell ${user} who you asked and finish your turn.]`;
     }
     let outcome: RunOutcome = { outcome: 'done', reply: '' };
     try {
-      // Without Relay's tools this agent can't ask anyone, so Relay forwards the message to the mentioned agents itself.
+      // Without Relay's tools this agent can't message anyone, so Relay sends the user's message to the mentioned agents itself.
       if (mentions.length && !relay) {
-        const answers: string[] = [];
-        for (const m of mentions) {
-          try { answers.push(`${m.name} replied:\n${await this.messageAgent(botId, m.id, mentionForwardText(text, m, this.state.bots))}`); }
-          catch (e) { run.abort.signal.throwIfAborted(); answers.push(`${m.name} couldn't answer: ${(e as Error).message}`); }
-        }
-        prompt += `\n\n[Relay: the user @mentioned other agents, so Relay asked them. Use their replies in your answer.]\n\n${answers.join('\n\n')}`;
+        const sent = mentions.flatMap(m => {
+          const to = this.state.bots.find(b => b.id === m.id);
+          if (!to) return [];
+          this.postPeer(bot, to, mentionForwardText(text, m, this.state.bots), { hop: 1, initiatedBy: 'user', runId: run.id });
+          return [m.name];
+        });
+        if (sent.length) prompt += `\n\n[Relay: the user @mentioned other agents, so Relay sent ${listNames(sent.map(name => ({ id: name, name })))} this message. Their replies will arrive in this chat later.]`;
       }
       await adapter.run({
         attachments,
@@ -1393,10 +1395,9 @@ export class Coordinator implements AgentToolHost {
       outcome.queueRedirect = this.queueRedirects.get(botId) === run.id;
       this.queueRedirects.delete(botId);
       if (outcome.outcome !== 'done' && !outcome.queueRedirect) this.pauseQueue(bot, outcome.outcome === 'stopped' ? 'Stopped' : 'Last run failed', false);
-      setImmediate(() => this.flushReports());
+      setImmediate(() => this.flushInbox());
       bot.lastActivityAt = Date.now();
       bot.lastRun = { outcome: outcome.outcome, at: bot.lastActivityAt, id: run.id };
-      delete bot.waitingOn;
       bot.unread = true; // the renderer clears this immediately if the Bot is open
       this.putBot(bot);
       saveState(this.state, true);
@@ -1404,7 +1405,7 @@ export class Coordinator implements AgentToolHost {
     return outcome;
   }
 
-  // ---- Agent-to-agent messages (@mentions): Relay MCP tools list_agents and message_agent ----
+  // ---- Agent-to-agent messages (@mentions): Relay MCP tools list_agents, send_message and handoff_task ----
 
   private findAgent(target: string): Bot | undefined {
     const byId = this.state.bots.find(b => b.id === target.trim());
@@ -1415,65 +1416,118 @@ export class Coordinator implements AgentToolHost {
     return named[0];
   }
 
-  /** The send_report tool: the agent finished a task another agent handed over, outside the run that agent was waiting on. */
-  sendReport(agentId: string, report: string): string {
-    const run = this.runs.get(agentId);
-    if (!run || run.abort.signal.aborted) throw new Error('You can only send a report while working on a request.');
-    if (run.caller) throw new Error(`${run.caller.name} is waiting on this reply, so just finish your answer; it goes back to them.`);
-    if (!activeSession(this.bot(agentId)).requestedBy) throw new Error('No agent is waiting for a report from this task.');
-    if (!report.trim()) throw new Error('Write the report.');
-    // After a timed-out message_agent call, the decision to send a report identifies this turn as peer work, including
-    // text/tools already emitted. A handed-off task's turns were addressed to the user and stay in their chat.
-    const by = activeSession(this.bot(agentId)).requestedBy!;
-    if (!by.handoff) {
-      run.peerRunOf = { id: by.id, name: by.name, exchangeId: by.exchangeId };
-      for (const m of this.state.messages[agentId] ?? []) {
-        if (m.runId === run.id && m.role !== 'user') { m.peerRunOf = run.peerRunOf; this.putMessage(m); }
-      }
+  /**
+   * The send_message tool (Grok Bot's SendGrokBotAgentMessage): a one-way message to another agent. It lands in both
+   * chats and starts a turn for the recipient once it's free; nothing comes back in this call. Writing to an agent the
+   * user didn't mention needs approval, unless it answers an agent that messaged first.
+   */
+  async sendMessage(fromId: string, p: { agent: string; message: string; reply_to?: string }): Promise<string> {
+    const run = this.runs.get(fromId);
+    if (!run || run.abort.signal.aborted) throw new Error('Agents can only send messages while working on a request.');
+    const from = this.bot(fromId);
+    const to = this.findAgent(p.agent);
+    const user = this.state.settings.userName || 'the user';
+    if (!to) throw new Error(`There's no agent named "${p.agent}". Call list_agents to see your team.`);
+    if (to.id === fromId) throw new Error("That's you. Choose another agent.");
+    const text = p.message?.trim() ?? '';
+    if (!text) throw new Error('Write the message for the other agent.');
+    if (text.length > 16000) throw new Error('Keep the message under 16,000 characters.');
+    if (run.sends >= MAX_PEER_SENDS) throw new Error(`You already sent ${MAX_PEER_SENDS} messages in this turn. Put anything else in your reply to ${user}.`);
+    // Writing back to the agent that handed over this task answers the handoff message: that is the report.
+    const owed = activeSession(from).requestedBy;
+    const parent = p.reply_to ? this.peerCopy(fromId, p.reply_to)
+      : run.inbound?.latest.get(to.id) ?? (owed?.handoff && owed.id === to.id && owed.exchangeId ? this.peerCopy(fromId, owed.exchangeId) : undefined);
+    if (p.reply_to && (!parent || parent.peer!.agent.id !== to.id)) throw new Error(`There's no message from ${to.name} with that id in your chat. Leave reply_to out to start a new conversation.`);
+    const hop = (run.inbound?.hop ?? 0) + 1;
+    if (hop > MAX_PEER_HOPS) {
+      this.putMessage({ id: randomUUID(), botId: fromId, role: 'event', text: `Stopped ${from.name} from messaging ${to.name}: the agents exchanged ${MAX_PEER_HOPS} messages without you.`, createdAt: Date.now(), runId: run.id });
+      throw new Error(`You and other agents have exchanged ${MAX_PEER_HOPS} messages without ${user}. Don't message ${to.name} again; tell ${user} where things stand and what you need.`);
     }
-    return this.deliverReport(agentId, report);
+    const initiatedBy = run.inbound?.latest.has(to.id) || parent ? 'reply'
+      : run.mentioned.has(to.id) ? 'user'
+      : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary'
+      : this.isAllowedHandoffTarget(from, to) ? 'role' : 'agent';
+    if (initiatedBy === 'agent') await this.authorize(fromId, `${from.name} wants to message ${to.name}`, text);
+    run.sends++;
+    run.breakText?.();
+    const id = this.postPeer(from, to, text, { threadId: parent?.peer!.threadId, replyTo: parent?.peer!.messageId, hop, initiatedBy, runId: run.id });
+    // Writing back to the agent that handed over this task is the report.
+    const session = activeSession(from);
+    if (session.requestedBy?.id === to.id) { delete session.requestedBy; this.putBot(from); }
+    return `Sent to ${to.name} (message id ${id}). ${to.name} reads it in their own turn; any reply arrives in your chat later as a new message, so don't wait for it now. Your own text goes to ${user}.`;
   }
 
-  /** Sends a finished task's report to the agent that handed it over: its card shows the reply and it gets a turn to act on it. */
-  private deliverReport(fromId: string, report: string): string {
-    const from = this.bot(fromId), session = activeSession(from), to = session.requestedBy!;
-    delete session.requestedBy; this.putBot(from);
-    const text = report.trim().slice(0, REPORT_LIMIT);
-    if (!this.state.bots.some(b => b.id === to.id)) {
-      this.putMessage({ id: randomUUID(), botId: fromId, role: 'event', text: `Couldn't send the report: ${to.name} is no longer on the team.`, createdAt: Date.now() });
-      return `${to.name} is no longer on the team, so the report wasn't delivered. Tell ${this.state.settings.userName || 'the user'} instead.`;
-    }
-    const card = to.exchangeId ? this.state.messages[to.id]?.find(x => x.id === to.exchangeId) : undefined;
-    if (card?.exchange) { card.exchange = { ...card.exchange, status: 'done', reply: text, error: undefined }; this.putMessage(card); }
-    else {
-      // Keep the report readable even when an old task has no surviving asking-side exchange.
-      this.putMessage({ id: randomUUID(), botId: fromId, role: 'agent', text: '', createdAt: Date.now(),
-        exchange: { agent: to, request: text, status: 'done', initiatedBy: 'agent' } });
-    }
-    this.putMessage({ id: randomUUID(), botId: fromId, role: 'event', text: `Sent the report to ${to.name}.`, createdAt: Date.now(),
-      runId: this.runs.get(fromId)?.id ?? from.lastRun?.id, ...(to.handoff ? {} : { peerRunOf: { id: to.id, name: to.name, exchangeId: to.exchangeId } }) });
-    this.reports.push({ to: to.id, from: { id: from.id, name: from.name }, text });
-    this.flushReports();
-    return `Delivered to ${to.name}. They'll pick it up in their chat.`;
+  /** The copy of an agent message in `botId`'s chat, by the shared message id (or that copy's own id). */
+  private peerCopy(botId: string, id: string): Message | undefined {
+    return (this.state.messages[botId] ?? []).find(m => m.role === 'peer' && (m.peer!.messageId === id || m.id === id));
   }
 
-  /** Whether `from`'s report to `botId` closes a task handoff (rather than a message_agent call that timed out). */
-  private reportIsHandoff(botId: string, from: AgentRef): boolean {
-    return (this.state.messages[botId] ?? []).some(m => m.exchange?.agent.id === from.id && m.exchange.handoff && m.exchange.status === 'done');
+  /**
+   * Writes one agent message to both chats and queues it for the recipient. `deliver: false` leaves starting the
+   * recipient's turn to the caller (a task handoff opens its own task first). Returns the shared message id.
+   */
+  private postPeer(from: Bot, to: Bot, text: string, o: { threadId?: string; replyTo?: string; hop: number; initiatedBy: PeerMessageInfo['initiatedBy']; runId?: string; handoff?: HandoffInfo; toSessionId?: string; deliver?: boolean }): string {
+    const messageId = randomUUID(), now = Date.now();
+    const shared = { messageId, threadId: o.threadId ?? messageId, ...(o.replyTo ? { replyTo: o.replyTo } : {}), hop: o.hop, initiatedBy: o.initiatedBy, ...(o.handoff ? { handoff: o.handoff } : {}) };
+    this.putMessage({ id: messageId, botId: from.id, role: 'peer', text, createdAt: now, ...(o.runId ? { runId: o.runId } : {}),
+      peer: { ...shared, agent: { id: to.id, name: to.name }, direction: 'out' } });
+    const copy: Message = { id: randomUUID(), botId: to.id, sessionId: o.toSessionId ?? activeSession(to).id, role: 'peer', text, createdAt: now,
+      peer: { ...shared, agent: { id: from.id, name: from.name }, direction: 'in' } };
+    this.putMessage(copy);
+    // A new conversation waits for an answer; any message back from the other agent is that answer.
+    if (!o.replyTo && !from.waitingOn?.some(a => a.id === to.id)) from.waitingOn = [...(from.waitingOn ?? []), { id: to.id, name: to.name }];
+    if (to.waitingOn?.some(a => a.id === from.id)) to.waitingOn = to.waitingOn.filter(a => a.id !== from.id);
+    if (!to.waitingOn?.length) delete to.waitingOn;
+    to.unread = true;
+    this.putBot(from); this.putBot(to);
+    if (o.deliver !== false) { this.inbox.push({ to: to.id, messageId: copy.id }); this.flushInbox(); }
+    return messageId;
   }
 
-  /** Starts a turn for each agent with a report waiting, once it isn't busy. */
-  private flushReports() {
+  /** One turn for everything other agents sent while this agent was busy. */
+  private async deliverPeerMessages(bot: Bot, ids: string[]) {
+    const incoming = (this.state.messages[bot.id] ?? []).filter(m => ids.includes(m.id) && m.peer);
+    if (!incoming.length) return;
+    const text = incoming.map(m => `${m.peer!.agent.name} sent you this message (id ${m.peer!.messageId}${m.peer!.replyTo ? ', a reply to your message' : ''}):\n\n${m.text}`).join('\n\n---\n\n').slice(0, 16000);
+    try { this.afterPeerRun(bot, incoming, await this.execute(bot.id, text, { peer: incoming })); }
+    catch (e) { this.peerFailed(bot, incoming, (e as Error).message || String(e)); }
+  }
+
+  /**
+   * An agent without Relay tools can't call send_message, so its answer to a new message goes back for it. Replies
+   * get no automatic answer, which would only bounce between the agents.
+   */
+  private afterPeerRun(bot: Bot, incoming: Message[], result: RunOutcome) {
+    if (this.hasRelayTools(bot) || result.outcome !== 'done' || !result.reply.trim()) return;
+    for (const m of incoming) {
+      const sender = this.state.bots.find(b => b.id === m.peer!.agent.id);
+      if (!sender || m.peer!.replyTo || m.peer!.hop >= MAX_PEER_HOPS) continue;
+      this.postPeer(bot, sender, result.reply.trim().slice(0, 16000), { threadId: m.peer!.threadId, replyTo: m.peer!.messageId, hop: m.peer!.hop + 1, initiatedBy: 'reply' });
+      const session = activeSession(bot);
+      if (session.requestedBy?.id === sender.id) { delete session.requestedBy; this.putBot(bot); }
+    }
+  }
+
+  /** The recipient couldn't start a turn: say so in its chat and on each sender's copy. */
+  private peerFailed(bot: Bot, incoming: Message[], error: string) {
+    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'error', text: `Couldn't read ${incoming.length > 1 ? 'messages from other agents' : `${incoming[0].peer!.agent.name}'s message`}: ${error}`, createdAt: Date.now() });
+    for (const m of incoming) {
+      const sent = this.peerCopy(m.peer!.agent.id, m.peer!.messageId);
+      if (sent) { sent.peer = { ...sent.peer!, error }; this.putMessage(sent); }
+    }
+  }
+
+  /** Starts a turn for each agent with messages waiting, once it isn't busy. */
+  private flushInbox() {
     for (const bot of this.state.bots) void this.dispatch(bot.id).catch(e => console.error('Queue dispatch failed:', e));
   }
 
-  /** For a task another agent handed over, outside the run that agent waits on: how to send the finished report. */
-  private reportInstructions(bot: Bot, run: ActiveRun): string {
+  /** For a task another agent handed over: who the work is for, and how to report when it's done. */
+  private reportInstructions(bot: Bot): string {
     const by = activeSession(bot).requestedBy;
-    if (!by || run.caller) return '';
+    if (!by?.handoff) return '';
     const user = this.state.settings.userName || 'the user';
-    if (by.handoff) return `${by.name} handed you this task; you own it and work on it with ${user} in this chat, so address your work, findings and questions to ${user}. When the task is done, call the Relay tool send_report once with a short note for ${by.name} (a few sentences): the outcome, where the results are, and anything ${by.name} itself must do. Don't repeat your findings in the report: ${user} already read them here. Don't send it for progress updates or while you still need ${user}'s input.`;
-    return `${by.name} handed you this task and is waiting for your report. When the work is finished, call the Relay tool send_report with it (what you did, what is left, and any questions for ${by.name}); Relay delivers it to ${by.name}'s chat. This report-writing turn is shown in your pair conversation with ${by.name}. Don't send the report for progress updates or while you still need ${user}'s input; use notify_user to get their attention.`;
+    return `${by.name} handed you this task; you own it and work on it with ${user} in this chat, so address your work, findings and questions to ${user}. When the task is done, call send_message once with a short note for ${by.name} (a few sentences): the outcome, where the results are, and anything ${by.name} itself must do. Don't repeat your findings in it: ${user} already read them here. Don't send it for progress updates or while you still need ${user}'s input.`;
   }
 
   notifyUser(agentId: string, message: string): string {
@@ -1649,14 +1703,13 @@ export class Coordinator implements AgentToolHost {
   private agentInstructions(bot: Bot, run: ActiveRun): string {
     const others = this.state.bots.filter(b => b.id !== bot.id);
     if (!others.length) return '';
-    if (run.depth >= MAX_AGENT_DEPTH) return 'This request already came through other agents, so answer it yourself without messaging other agents.';
     const roster = others.slice(0, 30).map(b => `- ${b.name}${b.label ? ` (${b.label})` : ''}${this.primaryId === b.id ? ' [primary agent]' : ''}`);
     if (this.primaryId === bot.id) {
       const user = this.state.settings.userName || 'the user';
       return [
         `You are ${user}'s primary agent: their main point of contact on this Relay team, coordinating work with the other agents.`,
         'The other agents on your team (not you):', ...roster,
-        'For requests that fit other agents\' roles, break the work into parts, delegate each part to the best-fitting agent (message_agents asks several in parallel; message_agent asks one and waits for its reply; handoff_task transfers ownership of a task asynchronously with a structured checkpoint and working folder access), then check and combine their replies into one answer.',
+        'For requests that fit other agents\' roles, break the work into parts and delegate each part to the best-fitting agent: send_message for a part you will combine yourself (one call per agent), handoff_task to transfer ownership of a task with a structured checkpoint and working folder access. Their replies arrive as new messages; when they are in, check and combine them into one answer.',
         `Do work yourself when no agent fits better or delegating would only add delay. Agents can't see your chat or each other, so give each one self-contained context. Say who you delegated to.`,
         DELEGATION_INSTRUCTIONS(user),
         this.state.settings.primaryDelegation !== false
@@ -1667,9 +1720,9 @@ export class Coordinator implements AgentToolHost {
     }
     const allowedTargets = others.filter(o => this.isAllowedHandoffTarget(bot, o)).map(o => o.name);
     return [
-      'The other agents on your Relay team (not you). You can ask them with the message_agent tool (message_agents asks several in parallel) or transfer a task asynchronously with handoff_task:',
+      'The other agents on your Relay team (not you). You can message them with send_message or transfer a task with handoff_task:',
       ...roster,
-      "When the user @mentions an agent, ask that agent and use its reply. Agents can't see your chat, so give them the context they need. Asking an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
+      "When the user @mentions an agent, message that agent. Agents can't see your chat, so give them the context they need. Messaging an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
       DELEGATION_INSTRUCTIONS(this.state.settings.userName || 'the user'),
       allowedTargets.length ? `Your role is pre-authorized to message or hand off tasks to: ${allowedTargets.join(', ')}.` : '',
       this.todoInstructions(this.managesTodos(bot.id)),
@@ -1691,7 +1744,7 @@ export class Coordinator implements AgentToolHost {
     return [
       `You keep the tickets (${user} reads them on the Tickets page and project pages to see where things stand when switching between work). Projects:`, ...overview,
       ...(inbox ? [`Inbox: ${inbox} ticket${inbox === 1 ? '' : 's'} waiting for ${user} to triage. Leave those to them.`] : []),
-      "When work is planned, add tickets with manage_ticket and assign the best-fitting agent (pass dispatch: true to immediately queue the ticket for them, or hand it over with message_agent / handoff_task); mark tickets doing/blocked/done as they move, with a short note on where things stand. Keep titles short and outcome-focused, set type (story, bug, task) and priority when they aren't a normal task; check list_tickets before adding so you don't duplicate.",
+      "When work is planned, add tickets with manage_ticket and assign the best-fitting agent (pass dispatch: true to immediately queue the ticket for them, or hand it over with send_message / handoff_task); mark tickets doing/blocked/done as they move, with a short note on where things stand. Keep titles short and outcome-focused, set type (story, bug, task) and priority when they aren't a normal task; check list_tickets before adding so you don't duplicate.",
     ].join('\n');
   }
 
@@ -1756,76 +1809,6 @@ export class Coordinator implements AgentToolHost {
     return [...seen].join(', ').slice(0, 2000);
   }
 
-  /** Asks several agents in parallel; one failure doesn't stop the others. */
-  async messageAgents(fromId: string, requests: { agent: string; message: string }[], signal?: AbortSignal): Promise<string> {
-    if (!requests.length || requests.length > MAX_MENTIONS) throw new Error(`Ask between 1 and ${MAX_MENTIONS} agents at once.`);
-    const targets = requests.map(r => this.findAgent(r.agent)?.id ?? r.agent.trim().toLowerCase());
-    if (new Set(targets).size !== targets.length) throw new Error('Ask each agent once; combine requests to the same agent into one message.');
-    const results = await Promise.allSettled(requests.map(r => this.messageAgent(fromId, r.agent, r.message, signal)));
-    return results.map((r, i) => r.status === 'fulfilled'
-      ? `## ${requests[i].agent} replied\n${r.value}`
-      : `## ${requests[i].agent} couldn't answer\n${(r.reason as Error).message || String(r.reason)}`).join('\n\n');
-  }
-
-  /**
-   * Sends a message from an agent that is mid-run to another agent, runs that agent on it in its own chat,
-   * and resolves with its reply. Agents the user @mentioned or pre-authorized via role handoffTargets need no approval; any other agent does.
-   */
-  async messageAgent(fromId: string, target: string, message: string, signal?: AbortSignal): Promise<string> {
-    const run = this.runs.get(fromId);
-    if (!run || run.abort.signal.aborted) throw new Error('Agents can only message other agents while answering.');
-    const from = this.bot(fromId);
-    const to = this.findAgent(target);
-    if (!to) throw new Error(`There's no agent named "${target}". Call list_agents to see your team.`);
-    if (to.id === fromId) throw new Error("That's you. Choose another agent.");
-    const text = message.trim();
-    if (!text) throw new Error('Write the message for the other agent.');
-    if (text.length > 16000) throw new Error('Keep the message under 16,000 characters.');
-    if (run.depth >= MAX_AGENT_DEPTH) throw new Error('This request already came through other agents. Answer it yourself.');
-    const initiatedBy = run.mentioned.has(to.id) ? 'user'
-      : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary'
-      : this.isAllowedHandoffTarget(from, to) ? 'role' : 'agent';
-    if (initiatedBy === 'agent') await this.authorize(fromId, `${this.bot(fromId).name} wants to message ${to.name}`, text);
-    run.breakText?.();
-    if (!this.runs.has(to.id)) this.inheritFolders(from, to);
-    const m: Message = { id: randomUUID(), botId: fromId, role: 'agent', text: '', createdAt: Date.now(), runId: run.id,
-      exchange: { agent: { id: to.id, name: to.name }, request: text, status: 'running', initiatedBy } };
-    this.putMessage(m);
-    // Only stopping the asking agent's run stops the other agent. If the tool call itself gives up (a runtime's
-    // tool timeout), the other agent keeps working and its reply is delivered to the asking agent's chat later.
-    const asked = this.execute(to.id, text, { caller: { agent: { id: from.id, name: from.name }, depth: run.depth + 1, signal: run.abort.signal, exchangeId: m.id } });
-    const gaveUp = new Promise<'gave-up'>(resolve => signal?.addEventListener('abort', () => resolve('gave-up'), { once: true }));
-    // While the reply is pending the asking agent is checking with the other agent, not composing (agentPhase).
-    const waiting: AgentRef = { id: to.id, name: to.name };
-    from.waitingOn = [...(from.waitingOn ?? []), waiting]; this.putBot(from);
-    try {
-      const result = await Promise.race([asked, gaveUp]);
-      if (result === 'gave-up') {
-        asked.then(r => { if (r.outcome === 'done' && r.reply.trim() && activeSession(to).requestedBy?.exchangeId === m.id) this.deliverReport(to.id, r.reply); }, () => {});
-        throw new HandedOff(`${to.name} is still working on it. Their reply will arrive in your chat when they finish, so don't ask again.`);
-      }
-      const owed = activeSession(to);
-      // Answered, or the user stopped the asking agent (which cancels the handoff): nothing is owed any more.
-      if (owed.requestedBy?.exchangeId === m.id && (result.outcome === 'done' || run.abort.signal.aborted)) { delete owed.requestedBy; this.putBot(to); }
-      if (result.outcome === 'stopped') throw new Error(`${to.name} stopped before replying. If they pick the task back up, their report will come to your chat.`);
-      if (result.outcome === 'error') throw new Error(`${to.name} ran into an error: ${result.error}`);
-      const reply = result.reply.trim().slice(0, AGENT_REPLY_LIMIT);
-      if (!reply) throw new Error(`${to.name} finished without a written reply.`);
-      m.exchange = { ...m.exchange!, status: 'done', reply };
-      this.putMessage(m);
-      return reply;
-    } catch (e) {
-      if (e instanceof HandedOff) throw e; // the card keeps showing that the other agent is working
-      m.exchange = { ...m.exchange!, status: 'error', error: (e as Error).message || String(e) };
-      this.putMessage(m);
-      throw e;
-    } finally {
-      from.waitingOn = from.waitingOn?.filter(a => a !== waiting);
-      if (!from.waitingOn?.length) delete from.waitingOn;
-      if (this.state.bots.includes(from)) this.putBot(from);
-    }
-  }
-
   /**
    * Asynchronous structured task handoff (`handoff_task` MCP tool): creates a dedicated task session on the target
    * agent with a structured checkpoint, recent conversation excerpts, and inherited folder permissions, then starts
@@ -1840,7 +1823,8 @@ export class Coordinator implements AgentToolHost {
     if (to.id === fromId) throw new Error("That's you. Choose another agent.");
     const objective = p.objective?.trim() || '';
     if (!objective) throw new Error('Provide an objective for the handoff.');
-    if (run.depth >= MAX_AGENT_DEPTH) throw new Error('This request already came through other agents. Answer it yourself.');
+    const hop = (run.inbound?.hop ?? 0) + 1;
+    if (hop > MAX_PEER_HOPS) throw new Error(`You and other agents have exchanged ${MAX_PEER_HOPS} messages without ${this.state.settings.userName || 'the user'}. Tell them where things stand instead of handing this off.`);
     const initiatedBy = run.mentioned.has(to.id) ? 'user'
       : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary'
       : this.isAllowedHandoffTarget(from, to) ? 'role' : 'agent';
@@ -1849,10 +1833,10 @@ export class Coordinator implements AgentToolHost {
       await this.authorize(fromId, `${from.name} wants to hand off a task to ${to.name}`, summaryText);
     }
     run.breakText?.();
-    const { session: targetSession, inheritedFolders, queued } = this.stageHandoffSession(from, to, checkpoint, promptText, run.id, initiatedBy, summaryText, run.depth + 1);
+    const { session: targetSession, inheritedFolders, queued } = this.stageHandoffSession(from, to, checkpoint, promptText, run.id, initiatedBy, summaryText, hop);
     return queued
-      ? `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${to.name} is currently finishing another turn and will pick this task up automatically next, then deliver a report to your chat.`
-      : `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${to.name} is now working on it in a dedicated task session, and their report will arrive in your chat when they finish.`;
+      ? `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${to.name} is finishing another turn and will pick this task up next. Their report arrives in your chat as a message when the task is done.`
+      : `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${to.name} is working on it with ${this.state.settings.userName || 'the user'} in a dedicated task. Their report arrives in your chat as a message when the task is done.`;
   }
 
   /** User-initiated task handoff from the ChatView UI ("Hand off task to…"). */
@@ -1917,12 +1901,11 @@ export class Coordinator implements AgentToolHost {
     runId: string | undefined,
     initiatedBy: 'user' | 'agent' | 'primary' | 'role',
     summaryText: string,
-    depth: number,
+    hop: number,
   ): { session: TaskSession; inheritedFolders: string[]; queued: boolean } {
     const fromSession = activeSession(from);
     const fromHistory = (this.state.messages[from.id] ?? []).filter(m => m.sessionId === fromSession.id);
     const inheritedFolders = to.permissions === 'read-only' ? [] : this.inheritableFolders(from);
-    const exchangeId = randomUUID();
     const title = checkpoint.objective.replace(/\s+/g, ' ').slice(0, 70) || 'Handed-off task';
     const session: TaskSession = {
       id: randomUUID(),
@@ -1933,42 +1916,17 @@ export class Coordinator implements AgentToolHost {
       checkpoint,
       carryover: recentExcerpts(fromHistory, from.name) || fromSession.carryover || '',
       ...(inheritedFolders.length ? { folders: inheritedFolders } : {}),
-      requestedBy: { id: from.id, name: from.name, exchangeId, handoff: true },
     };
     to.sessions!.push(session);
     const isBusy = this.runs.has(to.id);
-    const m: Message = {
-      id: exchangeId,
-      botId: from.id,
-      sessionId: fromSession.id,
-      role: 'agent',
-      text: '',
-      createdAt: Date.now(),
-      ...(runId ? { runId } : {}),
-      exchange: {
-        agent: { id: to.id, name: to.name },
-        request: summaryText,
-        status: 'running',
-        initiatedBy,
-        handoff: {
-          sessionId: session.id,
-          checkpoint,
-          ...(inheritedFolders.length ? { folders: inheritedFolders } : {}),
-          ...(isBusy ? { queued: true } : {}),
-        },
-      },
-    };
-    this.putMessage(m);
-    const handoffItem: QueuedHandoff = {
-      to: to.id,
-      from: { id: from.id, name: from.name },
-      exchangeId,
-      sessionId: session.id,
-      prompt: promptText,
-      depth,
-    };
+    // The handoff is an agent message whose card carries the checkpoint; the recipient's copy opens its new task.
+    const handoff: HandoffInfo = { sessionId: session.id, checkpoint, ...(inheritedFolders.length ? { folders: inheritedFolders } : {}), ...(isBusy ? { queued: true } : {}) };
+    const exchangeId = this.postPeer(from, to, summaryText, { hop, initiatedBy, runId, handoff, toSessionId: session.id, deliver: false });
+    session.requestedBy = { id: from.id, name: from.name, exchangeId, handoff: true };
+    const copy = (this.state.messages[to.id] ?? []).find(m => m.peer?.messageId === exchangeId)!;
+    const handoffItem: QueuedHandoff = { to: to.id, from: { id: from.id, name: from.name }, exchangeId, sessionId: session.id, prompt: promptText, messageId: copy.id };
+    this.putBot(to);
     if (isBusy) {
-      this.putBot(to);
       this.handoffs.push(handoffItem);
       return { session, inheritedFolders, queued: true };
     }
@@ -1985,9 +1943,9 @@ export class Coordinator implements AgentToolHost {
       to.sessionRef = session.sessionRef;
       this.putBot(to);
     }
-    const card = this.state.messages[handoff.from.id]?.find(x => x.id === handoff.exchangeId);
-    if (card?.exchange?.handoff?.queued) {
-      card.exchange = { ...card.exchange, handoff: { ...card.exchange.handoff, queued: false } };
+    const card = this.peerCopy(handoff.from.id, handoff.exchangeId);
+    if (card?.peer?.handoff?.queued) {
+      card.peer = { ...card.peer, handoff: { ...card.peer.handoff, queued: false } };
       this.putMessage(card);
     }
     const folders = session.folders ?? [];
@@ -1999,28 +1957,12 @@ export class Coordinator implements AgentToolHost {
       text: `${handoff.from.name} handed off a task${folders.length ? ` with access to ${folders.map(f => path.basename(f) || f).join(', ')}` : ''}. Checkpoint and recent excerpts are loaded in task context.`,
       createdAt: Date.now(),
     });
+    const incoming = (this.state.messages[to.id] ?? []).filter(m => m.id === handoff.messageId);
     try {
-      const result = await this.execute(to.id, handoff.prompt, {
-        handoff: { from: handoff.from, exchangeId: handoff.exchangeId, depth: handoff.depth },
-      });
-      const currentSession = to.sessions?.find(s => s.id === handoff.sessionId) ?? activeSession(to);
-      // Agents with Relay tools report with send_report when the task is done, which may take several turns with the
-      // user. Without Relay tools the final reply is the only report they can give.
-      if (result.outcome === 'done' && result.reply.trim() && currentSession.requestedBy?.exchangeId === handoff.exchangeId && !this.hasRelayTools(to)) {
-        this.deliverReport(to.id, result.reply);
-      } else if (result.outcome === 'error') {
-        const latestCard = this.state.messages[handoff.from.id]?.find(x => x.id === handoff.exchangeId);
-        if (latestCard?.exchange && latestCard.exchange.status === 'running') {
-          latestCard.exchange = { ...latestCard.exchange, status: 'error', error: result.error || 'Handoff failed' };
-          this.putMessage(latestCard);
-        }
-      }
+      const result = await this.execute(to.id, handoff.prompt, { peer: incoming, handoff: { from: handoff.from, exchangeId: handoff.exchangeId } });
+      this.afterPeerRun(to, incoming, result);
     } catch (e) {
-      const latestCard = this.state.messages[handoff.from.id]?.find(x => x.id === handoff.exchangeId);
-      if (latestCard?.exchange && latestCard.exchange.status === 'running') {
-        latestCard.exchange = { ...latestCard.exchange, status: 'error', error: (e as Error).message || String(e) };
-        this.putMessage(latestCard);
-      }
+      this.peerFailed(to, incoming, (e as Error).message || String(e));
     }
   }
 
