@@ -8,6 +8,7 @@ import { BotAvatar } from './BotAvatar';
 import { Select, type SelectOption } from './controls';
 import { Menu } from './Menu';
 import { Modal } from './Modal';
+import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { ago } from './ProjectPanels';
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -290,10 +291,7 @@ export function ProjectTickets({ state, project, onOpenAgent }: { state: AppStat
 
   return (
     <div className="settings-section">
-      <div className="project-page__section-head">
-        <h2 className="settings-section__title">Tickets <PrefixChip state={state} project={project} onError={setError} /></h2>
-        <span className="text-tertiary project-todos__count">{tickets.length - done.length} open</span>
-      </div>
+      <ProjectSectionHeader title="Tickets" meta={<><PrefixChip state={state} project={project} onError={setError} /><span className="text-tertiary project-todos__count">{tickets.length - done.length} open</span></>} />
       <p className="settings-section__note">
         {primary ? `${primary.name} keeps these as your primary agent. Assigning a ticket sends it to that agent, who keeps it updated as they work.` : 'Assigning a ticket sends it to that agent, who keeps it updated as they work. Choose a primary agent to have one agent manage them.'}
       </p>

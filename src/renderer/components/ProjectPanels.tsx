@@ -6,6 +6,7 @@ import { api, Icon } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
 import { Select, type SelectOption } from './controls';
 import { Modal } from './Modal';
+import { ProjectSectionHeader } from './ProjectSectionHeader';
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -36,7 +37,7 @@ const BRANCHES_SHOWN = 5;
 
 /** The project's repository in one section: a link to the remote, the current branch with its uncommitted
  *  changes and last commit, then branches (most recent first) that expand to their commits. */
-export function ProjectGitSection({ project, git, loading, onRefresh }: { project: Project; git: ProjectGit | null; loading: boolean; onRefresh(): void }) {
+export function ProjectGitSection({ project, git, loading, onRefresh, unavailable }: { project: Project; git: ProjectGit | null; loading: boolean; onRefresh(): void; unavailable?: string }) {
   const [open, setOpen] = useState<string | null>(null);
   const [commits, setCommits] = useState<Record<string, GitCommit[] | string>>({});
   const [allBranches, setAllBranches] = useState(false);
@@ -51,25 +52,12 @@ export function ProjectGitSection({ project, git, loading, onRefresh }: { projec
   };
 
   const remote = git?.remote;
-  const head = (
-    <div className="project-page__section-head">
-      <span className="git-section__title">
-        <h2 className="settings-section__title">{remote?.github ? 'GitHub' : 'Git'}</h2>
-        {remote && (
-          <a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>
-            {remote.label}<Icon name="external-link" size={13} />
-          </a>
-        )}
-      </span>
-      {git?.repo && (
-        <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}>
-          <Icon name="refresh-cw" size={14} />
-        </button>
-      )}
-    </div>
-  );
+  const head = <>
+    <ProjectSectionHeader title="Repository" actions={git?.repo && <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}><Icon name="refresh-cw" size={14} /></button>} />
+    {remote && <div className="project-repository-link"><a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.url}`}>{remote.label}<Icon name="external-link" size={13} /></a></div>}
+  </>;
   if (!git) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">Reading Git…</div></div></div>;
-  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.'}</div></div></div>;
+  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{unavailable ?? (project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.')}</div></div></div>;
   if (git.error) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row"><span className="confirm-dialog__error">{git.error}</span></div></div></div>;
 
   const last = git.recent[0];
@@ -204,21 +192,18 @@ export function ProjectDocs({ project, folderMissing }: { project: Project; fold
   const [docs, setDocs] = useState<ProjectDoc[] | string | null>(null);
   const [all, setAll] = useState(false);
   const load = useCallback(() => {
-    if (!folderMissing) api().projectDocs(project.id).then(setDocs, e => setDocs(cleanError(e)));
-  }, [project.id, folderMissing]);
+    if (!folderMissing && !project.location) api().projectDocs(project.id).then(setDocs, e => setDocs(cleanError(e)));
+  }, [project.id, folderMissing, project.location]);
   useEffect(() => { setDocs(null); setAll(false); load(); }, [load]);
   useEffect(() => { window.addEventListener('focus', load); return () => window.removeEventListener('focus', load); }, [load]);
-  if (folderMissing) return null;
+
   const open = (doc: ProjectDoc) => api().openProjectDoc(project.id, doc.path).catch(e => setDocs(cleanError(e)));
   const shown = Array.isArray(docs) ? (all ? docs : docs.slice(0, DOCS_SHOWN)) : [];
   return (
     <div className="settings-section">
-      <div className="project-page__section-head">
-        <h2 className="settings-section__title">Docs</h2>
-        {Array.isArray(docs) && docs.length > 0 && <span className="text-tertiary project-todos__count">{docs.length}</span>}
-      </div>
+      <ProjectSectionHeader title="Docs" meta={Array.isArray(docs) && <span className="text-tertiary project-todos__count">{docs.length}</span>} />
       <div className="settings-card">
-        {docs === null && <div className="settings-row text-tertiary">Looking for docs…</div>}
+        {project.location ? <div className="settings-row text-tertiary">Remote project docs aren’t available here yet.</div> : folderMissing ? <div className="settings-row text-tertiary">Locate the project folder to read docs.</div> : docs === null && <div className="settings-row text-tertiary">Looking for docs…</div>}
         {typeof docs === 'string' && <div className="settings-row"><span className="confirm-dialog__error">{docs}</span></div>}
         {Array.isArray(docs) && docs.length === 0 && <div className="settings-row text-tertiary">No Markdown files in the project root or a docs folder.</div>}
         {shown.map(doc => (

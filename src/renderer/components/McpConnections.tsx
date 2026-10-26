@@ -5,6 +5,7 @@ import { MCP_PRESETS, type McpPreset } from '../../shared/mcpPresets';
 import { api, Icon } from '../lib/ui';
 import { Callout, Select, type CalloutTone } from './controls';
 import { connectorLogo } from '../lib/connectorLogos';
+import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { SshFields } from './SshFields';
 
 export const presetFor = (id: string | null | undefined) => MCP_PRESETS.find(p => p.id === id);
@@ -259,11 +260,16 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
   </>;
 }
 
-/** `problemsOnly` hides the status when there is nothing to act on, for pages that show a ConnectionBadge instead. */
-export function ConnectionAccess({ state, connection, busy, perform, problemsOnly }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform; problemsOnly?: boolean }) {
+/** Keep actionable SSH feedback near the project title when access controls appear lower down. */
+export function ConnectionProblem({ connection }: { connection: McpConnection }) {
+  return ['warn', 'danger'].includes(statusTone(connection)) ? <ConnectionStatus connection={connection} /> : null;
+}
+
+export function ConnectionAccess({ state, connection, busy, perform, problemsOnly, projectOverview }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform; problemsOnly?: boolean; projectOverview?: boolean }) {
+  const tools = <div className="settings-card">{connection.tools.map(tool => <details className="mcp-tool" key={tool.name}><summary>{tool.name}{tool.readOnlyHint && <span className="mcp-tool__hint" title="Declared read-only" aria-label="Declared read-only"><Icon name="shield" size={13} /></span>}</summary><p>{tool.description}</p><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>)}</div>;
   return <>
-    {(!problemsOnly || ['warn', 'danger'].includes(statusTone(connection))) && <ConnectionStatus connection={connection} />}
-    <h3 className="detail-group-title">Agent access</h3><p className="settings-section__note">{connection.transport === 'ssh' ? 'Choose which agents can run commands on this server. Every command asks for approval, including for Auto agents. Read-only agents cannot run SSH shell commands.' : 'Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.'}</p>
+    {(!projectOverview && (!problemsOnly || ['warn', 'danger'].includes(statusTone(connection)))) && <ConnectionStatus connection={connection} />}
+    {projectOverview ? <ProjectSectionHeader title="Agent access" /> : <h3 className="detail-group-title">Agent access</h3>}<p className="settings-section__note">{connection.transport === 'ssh' ? 'Choose which agents can run commands on this server. Every command asks for approval, including for Auto agents. Read-only agents cannot run SSH shell commands.' : 'Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.'}</p>
     <div className="settings-card">{state.bots.map(bot => {
       const supported = bot.runtime === 'codex' || bot.runtime === 'claude-code' || (['openai', 'anthropic'].includes(bot.runtime) && (state.providers[bot.runtime as 'openai' | 'anthropic'].authMode ?? 'account') === 'account');
       const grants = bot.appGrants?.[connection.id] ?? [];
@@ -274,9 +280,8 @@ export function ConnectionAccess({ state, connection, busy, perform, problemsOnl
           <button type="button" className="text-button" disabled={busy} onClick={() => void perform(() => api().resetAppGrants(bot.id, connection.id))}><Icon name="rotate-ccw" size={12} /> Reset</button>
         </div>}
       </div>;
-    })}{!state.bots.length && <p className="role-dialog__note">Create an agent to give it access.</p>}</div>
-    <h3 className="detail-group-title">Tools ({connection.tools.length})</h3>
-    <div className="settings-card">{connection.tools.map(tool => <details className="mcp-tool" key={tool.name}><summary>{tool.name}{tool.readOnlyHint && <span className="mcp-tool__hint" title="Declared read-only" aria-label="Declared read-only"><Icon name="shield" size={13} /></span>}</summary><p>{tool.description}</p><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>)}</div>
+    })}{!state.bots.length && (projectOverview ? <div className="settings-row text-tertiary">Create an agent to give it access.</div> : <p className="role-dialog__note">Create an agent to give it access.</p>)}</div>
+    {projectOverview ? <details className="project-access-tools"><summary>Tools ({connection.tools.length})</summary>{tools}</details> : <><h3 className="detail-group-title">Tools ({connection.tools.length})</h3>{tools}</>}
     <p className="settings-section__note connect-detail__note">{connection.transport === 'ssh' ? 'SSH runs commands on the server. Agent conversations and model connections remain on this computer. Remote file browsing and remote agent runtimes are not included yet.' : 'Remote MCP servers use Streamable HTTP. Legacy SSE servers and direct API-agent tools are not supported in this version.'}</p>
   </>;
 }

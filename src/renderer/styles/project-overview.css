@@ -1,0 +1,15 @@
+.project-page .project-page__section-head { min-height: 28px; gap: 12px; padding-inline: 8px; }
+.project-page .project-page__section-head .settings-section__title { padding: 0; font-size: 13px; font-weight: 600; line-height: 20px; }
+.project-section-heading, .project-section-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.project-section-heading { flex-wrap: wrap; }
+.project-section-actions { flex: none; }
+.project-page .project-page__section-head > .settings-section__title { display: flex; align-items: center; gap: 8px; }
+.project-page .project-page__section-head .chip { margin: 0; }
+.project-page .project-repository-link { padding: 0 8px; min-width: 0; }
+.project-page .project-repository-link .git-section__repo { max-width: 100%; }
+.project-access-tools { min-width: 0; }
+.project-access-tools > summary { cursor: pointer; padding: 8px; font-size: 12px; line-height: 18px; color: var(--sand-text-secondary); }
+.project-access-tools > summary:focus-visible { outline: 2px solid var(--sand-border-focus-primary); outline-offset: 2px; border-radius: 4px; }
+.project-access-tools[open] > summary { margin-bottom: 8px; }
+.project-page .project-page__section-head .icon-button { background: transparent; border-color: transparent; color: var(--sand-icon-secondary); }
+.project-page .project-page__section-head .icon-button:hover { background: var(--sand-bg-hover); color: var(--sand-icon-primary); }

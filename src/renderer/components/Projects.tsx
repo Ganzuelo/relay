@@ -9,10 +9,11 @@ import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
 import { Callout, Select } from './controls';
 import { SidebarSection } from './SidebarSection';
+import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { ProjectDocs, ProjectGitSection, useProjectGit } from './ProjectPanels';
 import { ProjectTickets } from './Tickets';
 import { SshFields, type SshServer } from './SshFields';
-import { ConnectionAccess, ConnectionBadge, HostKeyConfirm } from './McpConnections';
+import { ConnectionAccess, ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
 
 const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
   { value: 'ask', label: 'Ask first' },
@@ -726,18 +727,17 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
         </header>
         {error && <Callout tone="danger" title="Something went wrong"><p>{error}</p></Callout>}
 
-        {remote && <section className="settings-section project-page__remote" aria-label="Remote project connection">
-          {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} problemsOnly /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>}
-        </section>}
+        {remote && (connection ? <ConnectionProblem connection={connection} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>)}
         {!folderMissing && <ProjectGitSection project={project} git={git.git} loading={git.loading} onRefresh={git.load} />}
+        {folderMissing && <ProjectGitSection key={'git-' + project.id} project={project} git={{ repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] }} loading={false} onRefresh={() => {}} unavailable="Locate the project folder to read Git history." />}
         <ProjectTickets state={state} project={project} onOpenAgent={onOpenAgent} />
-        {!remote && <ProjectDocs project={project} folderMissing={folderMissing} />}
+        <ProjectDocs key={'docs-' + project.id} project={project} folderMissing={folderMissing} />
 
 
-        {tasks.length > 0 && (
-          <div className="settings-section">
-            <h2 className="settings-section__title">Agent sessions</h2>
+        <div className="settings-section">
+            <ProjectSectionHeader title="Agent sessions" meta={<span className="text-tertiary project-todos__count">{tasks.length}</span>} />
             <div className="settings-card">
+              {!tasks.length && <div className="settings-row text-tertiary">No agent sessions for this project yet.</div>}
               {tasks.map(task => (
                 <button key={task.session.id} className="settings-row project-page__task" onClick={() => onOpenTask(task)}>
                   <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
@@ -749,8 +749,10 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
                 </button>
               ))}
             </div>
-          </div>
-        )}
+        </div>
+        {remote && <section className="settings-section project-page__remote" aria-label="Remote project connection">
+          {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} projectOverview /> : <><ProjectSectionHeader title="Agent access" /><div className="settings-card"><div className="settings-row text-tertiary">Reconnect this server in Edit project to manage agent access.</div></div></>}
+        </section>}
       </div>
       {editingLocation && <ProjectLocationDialog key={project.id} project={project} connection={connection} onClose={() => setEditingLocation(false)} />}
       {editing && <InstructionsDialog project={project} onClose={() => setEditing(false)} />}
