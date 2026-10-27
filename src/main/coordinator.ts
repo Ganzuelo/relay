@@ -4,13 +4,14 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleInput, RoleTemplate, RelayNotification, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
+import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleDecision, RoleInput, RoleTemplate, RelayNotification, RuntimeKind, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
 import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
+import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, saveState, saveTickets, setKey } from './store';
 import { TicketService } from './tickets';
@@ -641,6 +642,64 @@ export class Coordinator implements AgentToolHost {
     finally { this.openAIChanging = false; }
   }
   cancelOpenAISignIn() { cancelOpenAISignIn(); }
+
+  /** A runtime that can answer one question. The role step runs before the user picks a model, so this uses whatever is already connected. */
+  private suggestionRuntime(): RuntimeKind | null {
+    const order: RuntimeKind[] = ['claude-code', 'codex', 'anthropic', 'openai', 'xai', 'muse'];
+    return order.find(runtime => this.runtimeReady(runtime)) ?? null;
+  }
+
+  private runtimeReady(runtime: RuntimeKind): boolean {
+    const account = (kind: 'openai' | 'anthropic') => (this.state.providers[kind].authMode ?? 'account') === 'account';
+    switch (runtime) {
+      case 'codex':
+        return this.state.runtimes.codex.available && !!this.state.accounts.openai.planEnabled;
+      case 'claude-code':
+        return this.state.runtimes.claudeCode.available;
+      case 'openai':
+        return account('openai')
+          ? this.state.runtimes.codex.available && !!this.state.accounts.openai.planEnabled
+          : this.state.providers.openai.status === 'ok';
+      case 'anthropic':
+        if (account('anthropic')) return this.state.accounts.anthropic.signedIn;
+        if (this.state.providers.anthropic.status === 'ok') return true;
+        return !this.state.providers.anthropic.hasKey && this.state.providers.anthropic.status !== 'error';
+      case 'xai':
+      case 'muse':
+        return this.state.providers[runtime].status === 'ok';
+      default: {
+        const unknown: never = runtime;
+        throw new Error(`Unknown runtime ${unknown}`);
+      }
+    }
+  }
+
+  /** Names a role and a skill scope from a description of the work. Uses a connected model when one is ready, and the local library otherwise. */
+  async suggestAgentRole(description: string): Promise<RoleDecision> {
+    const text = description.trim().replace(/\s+/g, ' ').slice(0, 2000);
+    if (text.length < 8) throw new Error('Describe the work in a sentence or two.');
+    const roles = this.state.roles.filter(role => !role.adHoc);
+    const installed = this.state.skills.filter(skill => skill.status === 'active' && !skill.ownerAgentId)
+      .map(skill => ({ key: skill.id, name: skill.name, description: skill.description }));
+    let catalog: { key: string; name: string; description: string }[] = [];
+    try { catalog = (await this.skills.getCatalog()).filter(entry => !entry.installedId).map(entry => ({ key: entry.key, name: entry.name, description: entry.description })); }
+    catch { /* offline or no sources: installed skills still count */ }
+    const skills = [...installed, ...catalog];
+    const input = { description: text, roles, skills };
+    const runtime = this.suggestionRuntime();
+    if (runtime) {
+      try {
+        const now = Date.now();
+        const probe: Bot = {
+          id: 'role-suggest', name: 'Relay', label: '', avatar: { shape: DEFAULT_AVATAR_SHAPE, color: 'blue' },
+          runtime, status: 'idle', unread: false, createdAt: now, lastActivityAt: now,
+        };
+        const decided = interpretRoleReply(await this.oneShot(probe, roleDecisionPrompt({ ...input, skills: skills.slice(0, 40) })), input);
+        if (decided) return decided;
+      } catch { /* the library decision below still names a role */ }
+    }
+    return decideRole(input);
+  }
 
   async detectRuntimes() {
     const [codex, claudeCode] = await Promise.all([detectCodex(), detectClaudeCode()]);

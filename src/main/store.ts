@@ -69,6 +69,8 @@ export function loadState(): AppState {
     // Runtime detection and account status are always read live, never trusted from disk.
     const state: AppState = { ...base, ...saved, tickets: [], runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
     state.projects = (state.projects ?? []).map(withProjectDefaults);
+    if (!['light', 'dark', 'system'].includes(state.settings.theme ?? 'dark')) state.settings.theme = 'dark';
+    if (typeof state.settings.fontFamily !== 'string' || state.settings.fontFamily.length > 100 || /[\x00-\x1f\x7f]/.test(state.settings.fontFamily)) state.settings.fontFamily = '';
     // Profiles from before onboarding existed already have their agents; don't walk them through it again.
     if (saved.settings?.onboarded === undefined && state.bots.length) state.settings.onboarded = true;
     // Legacy labels become ad-hoc templates without changing runtime, instructions, skills or permissions.

@@ -19,18 +19,22 @@ export function SidebarSection({ name, storageKey, action, children }: {
   };
 
   return (
-    <section className="sidebar__section" aria-label={name}>
+    <section className={'sidebar__section' + (collapsed ? ' is-collapsed' : '')} aria-label={name}>
       <div className="sidebar__section-header">
         <h2 className="sidebar__section-title">
           <button type="button" className="sidebar__section-toggle" aria-expanded={!collapsed} aria-controls={contentId}
             aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${name.toLowerCase()}`} onClick={toggle}>
-            <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+            <Icon name="chevron-down" size={12} />
             {name}
           </button>
         </h2>
         {action}
       </div>
-      <div id={contentId} className="sidebar__section-content" hidden={collapsed}>{children}</div>
+      <div id={contentId} className="sidebar__section-content" inert={collapsed}>
+        <div className="sidebar__section-clip">
+          <div className="sidebar__section-body">{children}</div>
+        </div>
+      </div>
     </section>
   );
 }

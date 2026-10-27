@@ -197,8 +197,8 @@ export function ProjectDocs({ project, folderMissing, menu }: { project: Project
   // Reload when the chosen folders change.
   const folders = projectModule(project, 'docs')?.folders?.join('\n');
   const load = useCallback(() => {
-    if (!folderMissing && !project.location) api().projectDocs(project.id).then(setDocs, e => setDocs(cleanError(e)));
-  }, [project.id, folderMissing, project.location, folders]);
+    if (!folderMissing) api().projectDocs(project.id).then(setDocs, e => setDocs(cleanError(e)));
+  }, [project.id, folderMissing, folders]);
   useEffect(() => { setDocs(null); setAll(false); load(); }, [load]);
   useEffect(() => { window.addEventListener('focus', load); return () => window.removeEventListener('focus', load); }, [load]);
 
@@ -208,7 +208,7 @@ export function ProjectDocs({ project, folderMissing, menu }: { project: Project
     <div className="settings-section">
       <ProjectSectionHeader title="Docs" menu={menu} meta={Array.isArray(docs) && <span className="text-tertiary project-todos__count">{docs.length}</span>} />
       <div className="settings-card">
-        {project.location ? <div className="settings-row text-tertiary">Remote project docs aren’t available here yet.</div> : folderMissing ? <div className="settings-row text-tertiary">Locate the project folder to read docs.</div> : docs === null && <div className="settings-row text-tertiary">Looking for docs…</div>}
+        {folderMissing ? <div className="settings-row text-tertiary">Locate the project folder to read docs.</div> : docs === null && <div className="settings-row text-tertiary">Looking for docs…</div>}
         {typeof docs === 'string' && <div className="settings-row"><span className="confirm-dialog__error">{docs}</span></div>}
         {Array.isArray(docs) && docs.length === 0 && <div className="settings-row text-tertiary">{folders ? 'No Markdown files in the chosen folders.' : 'No Markdown files in the project root or a docs folder.'} Choose docs folders from the module menu.</div>}
         {shown.map(doc => (

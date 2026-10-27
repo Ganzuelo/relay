@@ -138,9 +138,9 @@ app.whenReady().then(async()=>{
   for (const [tickets, notifications] of [[1,1],[12,34],[1,12],[12,1],[100,1],[1,100]]) {
     const metrics=await run(${page(`
       window.__badges(TICKET_COUNT,NOTIFICATION_COUNT);
-      await wait(()=>document.querySelectorAll('.sidebar__header .notification-badge').length===2);
+      await wait(()=>document.querySelectorAll('.sidebar__actions .notification-badge').length===2);
       await delay();
-      return [...document.querySelectorAll('.sidebar__header .notification-badge')].map(b=>{
+      return [...document.querySelectorAll('.sidebar__actions .notification-badge')].map(b=>{
         const r=b.getBoundingClientRect(),p=b.parentElement.getBoundingClientRect();
         return {text:b.textContent,top:r.top-p.top,right:p.right-r.right,height:r.height,padding:getComputedStyle(b).padding};
       });`)}.replace('TICKET_COUNT',tickets).replace('NOTIFICATION_COUNT',notifications));

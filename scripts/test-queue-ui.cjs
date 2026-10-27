@@ -97,7 +97,14 @@ async function main() {
   const state=()=>evaluate('window.relay.getState()');
   const agent=async()=>(await state()).bots.find(b=>b.id==='roles-test-agent');
   const press=async(key,extra={})=>evaluate('(()=>{const el=document.querySelector("[aria-label=Prompt]");const e=new KeyboardEvent("keydown",'+JSON.stringify({key,bubbles:true,cancelable:true,...extra})+');el.dispatchEvent(e);return e.defaultPrevented})()');
-  const rowButton=(index,text)=>evaluate(`(()=>{const row=document.querySelectorAll('.message-queue__list > li')[${index}];const button=[...row.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)});if(!button)throw Error('Missing queue action');button.click();})()`);
+  const rowButton=async(index,text)=>{
+    const ready=()=>evaluate(`(()=>{const row=document.querySelectorAll('.message-queue__list > li')[${index}];return !!row&&[...row.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(text)})})()`);
+    if(!await ready()){
+      await evaluate(`(()=>{const row=document.querySelectorAll('.message-queue__list > li')[${index}];const more=[...row.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||'').startsWith('More actions'));if(!more)throw Error('Missing more actions');more.click();})()`);
+      await wait(ready,'queue action '+text);
+    }
+    return evaluate(`(()=>{const row=document.querySelectorAll('.message-queue__list > li')[${index}];const button=[...row.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)});if(!button)throw Error('Missing queue action');button.click();})()`);
+  };
   const choose=id=>click('[data-reorder-key="'+id+'"] .bot-row');
   await choose('other-agent');
   assert.equal(await evaluate('document.querySelectorAll(".exchange-line__row").length'),1,'legacy asked run is one line');

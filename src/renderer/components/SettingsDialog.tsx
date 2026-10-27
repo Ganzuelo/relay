@@ -13,11 +13,13 @@ import { SkillBrowser } from './Skills';
 import { SandboxDebug } from './SandboxDebug';
 import { CaptureShortcutSetting } from './Tickets';
 import { SshSettings } from './SshConnections';
+import { FONT_OPTIONS } from '../lib/appearance';
 
-export type SettingsSection = 'general' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'ssh' | 'updates';
+export type SettingsSection = 'general' | 'appearance' | 'models' | 'extensions' | 'skills' | 'roles' | 'memory' | 'computer' | 'ssh' | 'updates';
 type Section = SettingsSection;
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: 'general', label: 'General', icon: 'gear' },
+  { id: 'appearance', label: 'Appearance', icon: 'display' },
   { id: 'models', label: 'Models', icon: 'cpu' },
   { id: 'extensions', label: 'Extensions', icon: 'plug' },
   { id: 'skills', label: 'Skills', icon: 'cube' },
@@ -59,6 +61,7 @@ export function SettingsDialog({ state, onClose, onChoosePrimary, onViewSkill, i
         ) : (
           <div className="settings__body" key={section}>
             {section === 'general' && <General state={state} onChoosePrimary={onChoosePrimary} />}
+            {section === 'appearance' && <Appearance state={state} />}
             {section === 'roles' && <RolesSettings state={state} />}
             {section === 'memory' && <MemorySettings state={state} />}
             {section === 'computer' && <Computer state={state} />}
@@ -167,10 +170,32 @@ function General({ state, onChoosePrimary }: { state: AppState; onChoosePrimary?
           </div>
         </div>
       </section>
+    </div>
+  );
+}
+
+function Appearance({ state }: { state: AppState }) {
+  const s = state.settings;
+  const knownFont = FONT_OPTIONS.some(f => f.value === (s.fontFamily ?? ''));
+  const [custom, setCustom] = useState(!knownFont);
+  const [family, setFamily] = useState(s.fontFamily ?? '');
+  const [error, setError] = useState('');
+  const saveFont = () => {
+    const value = family.trim();
+    if (!value) { setError('Enter the name of an installed font.'); return; }
+    setError('');
+    api().updateSettings({ fontFamily: value }).catch(() => setError('Could not save the font. Try again.'));
+  };
+  return (
+    <div className="settings__sections">
       <section className="settings-section">
-        <h3 className="settings-section__title">Appearance</h3>
+        <h3 className="settings-section__title">Theme</h3>
         <div className="settings-card">
-          <div className="settings-row"><span>Theme</span><Select ariaLabel="Theme" value="dark" options={[{ value: 'dark', label: 'Dark' }]} onChange={() => {}} /></div>
+          <div className="settings-row">
+            <span className="settings-row__stack"><span>Color mode</span><span className="text-secondary">System follows your computer’s appearance.</span></span>
+            <Select ariaLabel="Theme" value={s.theme ?? 'dark'} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'system', label: 'System' }]}
+              onChange={theme => api().updateSettings({ theme })} />
+          </div>
           <div className="settings-row"><span>Accent</span>
             <Select ariaLabel="Accent" value={s.accent} options={[{ value: 'bot', label: 'Agent color' }, { value: 'blue', label: 'Blue' }]} onChange={accent => api().updateSettings({ accent })} />
           </div>
@@ -178,6 +203,26 @@ function General({ state, onChoosePrimary }: { state: AppState; onChoosePrimary?
             <Toggle ariaLabel="Check Spelling While Typing" checked={s.spellcheck} onChange={spellcheck => api().updateSettings({ spellcheck })} />
           </div>
         </div>
+      </section>
+      <section className="settings-section">
+        <h3 className="settings-section__title">Font</h3>
+        <div className="settings-card">
+          <div className="settings-row">
+            <span className="settings-row__stack"><span>App font</span><span className="text-secondary">Applies to the interface and conversations. Code keeps its monospace font.</span></span>
+            <Select ariaLabel="App font" value={custom ? '__custom' : s.fontFamily ?? ''}
+              options={[...FONT_OPTIONS, { value: '__custom', label: 'Custom font…' }]}
+              onChange={value => { setCustom(value === '__custom'); setError(''); if (value !== '__custom') { setFamily(value); api().updateSettings({ fontFamily: value }); } }} />
+          </div>
+          {custom && <div className="settings-row appearance-font-row">
+            <label className="settings-row__stack" htmlFor="custom-font"><span>Font family</span><span className="text-secondary">Enter a font installed on this computer. Unavailable fonts use the system default.</span></label>
+            <div className="appearance-font-controls">
+              <input id="custom-font" className="field field--wide" aria-describedby={error ? 'font-error' : undefined} aria-invalid={!!error} value={family} maxLength={100} placeholder="e.g. Aptos" onChange={e => setFamily(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') saveFont(); }} />
+              <button className="pill-button pill-button--small" onClick={saveFont}>Apply</button>
+            </div>
+          </div>}
+        </div>
+        {error && <p id="font-error" className="text-danger" role="alert">{error}</p>}
+        <div className="appearance-preview"><span className="text-secondary">Font preview</span><p>The quick brown fox jumps over the lazy dog.</p><span>ABCDEFGHIJKLMNOPQRSTUVWXYZ · 0123456789</span></div>
       </section>
     </div>
   );

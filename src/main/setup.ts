@@ -1,5 +1,5 @@
-// Guided setup: a newly created agent interviews the user, then proposes its own role, instructions and skills
-// (propose_setup), which the user approves in one card. Only the runtime and model are chosen by the user up front.
+// Guided setup: a newly created agent that has no role yet interviews the user, then proposes its own role,
+// instructions and skills (propose_setup), which the user approves in one card. Creating an agent with a role skips this.
 import type { Bot } from '../shared/types';
 
 /** Relay tools the setup flow adds; runtimes allow them like the other Relay tools. */

@@ -858,7 +858,6 @@ function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStart
     <div className="composer-wrap">
       <input ref={picker} type="file" multiple accept={ATTACHMENT_ACCEPT} hidden aria-label="Choose attachments" onChange={e => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
       {dragging && dropTarget && createPortal(<div className="chat-drop-overlay" role="status"><div><Icon name="paperclip" size={32} /><strong>Drop files to attach</strong><span>Images, PDFs, and text files</span></div></div>, dropTarget)}
-      <MessageQueue bot={bot} agents={agents} />
       {error && <p role="alert" className="skills-tab__error">{error}</p>}
       {notice && <p role="status" className="attachment-status">{notice}</p>}
       {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
@@ -893,6 +892,8 @@ function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStart
           )}
         </div>
       )}
+      <div className="composer-stack">
+      <MessageQueue bot={bot} agents={agents} />
       <div className={'composer' + (text.includes('\n') || text.length > 80 ? ' is-expanded' : '')}>
         <button className="composer__plus" aria-label="Composer actions" onClick={e => setMenu(e.currentTarget)}><Icon name="plus" size={14} /></button>
         <div className="composer__field">
@@ -929,6 +930,7 @@ function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStart
             </>
           ) : null}
         </div>
+      </div>
       </div>
       {menu && (
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[

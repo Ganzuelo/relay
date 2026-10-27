@@ -177,6 +177,114 @@ function findDocs(root: string, folders?: string[]): ProjectDoc[] {
   return [...unique.values()].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_DOCS);
 }
 
+const DOC_WALK_LIMIT = 4000;
+const REMOTE_DOC_BYTES = 200_000;
+
+/** A project-relative Markdown path. Rejects anything that could leave the folder. */
+function cleanDocFile(input: string): string {
+  if (typeof input !== 'string' || !/\.md$/i.test(input)) throw new Error('Only Markdown files can be opened.');
+  const rel = input.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!rel || rel.length > 300 || /[\x00-\x1f]/.test(rel) || rel.startsWith('/') || /^[a-z]:/i.test(rel)
+    || rel.split('/').some(part => !part || part === '.' || part === '..')) throw new Error(`${input} isn't in this project any more.`);
+  return rel;
+}
+
+const byDocFolder = (a: { path: string }, b: { path: string }) => a.path === '.' ? -1 : b.path === '.' ? 1 : a.path.localeCompare(b.path);
+
+/** One read-only SSH script. `docs` prints path, mtime and title; `folders` prints each Markdown path. Links that leave the project are skipped. */
+function remoteMarkdownScript(folder: string, mode: 'docs' | 'folders', folders?: string[]): string {
+  const chosen = folders?.map(name => quote(name)).join(' ');
+  const usual = DOC_FOLDERS.map(name => quote(name)).join(' ');
+  const emit = mode === 'docs' ? 'emit "$f"' : 'print_path "$f"';
+  const scan = mode === 'folders'
+    ? "find -P . -mindepth 1 -maxdepth 5 \\( -type d \\( -name node_modules -o \\( -name '.*' ! -name .github \\) \\) \\) -prune -o -type f -iname '*.md' -print"
+    : chosen !== undefined
+      ? `for name in ${chosen}; do if [ "$name" = . ]; then walk . 0; elif [ -d "$name" ]; then walk "$name" 1; fi; done`
+      : `walk . 0; for name in ${usual}; do [ -d "$name" ] || continue; walk "$name" 1; done`;
+  return [
+    `cd -- ${quote(folder)} 2>/dev/null || exit 3`,
+    'root=$(pwd -P)',
+    'inside() { real=$(cd -- "$1" 2>/dev/null && pwd -P) || return 1; [ "$real" = "$root" ] && return 0; prefix="$root/"; [ "${real#"$prefix"}" != "$real" ]; }',
+    'md() { case "$1" in *.[Mm][Dd]) return 0;; *) return 1;; esac; }',
+    'print_path() { [ -f "$1" ] && [ ! -L "$1" ] || return 0; base=$(basename -- "$1"); md "$base" || return 0; dir=$(dirname -- "$1"); inside "$dir" || return 0; rel=${1#./}; printf \'%s\\n\' "$rel"; }',
+    'emit() {',
+    '  [ -f "$1" ] && [ ! -L "$1" ] || return 0',
+    '  base=$(basename -- "$1")',
+    '  md "$base" || return 0',
+    '  dir=$(dirname -- "$1")',
+    '  inside "$dir" || return 0',
+    '  rel=${1#./}',
+    '  if mtime=$(stat -c %Y "$1" 2>/dev/null); then :; elif mtime=$(stat -f %m "$1" 2>/dev/null); then :; else mtime=0; fi',
+    '  case "$mtime" in ""|*[!0-9]*) mtime=0;; esac',
+    '  title=$(head -c 4000 < "$1" 2>/dev/null | awk \'/^#[[:space:]]+/ { sub(/^#[[:space:]]+/, ""); sub(/[[:space:]]*#*[[:space:]]*$/, ""); gsub(/[[:cntrl:]]/, " "); print; exit }\')',
+    '  [ -n "$title" ] || title=$(printf \'%s\' "$base" | sed \'s/\\.[Mm][Dd]$//\')',
+    `  printf '%s${SEP}%s${SEP}%s\\n' "$rel" "$mtime" "$title"`,
+    '}',
+    'walk() {',
+    '  dir=$1; depth=$2',
+    '  inside "$dir" || return 0',
+    '  if [ "$depth" -eq 0 ]; then max=1; else max=4; fi',
+    "  find -P \"$dir\" -mindepth 1 -maxdepth \"$max\" \\( -type d \\( -name node_modules -o \\( -name '.*' ! -name .github \\) \\) \\) -prune -o -type f -iname '*.md' -print",
+    '}',
+    `scan() { ${scan}; }`,
+    `scan | head -n ${DOC_WALK_LIMIT} | while IFS= read -r f || [ -n "$f" ]; do ${emit}; done`,
+  ].join('\n');
+}
+
+/** Reads one Markdown file, refusing links and paths that resolve outside the project. */
+function remoteDocReadScript(folder: string, rel: string): string {
+  return [
+    `cd -- ${quote(folder)} 2>/dev/null || exit 3`,
+    'root=$(pwd -P)',
+    `rel=${quote(rel)}`,
+    'set -f; old=$IFS; IFS=/',
+    'for part in $rel; do [ -n "$part" ] && [ "$part" != . ] && [ "$part" != .. ] || exit 6; done',
+    'IFS=$old; set +f',
+    '[ -f "$rel" ] && [ ! -L "$rel" ] || exit 7',
+    'dir=$(dirname -- "$rel")',
+    'real=$(cd -- "$dir" 2>/dev/null && pwd -P) || exit 7',
+    '[ "$real" = "$root" ] || { prefix="$root/"; [ "${real#"$prefix"}" != "$real" ] || exit 7; }',
+    'bytes=$(wc -c < "$rel" | tr -d \'[:space:]\')',
+    `[ "$bytes" -le ${REMOTE_DOC_BYTES} ] || exit 8`,
+    'cat < "$rel"',
+  ].join('\n');
+}
+
+function parseRemoteDocs(out: string): ProjectDoc[] {
+  const found: ProjectDoc[] = [];
+  for (const line of out.split('\n')) {
+    if (!line) continue;
+    const first = line.indexOf(SEP);
+    const second = first < 0 ? -1 : line.indexOf(SEP, first + 1);
+    if (first <= 0 || second < 0) continue;
+    let docPath: string;
+    try { docPath = cleanDocFile(line.slice(0, first)); } catch { continue; }
+    const mtime = Number(line.slice(first + 1, second));
+    const title = line.slice(second + 1).trim();
+    found.push({ path: docPath, title: title || path.posix.basename(docPath).replace(/\.md$/i, ''), modifiedAt: Number.isFinite(mtime) ? mtime * 1000 : 0 });
+  }
+  return findDocsSort(found);
+}
+
+function findDocsSort(found: ProjectDoc[]): ProjectDoc[] {
+  const unique = new Map(found.map(doc => [doc.path, doc]));
+  return [...unique.values()].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_DOCS);
+}
+
+function parseRemoteDocFolders(out: string): { path: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const line of out.split('\n')) {
+    if (!line) continue;
+    let rel: string;
+    try { rel = cleanDocFile(line.trim()); } catch { continue; }
+    const slash = rel.lastIndexOf('/');
+    let dir: string;
+    try { dir = cleanDocFolder(slash === -1 ? '.' : rel.slice(0, slash)); } catch { continue; }
+    counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  return [...counts].map(([p, count]) => ({ path: p, count })).sort(byDocFolder).slice(0, 200);
+}
+
 const parseCommits = (out: string): GitCommit[] =>
   out.split('\n').filter(Boolean).map(line => { const [hash, subject, author, at] = line.split(SEP); return { hash, subject, author, at: Number(at) * 1000 }; });
 
@@ -473,21 +581,25 @@ export class ProjectService {
     return { changes: changes.slice(0, MAX_CHANGES), total: changes.length };
   }
 
-  /** Runs `script` after `remotePrelude` in the remote project's folder; only the overview gets "not a repository" back as output. */
-  private async remoteGit(projectId: string, script: string, exits: Record<number, string> = {}): Promise<string> {
+  /** One SSH command in the remote project's folder. Exit 3 means the folder is missing. */
+  private async remoteRun(projectId: string, script: string, exits: Record<number, string>, fallback: string) {
     const project = this.get(projectId);
     const server = this.host.state.mcpConnections.find(c => c.id === project.location?.connectionId)?.ssh;
     if (!server) throw new Error('The SSH connection for this project is unavailable.');
-    const result = await runSsh(server, { command: `${remotePrelude(project.path)}\n${script}`, timeoutMs: 25000 }, AbortSignal.timeout(30000));
-    if (result.exitCode === 0) {
-      if (script !== REMOTE_OVERVIEW && result.stdout.startsWith(`${MARK}norepo`)) throw new Error('This server folder isn’t a Git repository.');
-      return result.stdout;
-    }
+    const result = await runSsh(server, { command: script, timeoutMs: 25000 }, AbortSignal.timeout(30000));
+    if (result.exitCode === 0) return result;
     if (result.exitCode === 3) throw new Error(`The folder ${project.path} wasn’t found on the server.`);
-    const known = result.exitCode === null ? undefined : exits[result.exitCode] ?? REMOTE_EXIT[result.exitCode];
+    const known = result.exitCode === null ? undefined : exits[result.exitCode];
     if (known) throw new Error(known);
     if (isUnknownHostKey(result.stderr)) throw new Error('Relay hasn’t confirmed this server’s fingerprint yet. Use Test connection in Edit project.');
-    throw new Error(result.stderr.trim().slice(0, 400) || 'Could not read Git on the SSH server.');
+    throw new Error(result.stderr.trim().slice(0, 400) || fallback);
+  }
+
+  /** Runs `script` after `remotePrelude` in the remote project's folder; only the overview gets "not a repository" back as output. */
+  private async remoteGit(projectId: string, script: string, exits: Record<number, string> = {}): Promise<string> {
+    const result = await this.remoteRun(projectId, `${remotePrelude(this.get(projectId).path)}\n${script}`, { ...REMOTE_EXIT, ...exits }, 'Could not read Git on the SSH server.');
+    if (script !== REMOTE_OVERVIEW && result.stdout.startsWith(`${MARK}norepo`)) throw new Error('This server folder isn’t a Git repository.');
+    return result.stdout;
   }
 
   private async remoteGitOverview(projectId: string): Promise<ProjectGit> {
@@ -509,15 +621,26 @@ export class ProjectService {
       recent: parseCommits((s.recent ?? []).join('\n')), ...(remote ? { remote } : {}) };
   }
 
-  docs(projectId: string): ProjectDoc[] {
+  /** Markdown in the chosen folders, or the usual docs folders. A remote project is read with one SSH command. */
+  async docs(projectId: string): Promise<ProjectDoc[]> {
     const project = this.get(projectId);
-    if (project.location) return [];
     const folders = projectModule(project, 'docs')?.folders?.map(cleanDocFolder);
+    if (project.location) {
+      const result = await this.remoteRun(projectId, remoteMarkdownScript(project.path, 'docs', folders), {}, 'Could not read docs on the SSH server.');
+      if (result.truncated) throw new Error('The server sent more docs than Relay can show at once.');
+      return parseRemoteDocs(result.stdout);
+    }
     return isFolder(project.path) ? findDocs(project.path, folders) : [];
   }
 
   /** Folders that hold Markdown, for choosing the Docs module's folders: project-relative, with how many files each holds directly. */
-  docFolders(projectId: string): { path: string; count: number }[] {
+  async docFolders(projectId: string): Promise<{ path: string; count: number }[]> {
+    const project = this.get(projectId);
+    if (project.location) {
+      const result = await this.remoteRun(projectId, remoteMarkdownScript(project.path, 'folders'), {}, 'Could not read docs on the SSH server.');
+      if (result.truncated) throw new Error('The server sent more docs than Relay can show at once.');
+      return parseRemoteDocFolders(result.stdout);
+    }
     const root = this.localPath(projectId);
     const counts = new Map<string, number>();
     let budget = 4000;
@@ -533,7 +656,25 @@ export class ProjectService {
       }
     };
     visit(root, 0);
-    return [...counts].map(([p, count]) => ({ path: p, count })).sort((a, b) => a.path === '.' ? -1 : b.path === '.' ? 1 : a.path.localeCompare(b.path)).slice(0, 200);
+    return [...counts].map(([p, count]) => ({ path: p, count })).sort(byDocFolder).slice(0, 200);
+  }
+
+  /** A local path the default app can open. Remote docs are copied here; the server path is never opened. */
+  async openDoc(projectId: string, rel: string): Promise<string> {
+    if (!this.get(projectId).location) return this.docPath(projectId, rel);
+    const safe = cleanDocFile(rel);
+    const result = await this.remoteRun(projectId, remoteDocReadScript(this.get(projectId).path, safe), {
+      6: `${rel} isn't in this project any more.`,
+      7: `${rel} isn't in this project any more.`,
+      8: 'This doc is too large to open from the server.',
+    }, 'Could not read that doc on the SSH server.');
+    if (result.truncated) throw new Error('This doc is too large to open from the server.');
+    const dir = path.join(os.tmpdir(), 'relay-remote-docs');
+    fs.mkdirSync(dir, { recursive: true });
+    const base = path.posix.basename(safe).replace(/[^\w.-]+/g, '_').slice(0, 80);
+    const file = path.join(dir, `${createHash('sha256').update(`${projectId}\0${safe}`).digest('hex').slice(0, 20)}-${base}`);
+    fs.writeFileSync(file, result.stdout);
+    return file;
   }
 
   /** The absolute path of one of the project's Markdown files; refuses anything outside the folder. */

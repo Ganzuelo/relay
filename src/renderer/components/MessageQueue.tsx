@@ -3,10 +3,12 @@ import type { Bot, QueueCommand, QueuedMessage } from '../../shared/types';
 import { mentionedAgents, mentionSegments } from '../../shared/mentions';
 import { api, Icon } from '../lib/ui';
 import { Attachments } from './Attachments';
+import { Menu, type MenuItem } from './Menu';
 
 /** Separate inline editor: the composer draft is never borrowed to edit a queued item. */
 export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
   const [editor, setEditor] = useState<{ item: QueuedMessage; token: string; text: string } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const [error, setError] = useState('');
   const pending = useRef(false);
   const hold = useRef<{ id: string; token: string } | null>(null);
@@ -25,6 +27,7 @@ export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
   };
   const edit = async (item: QueuedMessage) => {
     if (pending.current || editor) return;
+    setMenu(null);
     pending.current = true;
     const h = { id: item.id, token: crypto.randomUUID() };
     const ok = await command({ action: 'hold', ...h });
@@ -44,51 +47,66 @@ export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
   };
   const queue = bot.queue ?? [];
   if (!queue.length && !error) return null;
+  const held = bot.queuePaused ? `Queue paused: ${bot.queuePaused.reason}` : bot.queueEditing && !editor ? 'Queue held for editing' : '';
   return <section className="message-queue" aria-label="Queued messages">
-    <div className="message-queue__header">
-      <span role="status" aria-live="polite">{bot.queuePaused ? `Queue paused: ${bot.queuePaused.reason}` : bot.queueEditing ? 'Queue held for editing' : `${queue.length} queued`}</span>
+    {held && <div className="message-queue__status"><span role="status" aria-live="polite">{held}</span>
       {bot.queuePaused && <button className="text-button" disabled={!!editor} onClick={() => void command({ action: 'resume' })}>Resume</button>}
-      <button className="text-button" disabled={!!editor} onClick={() => {
-        if (queue.length < 3 || window.confirm(`Delete all ${queue.length} queued messages?`)) void command({ action: 'clear' });
-      }}>Clear all</button>
-    </div>
+    </div>}
     {error && <p role="alert">{error}</p>}
     <ol className="message-queue__list">
-      {queue.map((item, index) => <li key={item.id} tabIndex={0} aria-label={`Queued message ${index + 1}: ${item.text.slice(0, 120)}`} onKeyDown={e => {
-        if (e.target !== e.currentTarget || editor || e.nativeEvent.isComposing) return;
-        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-          e.preventDefault(); const to = index + (e.key === 'ArrowUp' ? -1 : 1);
-          if (to >= 0 && to < queue.length) void command({ action: 'move', id: item.id, index: to });
-        } else if (e.key === 'Enter') { e.preventDefault(); void edit(item); }
-        else if (e.key === 'Delete') { e.preventDefault(); void command({ action: 'delete', id: item.id }); }
-        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault(); const sibling = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
-          (sibling as HTMLElement | null)?.focus();
-        }
-      }}>
-        {!!item.attachments?.length && <Attachments files={item.attachments} />}
-        {editor?.item.id === item.id ? <div className="message-queue__editor">
-          <textarea autoFocus aria-label="Edit queued message" maxLength={16000} value={editor.text} onChange={e => {
-            const text = e.target.value; localStorage.setItem(`relay-queue-edit:${item.id}`, text); setEditor({ ...editor, text });
-          }} />
-          <button className="pill-button" onClick={() => void finish(true)}>Save</button>
-          <button className="pill-button" onClick={() => void finish(false)}>Cancel</button>
-        </div> : <>
-          <span className="message-queue__text" title={item.text}>{mentionSegments(item.text, item.mentions).map((segment, i) => segment.agent ? <span key={i} className="composer__mention">{segment.text}</span> : segment.text)}</span>
-          {item.mentions.length > 0 && <small>{item.mentions.map(m => '@' + (agents.find(a => a.id === m.id)?.name ?? m.name)).join(', ')}</small>}
-          {(item.error || item.sessionId !== bot.activeSessionId) && <small>{item.error || 'The task changed'}. Queued in {bot.sessions?.find(s => s.id === item.sessionId)?.title ?? 'an earlier task'}
-            <button className="text-button" disabled={!!editor} onClick={() => void command({ action: 'rebind', id: item.id })}>Send to this task</button>
-          </small>}
-          <div className="message-queue__actions">
-            <button disabled={!!editor} onClick={() => void edit(item)}>Edit</button>
-            <button disabled={!!editor} onClick={() => void command({ action: 'delete', id: item.id })}>Delete</button>
-            <button aria-label={`Move queued message ${index + 1} up`} disabled={!!editor || index === 0} onClick={() => void command({ action: 'move', id: item.id, index: index - 1 })}><Icon name="arrow-up" size={12} /></button>
-            <button aria-label={`Move queued message ${index + 1} down`} disabled={!!editor || index === queue.length - 1} onClick={() => void command({ action: 'move', id: item.id, index: index + 1 })}><span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><Icon name="arrow-up" size={12} /></span></button>
-            <button disabled={!!editor || index === 0} onClick={() => void command({ action: 'move', id: item.id, index: 0 })}>Run next</button>
-            <button disabled={!!editor || !!bot.queueEditing} title="Stop the current turn and send this message in the same task" onClick={() => void command({ action: 'send-now', id: item.id })}>Send now</button>
-          </div>
-        </>}
-      </li>)}
+      {queue.map((item, index) => {
+        const draft = editor?.item.id === item.id ? editor : null;
+        const drifted = !!(item.error || item.sessionId !== bot.activeSessionId);
+        const busy = !!editor || !!bot.queueEditing;
+        const items: MenuItem[] = [
+          { icon: 'pencil', label: 'Edit', onSelect: () => void edit(item) },
+          { icon: 'arrow-up', label: 'Move up', disabled: index === 0, onSelect: () => void command({ action: 'move', id: item.id, index: index - 1 }) },
+          { icon: 'arrow-down', label: 'Move down', disabled: index === queue.length - 1, onSelect: () => void command({ action: 'move', id: item.id, index: index + 1 }) },
+          { icon: 'arrow-up', label: 'Run next', disabled: index === 0, onSelect: () => void command({ action: 'move', id: item.id, index: 0 }) },
+          ...(drifted ? [{ icon: 'arrow-right' as const, label: 'Send to this task', onSelect: () => void command({ action: 'rebind', id: item.id }) }] : []),
+          ...(queue.length > 1 ? [{ separator: true as const }, { icon: 'trash' as const, label: 'Clear all', danger: true, onSelect: () => {
+            if (queue.length < 3 || window.confirm(`Delete all ${queue.length} queued messages?`)) void command({ action: 'clear' });
+          } }] : []),
+        ];
+        return <li key={item.id} className={'message-queue__row' + (draft ? ' is-editing' : '')} tabIndex={0} aria-label={`Queued message ${index + 1}: ${item.text.slice(0, 120)}`} onKeyDown={e => {
+          if (e.target !== e.currentTarget || editor || e.nativeEvent.isComposing) return;
+          if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault(); const to = index + (e.key === 'ArrowUp' ? -1 : 1);
+            if (to >= 0 && to < queue.length) void command({ action: 'move', id: item.id, index: to });
+          } else if (e.key === 'Enter') { e.preventDefault(); void edit(item); }
+          else if (e.key === 'Delete') { e.preventDefault(); void command({ action: 'delete', id: item.id }); }
+          else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault(); const sibling = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+            (sibling as HTMLElement | null)?.focus();
+          }
+        }}>
+          {!!item.attachments?.length && <Attachments files={item.attachments} />}
+          {draft ? <div className="message-queue__editor">
+            <textarea autoFocus aria-label="Edit queued message" maxLength={16000} value={draft.text} onChange={e => {
+              const text = e.target.value; localStorage.setItem(`relay-queue-edit:${item.id}`, text); setEditor({ ...draft, text });
+            }} />
+            <div className="message-queue__editor-actions">
+              <button className="text-button" onClick={() => void finish(false)}>Cancel</button>
+              <button className="text-button" onClick={() => void finish(true)}>Save</button>
+            </div>
+          </div> : <>
+            <span className="message-queue__mark"><Icon name="list" size={15} /></span>
+            <span className="message-queue__body">
+              <span className="message-queue__text" title={item.text}>{mentionSegments(item.text, item.mentions).map((segment, i) => segment.agent ? <span key={i} className="composer__mention">{segment.text}</span> : segment.text)}</span>
+              {drifted && <small>{item.error || 'The task changed'}. Queued in {bot.sessions?.find(s => s.id === item.sessionId)?.title ?? 'an earlier task'}</small>}
+            </span>
+            <div className="message-queue__actions">
+              <button className="message-queue__steer" disabled={busy} title="Stop the current turn and send this message now" onClick={() => void command({ action: 'send-now', id: item.id })}><Icon name="arrow-right" size={14} /><span>Steer</span></button>
+              <button className="message-queue__icon" aria-label={`Delete queued message ${index + 1}`} title="Delete" disabled={busy} onClick={() => void command({ action: 'delete', id: item.id })}><Icon name="trash" size={15} /></button>
+              <button className="message-queue__icon" aria-label={`More actions for queued message ${index + 1}`} title="More" disabled={busy} onClick={e => {
+                const anchor = e.currentTarget;
+                setMenu(current => current?.id === item.id ? null : { id: item.id, anchor });
+              }}><Icon name="ellipsis" size={15} /></button>
+            </div>
+            {menu?.id === item.id && <Menu anchor={menu.anchor} placement="above-start" className="context-menu" width={200} items={items} onClose={() => setMenu(null)} />}
+          </>}
+        </li>;
+      })}
     </ol>
   </section>;
 }

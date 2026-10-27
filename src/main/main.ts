@@ -82,15 +82,15 @@ function ensureStartMenuShortcut() {
 const TITLE_BAR_HEIGHT = 51;
 function chromeOptions(): Electron.BrowserWindowConstructorOptions {
   if (process.platform === 'darwin') return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } };
-  if (process.platform === 'win32') return { titleBarStyle: 'hidden', titleBarOverlay: { color: '#121212', symbolColor: '#ffffff', height: TITLE_BAR_HEIGHT } };
+  if (process.platform === 'win32') return { titleBarStyle: 'hidden', titleBarOverlay: { color: nativeTheme.shouldUseDarkColors ? '#121212' : '#ffffff', symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#202024', height: TITLE_BAR_HEIGHT } };
   return {};
 }
 
 function createWindow() {
-  nativeTheme.themeSource = 'dark';
+  nativeTheme.themeSource = coordinator.state.settings.theme ?? 'dark';
   win = new BrowserWindow({
     width: 1055, height: 770, useContentSize: true, minWidth: 720, minHeight: 520,
-    backgroundColor: '#121212',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#121212' : '#ffffff',
     title: 'Relay',
     icon: ICON,
     autoHideMenuBar: true,
@@ -135,6 +135,7 @@ function registerIpc() {
   handle('deleteRole', id => coordinator.deleteRole(id));
   handle('saveRole', (input, id) => coordinator.saveRole(input, id));
   handle('assignRole', (botId, roleId) => coordinator.assignRole(botId, roleId));
+  handle('suggestAgentRole', description => coordinator.suggestAgentRole(description));
   handle('createBot', init => coordinator.createBot(init));
   handle('updateBot', (id, patch) => coordinator.updateBot(id, patch));
   handle('deleteBot', id => coordinator.deleteBot(id));
@@ -169,10 +170,13 @@ function registerIpc() {
   handle('updateSettings', patch => {
     if (patch?.captureShortcut !== undefined) setCaptureShortcut(patch.captureShortcut);
     coordinator.updateSettings(patch);
+    if (patch?.theme !== undefined) nativeTheme.themeSource = coordinator.state.settings.theme ?? 'dark';
   });
   handle('setTitleBarColor', color => {
     if (process.platform !== 'win32' || !win || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return;
-    win.setTitleBarOverlay({ color, symbolColor: '#ffffff', height: TITLE_BAR_HEIGHT });
+    const brightness = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+    const light = brightness[0] * .299 + brightness[1] * .587 + brightness[2] * .114 > 140;
+    win.setTitleBarOverlay({ color, symbolColor: light ? '#202024' : '#ffffff', height: TITLE_BAR_HEIGHT });
   });
   handle('chooseDirectory', async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'] });
@@ -213,7 +217,7 @@ function registerIpc() {
   handle('projectDocs', id => coordinator.projects.docs(id));
   handle('projectDocFolders', id => coordinator.projects.docFolders(id));
   handle('openProjectDoc', async (id, rel) => {
-    const error = await shell.openPath(coordinator.projects.docPath(id, rel));
+    const error = await shell.openPath(await coordinator.projects.openDoc(id, rel));
     if (error) throw new Error(error);
   });
   handle('trustRepository', folder => trustRepository(folder));

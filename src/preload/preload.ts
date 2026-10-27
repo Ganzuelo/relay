@@ -28,6 +28,7 @@ const api: RelayApi = {
   deleteRole: call('deleteRole') as RelayApi['deleteRole'],
   saveRole: call('saveRole') as RelayApi['saveRole'],
   assignRole: call('assignRole') as RelayApi['assignRole'],
+  suggestAgentRole: call('suggestAgentRole') as RelayApi['suggestAgentRole'],
   getState: call('getState') as RelayApi['getState'],
   createBot: call('createBot') as RelayApi['createBot'],
   updateBot: call('updateBot') as RelayApi['updateBot'],

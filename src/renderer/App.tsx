@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project, RuntimeKind } from '../shared/types';
 import { api } from './lib/ui';
 import { useAppState } from './lib/useAppState';
+import { useAppearance } from './lib/appearance';
 import { playChime } from './lib/sound';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -23,6 +24,7 @@ type Overlay = { kind: 'settings'; section?: SettingsSection } | { kind: 'search
 
 export function App() {
   const state = useAppState();
+  useAppearance(state?.settings);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newChat, setNewChat] = useState(false);
   // The new-agent stepper, opened from the sidebar's + or the new-chat view; holds any name typed there.
@@ -64,12 +66,14 @@ export function App() {
       const top = scrims[scrims.length - 1];
       const m = top && getComputedStyle(top).backgroundColor.match(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/);
       const a = m ? Number(m[4] ?? 1) : 0;
-      const ch = (i: number) => Math.round(0x12 * (1 - a) + (m ? Number(m[i]) : 0) * a).toString(16).padStart(2, '0');
+      const base = getComputedStyle(document.documentElement).backgroundColor.match(/[\d.]+/g) ?? ['18', '18', '18'];
+      const ch = (i: number) => Math.round(Number(base[i - 1]) * (1 - a) + (m ? Number(m[i]) : 0) * a).toString(16).padStart(2, '0');
       const color = `#${ch(1)}${ch(2)}${ch(3)}`;
       if (color !== last) { last = color; api().setTitleBarColor(color); }
     };
     const observer = new MutationObserver(sync);
     observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     sync();
     return () => observer.disconnect();
   }, []);
@@ -116,7 +120,7 @@ export function App() {
     return () => document.removeEventListener('keydown', key);
   }, [openCapture]);
 
-  if (!state) return <div className="app app--loading" />;
+  if (!state) return <LoadingScreen />;
 
   // First run: the whole window walks the user through creating their first agent.
   if (!state.settings.onboarded && state.bots.length === 0) {
@@ -172,6 +176,25 @@ export function App() {
       {skillView && <SkillViewer state={state} skillId={skillView.id} botId={skillView.botId} onClose={() => setSkillView(null)} />}
       {capture && <QuickCapture state={state} projectId={capture.projectId} onClose={() => setCapture(null)} />}
       {primaryDialog && <PrimaryAgentDialog state={state} mode={primaryDialog} onClose={() => setPrimaryDialog(null)} onOpenBot={openBot} />}
+    </div>
+  );
+}
+
+/** The app icon, with a pulse traveling its connector, shown until the first snapshot arrives. */
+function LoadingScreen() {
+  return (
+    <div className="app app--loading" role="status" aria-label="Loading Relay">
+      <div className="titlebar" aria-hidden />
+      <div className="app-loading__tile">
+        <svg className="app-loading__mark" viewBox="0 0 24 24" aria-hidden="true">
+          <g fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+            <rect className="app-loading__node app-loading__node--from" width="8" height="8" x="3" y="3" rx="2" />
+            <path className="app-loading__wire" d="M7 11v4a2 2 0 0 0 2 2h4" />
+            <rect className="app-loading__node app-loading__node--to" width="8" height="8" x="13" y="13" rx="2" />
+          </g>
+          <path className="app-loading__signal" pathLength={1} d="M7 11v4a2 2 0 0 0 2 2h4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" />
+        </svg>
+      </div>
     </div>
   );
 }

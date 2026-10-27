@@ -59,7 +59,7 @@ export function ModuleMenu({ project, modules, index, onChange }: { project: Pro
   const info = MODULE_INFO[module.kind];
   const replace = (next: ProjectModule) => onChange(modules.map((m, i) => i === index ? next : m));
   const move = (to: number) => { const next = [...modules]; next.splice(index, 1); next.splice(to, 0, module); onChange(next); };
-  const settings: MenuItem[] = module.kind === 'docs' ? [{ icon: 'folder-open', label: 'Choose folders…', sub: module.folders ? module.folders.join(', ') : 'Usual docs folders', disabled: !!project.location, hint: project.location ? 'Remote project docs aren’t available yet' : undefined, onSelect: () => setChoosingFolders(true) }]
+  const settings: MenuItem[] = module.kind === 'docs' ? [{ icon: 'folder-open', label: 'Choose folders…', sub: module.folders ? module.folders.join(', ') : 'Usual docs folders', onSelect: () => setChoosingFolders(true) }]
     : module.kind === 'tickets' ? [module.private
       ? { icon: 'users', label: 'Share with agents', sub: 'Agents can list, update and be assigned tickets', onSelect: () => replace({ kind: 'tickets' }) }
       : { icon: 'lock', label: 'Make private', sub: 'Only you see this board; agents can’t list or change it', onSelect: () => replace({ kind: 'tickets', private: true }) }]

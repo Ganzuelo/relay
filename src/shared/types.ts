@@ -135,6 +135,29 @@ export interface RoleTemplate {
 }
 export type RoleInput = Omit<RoleTemplate, 'id' | 'builtIn' | 'adHoc'>;
 
+export interface RoleSkillChoice {
+  key: string;
+  name: string;
+  description: string;
+  reason: string;
+}
+/** Role name and skill scope proposed while creating an agent. */
+export interface RoleDecision {
+  title: string;
+  instructions: string;
+  permissions: PermissionMode;
+  /** Set when an existing role already fits and should be reused. */
+  matchedRoleId?: string;
+  /** 'model' when a connected runtime named it; 'library' when existing roles and skills were enough. */
+  source: 'model' | 'library';
+  skills: RoleSkillChoice[];
+}
+export interface RoleDecisionRequest {
+  description: string;
+  roles: Pick<RoleTemplate, 'id' | 'title' | 'instructions' | 'permissions' | 'defaultSkills'>[];
+  skills: { key: string; name: string; description: string }[];
+}
+
 export interface TaskCheckpoint {
   objective: string;
   decisions: string;
@@ -610,6 +633,9 @@ export interface Settings {
   /** Agents may answer with interactive views (charts, calculators, explorable diagrams). */
   intelligentUi: boolean;
   accent: 'bot' | 'blue';
+  theme?: 'light' | 'dark' | 'system';
+  /** Empty uses the system font; otherwise a locally installed font family. */
+  fontFamily?: string;
   spellcheck: boolean;
   userName: string;
   /** Organization or company shown under the name in the sidebar footer. */
@@ -809,6 +835,8 @@ export interface RelayApi {
   deleteRole(roleId: string): Promise<void>;
   saveRole(input: RoleInput, id?: string): Promise<RoleTemplate>;
   assignRole(botId: string, roleId: string | null): Promise<Bot>;
+  /** Names a role and chooses its skill scope from a short description of the work. */
+  suggestAgentRole(description: string): Promise<RoleDecision>;
   getState(): Promise<AppState>;
   createBot(init?: NewAgentInit): Promise<Bot>;
   updateBot(botId: string, patch: Partial<Omit<Bot, 'id' | 'createdAt'>>): Promise<Bot>;

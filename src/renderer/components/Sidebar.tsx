@@ -117,19 +117,6 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
 
   return (
     <aside className="sidebar">
-      <div className="sidebar__header">
-        <button className={'icon-button icon-button--ghost' + (adding ? ' is-active' : '')} aria-label="Add" title="Add" aria-haspopup="menu" aria-expanded={!!adding}
-          onClick={e => setAdding(adding ? null : e.currentTarget)}><Icon name="plus" size={18} /></button>
-        <TicketsButton state={state} selected={ticketsSelected} onOpen={onOpenTickets} />
-        <NotificationBell state={state} onOpenBot={onSelect} />
-        <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
-      </div>
-      {adding && <Menu anchor={adding} placement="below-start" onClose={() => setAdding(null)} items={[
-        { icon: 'bot', label: 'New agent', onSelect: onNewAgent },
-        { icon: 'board', label: 'New ticket', onSelect: onNewTicket },
-        { icon: 'folder', label: 'New project', onSelect: () => setNewProject(true) },
-      ]} />}
-      {newProject && <NewProjectDialog connections={state.sshConnections} onClose={() => setNewProject(false)} onCreated={id => { setNewProject(false); onOpenProject(id); }} />}
       <div className="sidebar__list">
         {pinnedBots.length > 0 && (
           <div className="pin-grid" role="group" aria-label="Pinned agents">
@@ -156,6 +143,13 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
             })}
           </div>
         )}
+        <div className="sidebar__actions">
+          <button className={'icon-button icon-button--ghost' + (adding ? ' is-active' : '')} aria-label="Add" title="Add" aria-haspopup="menu" aria-expanded={!!adding}
+            onClick={e => setAdding(adding ? null : e.currentTarget)}><Icon name="plus" size={18} /></button>
+          <TicketsButton state={state} selected={ticketsSelected} onOpen={onOpenTickets} />
+          <NotificationBell state={state} onOpenBot={onSelect} />
+          <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
+        </div>
         <SidebarSection name="Agents" storageKey="relay.sidebar.agents.collapsed" action={
           <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="New agent" title="New agent" onClick={onNewAgent}><Icon name="plus" size={16} /></button>
         }>
@@ -206,6 +200,12 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
         </SidebarSection>
         <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
       </div>
+      {adding && <Menu anchor={adding} placement="below-start" onClose={() => setAdding(null)} items={[
+        { icon: 'bot', label: 'New agent', onSelect: onNewAgent },
+        { icon: 'board', label: 'New ticket', onSelect: onNewTicket },
+        { icon: 'folder', label: 'New project', onSelect: () => setNewProject(true) },
+      ]} />}
+      {newProject && <NewProjectDialog connections={state.sshConnections} onClose={() => setNewProject(false)} onCreated={id => { setNewProject(false); onOpenProject(id); }} />}
       <div className="sidebar__footer">
         <div className="account-button">
           <UserAvatar settings={state.settings} size={36} />

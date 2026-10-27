@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppState, AvatarColor, AvatarSpec, RuntimeKind } from '../../shared/types';
+import type { AppState, AvatarColor, AvatarSpec, RoleDecision, RoleSkillChoice, RuntimeKind } from '../../shared/types';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, RUNTIME_INFO } from '../../shared/types';
+import { roleTitleKey } from '../../shared/roles';
 import type { MotionState } from '../lib/avatarMotion';
 import { api, Avatar, Icon, inkColor } from '../lib/ui';
 import { runtimeReady } from './DetailsPanel';
 import { ModelSelect } from './ModelSelect';
 
-/** The agent creation stepper. 'first-run' is the full-window walkthrough for the user's first agent; 'new-agent'
- * (the + menu) asks only what the agent can't decide for itself: who it is, and which runtime and model it runs on. */
+/** The agent creation stepper. 'first-run' is the full-window walkthrough for the user's first agent. 'new-agent'
+ * (the + menu) asks for a name and look, a role, and which runtime and model it runs on. */
 
 const FIRST_RUN_STEPS = ['name', 'look', 'role', 'runtime', 'ready'] as const;
-const NEW_AGENT_STEPS = ['identity', 'model'] as const;
+const NEW_AGENT_STEPS = ['identity', 'role', 'model'] as const;
+type RoleView = 'choose' | 'describe' | 'review';
+interface DraftSkill extends RoleSkillChoice { selected: boolean }
+interface RoleDraft extends Omit<RoleDecision, 'skills'> { skills: DraftSkill[] }
 type Step = (typeof FIRST_RUN_STEPS)[number] | (typeof NEW_AGENT_STEPS)[number];
 /** Same order the coordinator uses, so the preview shows the color the agent would get anyway. */
 const COLOR_ORDER: AvatarColor[] = ['blue', 'orange', 'green', 'violet', 'cyan', 'red', 'magenta', 'yellow', 'brown'];
@@ -33,6 +37,11 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
   const [avatar, setAvatar] = useState<AvatarSpec>(() => ({ shape: DEFAULT_AVATAR_SHAPE,
     color: COLOR_ORDER.find(c => !state.bots.some(b => b.avatar.color === c)) ?? 'blue' }));
   const [roleId, setRoleId] = useState<string | null>(null);
+  const [roleView, setRoleView] = useState<RoleView>('choose');
+  const [work, setWork] = useState('');
+  const [draft, setDraft] = useState<RoleDraft | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const decideToken = useRef(0);
   const [runtime, setRuntime] = useState<RuntimeKind | null>(null);
   const [model, setModel] = useState<string | undefined>();
   const [cwd, setCwd] = useState<string | null>(null);
@@ -47,7 +56,9 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
   // Until the user picks, follow the role's preference, then the first runtime that is ready to go.
   const suggested = role?.preferredRuntime ?? RUNTIME_ORDER.find(k => runtimeReady(state, k).ok) ?? 'claude-code';
   const chosenRuntime = runtime ?? suggested;
-  const canContinue = (step !== 'name' && step !== 'identity') || name.trim().length > 0;
+  const roleReady = step !== 'role' || !newAgent || roleView === 'choose'
+    || (roleView === 'review' ? !!draft?.title.trim() : work.trim().length >= 8 && !deciding);
+  const canContinue = ((step !== 'name' && step !== 'identity') || name.trim().length > 0) && roleReady;
   const lastStep = step === STEPS[STEPS.length - 1];
 
   // The agent reacts while it's being named, and celebrates at the end.
@@ -56,15 +67,72 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
     const t = setTimeout(() => setTyping(false), 700);
     return () => clearTimeout(t);
   }, [typing, name]);
-  const motion: MotionState = step === 'ready' || creating ? 'finished' : typing ? 'streaming' : 'idle';
+  const motion: MotionState = step === 'ready' || creating ? 'finished' : typing || deciding ? 'streaming' : 'idle';
 
   const go = (delta: number) => { setError(''); setStep(STEPS[Math.min(Math.max(index + delta, 0), STEPS.length - 1)]); };
-  const next = () => { if (canContinue) go(1); };
+  const decide = async () => {
+    const token = ++decideToken.current;
+    setDeciding(true); setError('');
+    try {
+      const decision = await api().suggestAgentRole(work.trim());
+      if (token !== decideToken.current) return;
+      setDraft({ ...decision, skills: decision.skills.map(skill => ({ ...skill, selected: true })) });
+      setRoleView('review');
+    } catch (e) {
+      if (token === decideToken.current) setError((e as Error).message);
+    } finally {
+      if (token === decideToken.current) setDeciding(false);
+    }
+  };
+  const next = () => {
+    if (!canContinue || deciding) return;
+    if (newAgent && step === 'role' && roleView === 'describe') { void decide(); return; }
+    go(1);
+  };
+  const back = () => {
+    setError('');
+    if (deciding) { decideToken.current++; setDeciding(false); }
+    if (newAgent && step === 'role' && roleView === 'review') { setRoleView('describe'); return; }
+    if (newAgent && step === 'role' && roleView === 'describe') { setRoleView('choose'); return; }
+    go(-1);
+  };
+  /** A confirmed "help me decide" draft becomes a saved role. A matching title reuses the role you already have. */
+  const resolveRole = async (): Promise<{ roleId?: string; extras: DraftSkill[]; instructions?: string }> => {
+    if (!(newAgent && roleView === 'review' && draft)) return { roleId: roleId ?? undefined, extras: [] };
+    const title = draft.title.trim();
+    if (!title) throw new Error('Give the role a name.');
+    const existing = state.roles.find(role => roleTitleKey(role.title) === roleTitleKey(title));
+    const locked = new Set(existing?.defaultSkills ?? []);
+    const selected = draft.skills.filter(skill => skill.selected || locked.has(skill.key));
+    if (existing) {
+      const instructions = draft.instructions.trim();
+      return {
+        roleId: existing.id, extras: selected.filter(skill => !locked.has(skill.key)),
+        instructions: instructions && instructions !== existing.instructions.trim() ? instructions : undefined,
+      };
+    }
+    const ids: string[] = [];
+    for (const skill of selected) {
+      if (state.skills.some(item => item.id === skill.key && item.status === 'active' && !item.ownerAgentId)) { ids.push(skill.key); continue; }
+      try { ids.push((await api().installSkill(skill.key)).id); } catch { /* a missing skill doesn't block the role */ }
+    }
+    const saved = await api().saveRole({ title, instructions: draft.instructions.trim(), defaultSkills: ids, permissions: draft.permissions, handoffTargets: [] });
+    return { roleId: saved.id, extras: [] };
+  };
   const finish = async () => {
     setCreating(true); setError('');
     try {
-      const bot = await api().createBot({ name: name.trim(), avatar, runtime: chosenRuntime, roleId: roleId ?? undefined,
-        cwd: RUNTIME_INFO[chosenRuntime].kind === 'agent' ? cwd ?? undefined : undefined, ...(newAgent ? { model, setup: true } : {}) });
+      const chosen = await resolveRole();
+      const bot = await api().createBot({ name: name.trim(), avatar, runtime: chosenRuntime, roleId: chosen.roleId,
+        cwd: RUNTIME_INFO[chosenRuntime].kind === 'agent' ? cwd ?? undefined : undefined,
+        ...(newAgent ? { model, ...(chosen.roleId ? {} : { setup: true }) } : {}) });
+      if (chosen.instructions) await api().updateBot(bot.id, { instructions: chosen.instructions });
+      for (const skill of chosen.extras) {
+        try {
+          if (state.skills.some(item => item.id === skill.key && item.status === 'active')) await api().setAgentSkill(bot.id, skill.key, true);
+          else await api().installSkill(skill.key, bot.id);
+        } catch { /* the role is assigned; this skill can be added later */ }
+      }
       if (!newAgent) await api().updateSettings({ onboarded: true });
       onDone(bot.id);
     } catch (e) {
@@ -108,10 +176,10 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
             <Avatar avatar={avatar} size={size} motion={motion} seed="onboarding" followPointer />
           </div>
 
-          <div key={step} className="onboarding__step">
+          <div key={newAgent && step === 'role' ? `${step}-${roleView}` : step} className="onboarding__step">
             {step === 'identity' && <>
               <h1>Create a new agent</h1>
-              <p className="onboarding__lead">Give it a name and a look. Once it's created, it asks you a few questions and proposes how to set itself up.</p>
+              <p className="onboarding__lead">Give it a name and a look. Next you'll give it a role and choose how it runs.</p>
               <NameField value={name} onChange={v => { setName(v); setTyping(true); }} />
               <LookPicker avatar={avatar} onChange={setAvatar} />
             </>}
@@ -144,7 +212,11 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
               <LookPicker avatar={avatar} onChange={setAvatar} />
             </>}
 
-            {step === 'role' && <>
+            {step === 'role' && newAgent && <NewAgentRole agentName={agentName} state={state} roleId={roleId} view={roleView} work={work} draft={draft} deciding={deciding}
+              onRole={id => { setRoleId(id); setRoleView('choose'); }} onDescribe={() => { setError(''); setRoleView('describe'); }}
+              onWork={setWork} onDraft={setDraft} />}
+
+            {step === 'role' && !newAgent && <>
               <h1>What will {agentName} do?</h1>
               <p className="onboarding__lead">A role gives {agentName} instructions and default skills. You can change it, or write your own, any time.</p>
               <div className="onboarding__options onboarding__options--grid" role="radiogroup" aria-label="Role">
@@ -181,15 +253,80 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
       </div>
 
       <footer className="onboarding__footer">
-        {index > 0 ? <button className="pill-button" disabled={creating} onClick={() => go(-1)}>Back</button>
+        {index > 0 || (newAgent && step === 'role' && roleView !== 'choose')
+          ? <button className="pill-button" disabled={creating} onClick={back}>Back</button>
           : onCancel ? <button className="pill-button" disabled={creating} onClick={onCancel}>Cancel</button> : <span />}
         {lastStep
           ? <button className="pill-button pill-button--primary onboarding__cta" disabled={creating || !canContinue} onClick={finish}>
               {creating ? 'Creating…' : newAgent ? `Create ${agentName}` : `Start chatting with ${agentName}`}</button>
-          : <button className="pill-button pill-button--primary onboarding__cta" disabled={!canContinue} onClick={next}>Continue</button>}
+          : <button className="pill-button pill-button--primary onboarding__cta" disabled={!canContinue || deciding} onClick={next}>
+              {deciding ? 'Deciding…' : newAgent && step === 'role' && roleView === 'describe' ? 'Decide' : 'Continue'}</button>}
       </footer>
     </section>
   );
+}
+
+function NewAgentRole({ state, agentName, roleId, view, work, draft, deciding, onRole, onDescribe, onWork, onDraft }: {
+  state: AppState; agentName: string; roleId: string | null; view: RoleView; work: string; draft: RoleDraft | null; deciding: boolean;
+  onRole(id: string | null): void; onDescribe(): void; onWork(value: string): void; onDraft(draft: RoleDraft): void;
+}) {
+  const matched = draft ? state.roles.find(role => roleTitleKey(role.title) === roleTitleKey(draft.title)) : undefined;
+  const locked = new Set(matched?.defaultSkills ?? []);
+  const permissions = matched?.permissions ?? draft?.permissions;
+  const onTitle = (title: string) => {
+    if (!draft) return;
+    const current = state.roles.find(role => role.id === draft.matchedRoleId);
+    const still = !!(current && roleTitleKey(current.title) === roleTitleKey(title));
+    onDraft({ ...draft, title, matchedRoleId: still ? current.id : undefined, permissions: still || !current ? draft.permissions : 'standard' });
+  };
+  if (view === 'describe' || deciding) return <>
+    <h1>What will {agentName} work on?</h1>
+    <p className="onboarding__lead">Describe the job in a sentence or two. Relay will turn that into a role name and the skills in scope.</p>
+    <textarea className="field field--area onboarding__brief" aria-label="What this agent will work on" autoFocus maxLength={2000} spellCheck={state.settings.spellcheck}
+      placeholder="Review pull requests, design the settings screens, research competitors…"
+      value={work} disabled={deciding} onChange={e => onWork(e.target.value)} />
+  </>;
+  if (view === 'review' && draft) return <>
+    <h1>Here's a role for {agentName}</h1>
+    <p className="onboarding__lead">Change the name, the instructions, or which skills are in scope. You can edit all of this later.</p>
+    <div className="onboarding__fields">
+      <label className="role-field">Role name
+        <input className="field" aria-label="Role name" maxLength={80} value={draft.title} onChange={e => onTitle(e.target.value)} />
+      </label>
+      <label className="role-field">Instructions
+        <textarea className="field field--area" aria-label="Role instructions" maxLength={2000} value={draft.instructions} onChange={e => onDraft({ ...draft, instructions: e.target.value })} />
+      </label>
+    </div>
+    <div className="onboarding__scope">
+      <h2 className="onboarding__scope-title">Skill scope{permissions === 'read-only' ? <span className="chip">Read only</span> : permissions === 'auto' ? <span className="chip">Auto</span> : null}</h2>
+      <div className="settings-card">
+        {draft.skills.length ? draft.skills.map(skill => (
+          <label className="role-skill" key={skill.key}>
+            <input type="checkbox" checked={skill.selected || locked.has(skill.key)} disabled={locked.has(skill.key)}
+              onChange={() => onDraft({ ...draft, skills: draft.skills.map(item => item.key === skill.key ? { ...item, selected: !item.selected } : item) })} />
+            <span>{skill.name}<span className="skill-row__desc">{skill.reason}</span></span>
+          </label>
+        )) : <p className="role-dialog__note">No skills matched this work. You can add some later from the agent's details.</p>}
+      </div>
+    </div>
+    <p className="onboarding__note">{matched
+      ? `This reuses your ${matched.title} role. Instruction edits and extra skills apply only to ${agentName}.`
+      : 'This will be saved as a new role you can assign again.'}</p>
+  </>;
+  return <>
+    <h1>Assign {agentName} a role</h1>
+    <p className="onboarding__lead">A role sets instructions and the skills in scope. Pick one you already have, or describe the work and Relay will decide.</p>
+    <div className="onboarding__decide">
+      <Option selected={false} onSelect={onDescribe} title="Help me decide" detail="Describe the work. Relay will name the role and choose its skills." radio={false} />
+    </div>
+    <div className="onboarding__options onboarding__options--grid" role="radiogroup" aria-label="Role">
+      {state.roles.filter(role => !role.adHoc).map(role => (
+        <Option key={role.id} selected={roleId === role.id} onSelect={() => onRole(role.id)} title={role.title}
+          detail={role.instructions.split(/(?<=\.)\s/)[0] || 'Custom role'} badge={role.permissions === 'read-only' ? 'Read only' : role.permissions === 'auto' ? 'Auto' : undefined} />
+      ))}
+      <Option selected={roleId === null} onSelect={() => onRole(null)} title="No role yet" detail={`After ${agentName} is created, it can ask a few questions and propose its own setup.`} />
+    </div>
+  </>;
 }
 
 function LookPicker({ avatar, onChange }: { avatar: AvatarSpec; onChange(a: AvatarSpec): void }) {
@@ -255,14 +392,15 @@ function NameField({ value, onChange }: { value: string; onChange(v: string): vo
   );
 }
 
-function Option({ title, detail, selected, onSelect, badge, status, action, recommended }: {
+function Option({ title, detail, selected, onSelect, badge, status, action, recommended, radio = true }: {
   title: string; detail: string; selected: boolean; onSelect(): void; badge?: string;
-  status?: { ok: boolean; text: string }; action?: { label: string; onClick(): void }; recommended?: boolean;
+  status?: { ok: boolean; text: string }; action?: { label: string; onClick(): void }; recommended?: boolean; radio?: boolean;
 }) {
   return (
     <div className={'onboarding__option' + (selected ? ' is-selected' : '')}>
-      <button className="onboarding__option-main" role="radio" aria-checked={selected} onClick={onSelect}>
-        <span className="onboarding__radio" aria-hidden="true">{selected && <Icon name="check" size={10} />}</span>
+      <button className="onboarding__option-main" role={radio ? 'radio' : undefined} aria-checked={radio ? selected : undefined} onClick={onSelect}>
+        {radio ? <span className="onboarding__radio" aria-hidden="true">{selected && <Icon name="check" size={10} />}</span>
+          : <Icon name="sparkles" size={16} />}
         <span className="onboarding__option-text">
           <span className="onboarding__option-title">
             {title}

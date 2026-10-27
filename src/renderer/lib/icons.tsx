@@ -11,6 +11,9 @@ const PATHS = {
   mic: <><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" x2="12" y1="19" y2="22" /></>, // mic
   waveform: <><path d="M2 10v3" /><path d="M6 6v11" /><path d="M10 3v18" /><path d="M14 8v7" /><path d="M18 5v13" /><path d="M22 10v3" /></>, // audio-lines
   'arrow-up': <><path d="m5 12 7-7 7 7" /><path d="M12 19V5" /></>, // arrow-up
+  'arrow-down': <><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></>, // arrow-down
+  'arrow-right': <><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></>, // arrow-right
+  list: <><path d="M3 12h.01" /><path d="M3 18h.01" /><path d="M3 6h.01" /><path d="M8 12h13" /><path d="M8 18h13" /><path d="M8 6h13" /></>, // list
   house: <><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></>, // house
   close: <><path d="M18 6 6 18" /><path d="m6 6 12 12" /></>, // x
   pencil: <><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></>, // pencil
