@@ -4,6 +4,7 @@ import { Icon, type IconName } from '../lib/ui';
 export type MenuItem =
   | { separator: true }
   | { heading: string }
+  | { search: true; value: string; placeholder: string; onChange(value: string): void }
   | { icon?: IconName; leading?: ReactNode; label: string; sub?: string; trailing?: ReactNode; chevron?: boolean; disabled?: boolean; hint?: string; danger?: boolean; onSelect?: () => void };
 
 /** Menus that take keyboard focus and arrow keys (pickers and right-click menus). */
@@ -68,6 +69,12 @@ export function Menu({ anchor, items, placement, point, width, className, onClos
       {items.map((item, i) => {
         if ('separator' in item) return <div key={i} className="menu__separator" />;
         if ('heading' in item) return <div key={i} className="menu__heading">{item.heading}</div>;
+        if ('search' in item) return (
+          <label key={i} className="menu__search">
+            <input value={item.value} placeholder={item.placeholder} aria-label={item.placeholder} spellCheck={false}
+              onChange={e => item.onChange(e.target.value)} onKeyDown={e => e.stopPropagation()} />
+          </label>
+        );
         return (
           <button type="button" key={i} role="menuitem" className={'menu__item' + (item.danger ? ' is-danger' : '')} aria-label={item.label} disabled={item.disabled} title={item.hint}
             onClick={() => { item.onSelect?.(); onClose(); }}>

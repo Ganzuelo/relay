@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, RepositoryProvider, SshConnection, SshHostKey } from '../../shared/types';
+import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, SshConnection, SshHostKey } from '../../shared/types';
 import { projectModules } from '../../shared/projectModules';
-import { parseRepository, resolveRepository } from '../../shared/repository';
+import { resolveRepository } from '../../shared/repository';
 import { sshServerFromConnection } from '../../shared/sshConnection';
 import { projectActivity, projectTasks, sortProjects, START_TASK_HINT, STATUS_TEXT, type ProjectTask } from '../../shared/projectActivity';
 import { api, Icon, inkColor } from '../lib/ui';
@@ -185,7 +185,7 @@ export function ProjectsSection({ state, selectedProjectId, missing, onOpenProje
         }} />}
       {picking && <ProjectIconPopover project={state.projects.find(p => p.id === picking.projectId)} anchor={picking.anchor} onClose={() => setPicking(null)} />}
       {removing && <RemoveProjectDialog project={removing} onClose={() => setRemoving(null)} />}
-      {creating && <NewProjectDialog connections={state.sshConnections} projects={state.projects} onClose={() => setCreating(false)} onCreated={id => { setCreating(false); onOpenProject(id); }} />}
+      {creating && <NewProjectDialog connections={state.sshConnections} onClose={() => setCreating(false)} onCreated={id => { setCreating(false); onOpenProject(id); }} />}
     </>
   );
 }
@@ -438,32 +438,14 @@ function errorField(message: string): 'name' | 'path' | 'instructions' | 'form' 
 type Source = 'folder' | 'clone' | 'ssh';
 interface ConnectedRepo { label: string; url: string }
 
-/** Repositories already linked on projects, including GitHub Pages connections. Relay has no account-wide repo catalog. */
-function connectedRepositories(projects: Project[] | undefined): ConnectedRepo[] {
-  const seen = new Set<string>();
-  const repos: ConnectedRepo[] = [];
-  const add = (input: string, provider?: RepositoryProvider) => {
-    try {
-      const parsed = parseRepository(input, provider);
-      if (!parsed.label.includes('/') || seen.has(parsed.url)) return;
-      seen.add(parsed.url);
-      repos.push({ label: parsed.label, url: parsed.url });
-    } catch { /* values that are not repository URLs stay out of the menu */ }
-  };
-  for (const project of projects ?? []) {
-    if (project.repository?.url) add(project.repository.url, project.repository.provider);
-    for (const connection of project.deploymentConnections ?? []) {
-      if (connection.owner && connection.repo) add(`https://github.com/${connection.owner}/${connection.repo}`);
-    }
-  }
-  return repos;
-}
-
-export function NewProjectDialog({ connections: liveConnections, projects, onClose, onCreated }: { connections?: SshConnection[]; projects?: Project[]; onClose(): void; onCreated(id: string): void }) {
+export function NewProjectDialog({ connections: liveConnections, onClose, onCreated }: { connections?: SshConnection[]; onClose(): void; onCreated(id: string): void }) {
   const [form, setForm] = useState<ProjectInput & { icon: string; color: Project['color'] }>({ name: '', path: '', instructions: '', instructionFilePolicy: 'ask', icon: 'folder', color: 'black' });
   const [remoteFolder, setRemoteFolder] = useState('');
   const [place, setPlace] = useState<'local' | 'remote'>('local');
   const [pickedRepo, setPickedRepo] = useState<ConnectedRepo | null>(null);
+  const [githubRepos, setGithubRepos] = useState<ConnectedRepo[]>([]);
+  const [githubStatus, setGithubStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [repoQuery, setRepoQuery] = useState('');
   const [fetchedConnections, setFetchedConnections] = useState<SshConnection[]>([]);
   const [connectionId, setConnectionId] = useState<string | null>(null);
   const [pendingConnection, setPendingConnection] = useState<SshConnection | null>(null);
@@ -533,8 +515,9 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
     else if (source === 'ssh') setSource('folder');
   };
   const chooseLocal = () => {
-    if (pickedRepo) setSource('folder');
     setPickedRepo(null);
+    setRepo('');
+    setSource('folder');
     pickPlace('local');
   };
   const pickConnectedRepo = (item: ConnectedRepo) => {
@@ -578,6 +561,13 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
     load().then(list => { if (live) setFetchedConnections(list); }, () => { if (live) setFetchedConnections([]); });
     return () => { live = false; };
   }, [liveConnections]);
+  useEffect(() => {
+    let live = true;
+    const load = api().listGithubRepos;
+    if (!load) { setGithubStatus('unavailable'); return; }
+    load().then(result => { if (!live) return; setGithubRepos(result.repos); setGithubStatus(result.status); }, () => { if (live) setGithubStatus('unavailable'); });
+    return () => { live = false; };
+  }, []);
   const trust = () => {
     setSaving(true);
     api().trustRepository(form.path).then(create, e => { setSaving(false); setErrors({ path: cleanError(e) }); });
@@ -646,9 +636,25 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
     setPlace('remote');
     setSource('ssh');
   };
-  const repos = connectedRepositories(projects);
   const placeLabel = pickedRepo?.label ?? (place === 'remote' && selected ? selected.displayName : 'this computer');
   const chosen = (on: boolean) => on ? <Icon name="check" size={16} /> : undefined;
+  const githubQuery = repoQuery.trim().toLowerCase();
+  const visibleGithub = githubRepos.filter(item => !githubQuery || item.label.toLowerCase().includes(githubQuery));
+  const githubItems: MenuItem[] = githubStatus === 'loading'
+    ? [{ label: 'Loading repositories…', disabled: true }]
+    : githubStatus === 'unavailable'
+      ? [{ label: 'Sign in with the GitHub CLI to see repositories', disabled: true }]
+      : githubRepos.length === 0
+        ? [{ label: 'No GitHub repositories', disabled: true }]
+        : [
+            { search: true, value: repoQuery, placeholder: 'Search repositories', onChange: setRepoQuery },
+            ...(visibleGithub.length ? visibleGithub.map((item): MenuItem => ({
+              icon: 'git-branch',
+              label: item.label,
+              trailing: chosen(pickedRepo?.url === item.url),
+              onSelect: () => pickConnectedRepo(item),
+            })) : [{ label: 'No matching repositories', disabled: true }]),
+          ];
   const placeItems: MenuItem[] = [
     { icon: 'laptop', label: 'This computer', trailing: chosen(place === 'local' && !pickedRepo), onSelect: chooseLocal },
     { heading: 'Remote devices' },
@@ -659,15 +665,8 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
       onSelect: () => chooseConnection(connection),
     })),
     { icon: 'plus', label: 'Add remote', onSelect: () => setAddingConnection(true) },
-    ...(repos.length ? [
-      { heading: 'Repositories' } satisfies MenuItem,
-      ...repos.map((item): MenuItem => ({
-        icon: 'git-branch',
-        label: item.label,
-        trailing: chosen(pickedRepo?.url === item.url),
-        onSelect: () => pickConnectedRepo(item),
-      })),
-    ] : []),
+    { heading: 'GitHub' },
+    ...githubItems,
   ];
 
   return (
@@ -706,14 +705,6 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
             </button>
           </div>
           {source === 'clone' ? <>
-            <label className="role-field">Repository
-              <input className={'field' + (errors.repo ? ' is-invalid' : '')} value={repo} spellCheck={false} placeholder="owner/repo or repository URL"
-                aria-label="Repository" aria-invalid={!!errors.repo} disabled={saving}
-                onChange={e => {
-                  setRepo(e.target.value); setPickedRepo(current => current?.url === e.target.value ? current : null); setErrors(x => ({ ...x, repo: undefined }));
-                  if (!nameEdited) set({ name: repoName(e.target.value).slice(0, 40) });
-                }} />
-            </label>
             {errors.repo && <span className="project-field__error" role="alert">{errors.repo}</span>}
             <label className="role-field">Destination
               <span className="remote-folder">
@@ -743,9 +734,6 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
             </button>
           </>}
         </div>
-      {place === 'local' && <button type="button" className="text-button project-create__disclosure" disabled={saving} onClick={() => { if (source === 'clone') setPickedRepo(null); pickSource(source === 'clone' ? 'folder' : 'clone'); }}>
-        {source === 'clone' ? 'Use existing folder' : 'Clone repository'}
-      </button>}
       {errors.path && <span className="project-field__error" role="alert">{errors.path}</span>}
       {source === 'ssh' && suggestion && (
         <span className="project-field__row">
@@ -784,7 +772,7 @@ export function NewProjectDialog({ connections: liveConnections, projects, onClo
         if (!nameEdited && folder !== '~' && folder !== '/') set({ name: folderName(folder).slice(0, 40) });
       }} />}
       {addingConnection && <SshConnectionDialog onClose={() => setAddingConnection(false)} onSaved={saved => { rememberConnection(saved); setAddingConnection(false); setBrowsing(true); }} />}
-      {placeMenu && <Menu className="source-place-menu" anchor={placeMenu} placement="below-center" onClose={() => { const opener = placeMenu.querySelector<HTMLButtonElement>('[aria-label="Folder location"]'); setPlaceMenu(null); opener?.focus(); }} items={placeItems} />}
+      {placeMenu && <Menu className="source-place-menu" anchor={placeMenu} placement="below-center" onClose={() => { const opener = placeMenu.querySelector<HTMLButtonElement>('[aria-label="Folder location"]'); setRepoQuery(''); setPlaceMenu(null); opener?.focus(); }} items={placeItems} />}
       {styling && <IconPopover anchor={styling} icon={form.icon} color={form.color} onChange={set} onClose={() => setStyling(null)} />}
     </Modal>
   );

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Coordinator } from './coordinator';
+import { listGithubRepos } from './githubRepos';
 import { cloneRepository, suggestRepository, trustRepository } from './projects';
 import { DeploymentService } from './deployments';
 import { getKey, saveState, setKey } from './store';
@@ -216,6 +217,7 @@ function registerIpc() {
     if (error) throw new Error(error);
   });
   handle('trustRepository', folder => trustRepository(folder));
+  handle('listGithubRepos', () => listGithubRepos());
   handle('cloneRepository', (source, parent) => cloneRepository(source, parent));
   handle('openProjectFolder', async id => {
     const error = await shell.openPath(coordinator.projects.localPath(id));

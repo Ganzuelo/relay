@@ -129,7 +129,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
         { icon: 'board', label: 'New ticket', onSelect: onNewTicket },
         { icon: 'folder', label: 'New project', onSelect: () => setNewProject(true) },
       ]} />}
-      {newProject && <NewProjectDialog connections={state.sshConnections} projects={state.projects} onClose={() => setNewProject(false)} onCreated={id => { setNewProject(false); onOpenProject(id); }} />}
+      {newProject && <NewProjectDialog connections={state.sshConnections} onClose={() => setNewProject(false)} onCreated={id => { setNewProject(false); onOpenProject(id); }} />}
       <div className="sidebar__list">
         {pinnedBots.length > 0 && (
           <div className="pin-grid" role="group" aria-label="Pinned agents">

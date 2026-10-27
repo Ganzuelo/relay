@@ -79,6 +79,7 @@ const api: RelayApi = {
   browseSshFolder: call('browseSshFolder') as RelayApi['browseSshFolder'],
   updateProject: call('updateProject') as RelayApi['updateProject'],
   trustRepository: call('trustRepository') as RelayApi['trustRepository'],
+  listGithubRepos: call('listGithubRepos') as RelayApi['listGithubRepos'],
   cloneRepository: call('cloneRepository') as RelayApi['cloneRepository'],
   removeProject: call('removeProject') as RelayApi['removeProject'],
   openProjectFolder: call('openProjectFolder') as RelayApi['openProjectFolder'],
