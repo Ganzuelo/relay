@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message, SkillInfo } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { displayTool, ToolActivityLine, ToolOutline } from './ToolActivity';
 import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
+import { ATTACH_USAGE, commandsFor, leadingCommandToken, parseSlashCommand, rankCommands, slashQuery, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../../shared/commands';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
 import { FormCardView, TableCardView } from './DataCards';
@@ -101,7 +102,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   // Right-click on a chat bubble (Grok Bot's message actions, trimmed to what Relay supports).
   const [menu, setMenu] = useState<{ message: Message; anchor: HTMLElement; point: { x: number; y: number }; selection: string } | null>(null);
   const [remember, setRemember] = useState<string | null>(null);
-  const [handoffDraft, setHandoffDraft] = useState<{ message?: string } | null>(null);
+  const [handoffDraft, setHandoffDraft] = useState<{ message?: string; targetName?: string } | null>(null);
   const otherAgents = state.bots.filter(b => b.id !== bot.id);
   const openMessageMenu = (message: Message, e: MouseEvent<HTMLElement>) => {
     const sel = window.getSelection();
@@ -173,7 +174,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       </div>
       <div className="chat__composer" inert={!!pair}>
         {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
-        <Composer key={place} bot={bot} agents={otherAgents} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? () => setHandoffDraft({}) : undefined} />
+        <Composer key={place} bot={bot} agents={otherAgents} skills={state.skills} providers={state.providers} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? targetName => setHandoffDraft({ targetName }) : undefined} />
       </div>
       {outline?.place === place && !pair && <ToolOutline key={place} agentName={bot.name} focusId={outline.focusId}
         messages={messages.filter(m => !hidden.has(m.id) && !anchors.has(m.id) && visibleTool(m))} onClose={() => setOutline(null)} />}
@@ -193,6 +194,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
           agents={otherAgents}
           messages={messages}
           seedMessage={handoffDraft.message}
+          seedTarget={handoffDraft.targetName}
           onClose={() => setHandoffDraft(null)}
           onHandedOff={targetId => { setHandoffDraft(null); onOpenBot(targetId); }}
         />
@@ -552,7 +554,41 @@ export function ApprovalCard({ message: m, bot, quick = false }: { message: Mess
   );
 }
 
-function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; spellcheck: boolean; neutral: boolean; onStartHandoff?(): void }) {
+function ipcError(error: unknown) {
+  return error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(error);
+}
+
+/** Codex, Claude Code, and account sign-in can call load_skill. API-key agents cannot. */
+function canUseSkills(bot: Bot, providers: AppState['providers']): boolean {
+  switch (bot.runtime) {
+    case 'codex':
+    case 'claude-code':
+      return true;
+    case 'openai':
+    case 'anthropic':
+      return providers[bot.runtime].authMode !== 'apiKey';
+    case 'xai':
+    case 'muse':
+      return false;
+    default: {
+      const unknown: never = bot.runtime;
+      return unknown;
+    }
+  }
+}
+
+/** Exact name, then a unique prefix. Several prefix matches let the dialog ask. */
+function handoffTarget(agents: Bot[], arg: string): Bot | 'several' | undefined {
+  const q = arg.trim().toLowerCase();
+  const exact = agents.find(agent => agent.name.toLowerCase() === q);
+  if (exact) return exact;
+  const matches = agents.filter(agent => agent.name.toLowerCase().startsWith(q));
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) return 'several';
+  return undefined;
+}
+
+function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; skills: SkillInfo[]; providers: AppState['providers']; spellcheck: boolean; neutral: boolean; onStartHandoff?(targetName?: string): void }) {
   const draftKey = `relay-draft:${bot.id}:${bot.activeSessionId ?? ''}`;
   const attachmentKey = draftKey + ':attachments';
   const readFiles = (): Attachment[] => {
@@ -579,8 +615,8 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
-  /** Start index of an @query the user dismissed (Escape or leaving the field). */
-  const [dismissed, setDismissed] = useState<number | null>(null);
+  /** A mention or slash query the user dismissed (Escape or leaving the field). */
+  const [dismissed, setDismissed] = useState<{ kind: 'mention' | 'slash'; at: number } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   const busy = bot.status === 'working' || bot.status === 'waiting';
@@ -679,14 +715,21 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
     syncBackdrop();
   }, [text]);
 
-  // ---- @mentions. Grok Bot: "@" opens a Mention list of agents; picking one inserts @Name. ----
+  // ---- @mentions and /commands. "@" lists agents; "/" at the start of the draft lists commands. ----
+  const commands = useMemo(() => commandsFor(canUseSkills(bot, providers) ? skills.filter(skill => skill.status === 'active' && (bot.skills ?? []).includes(skill.id)) : []), [skills, bot, providers]);
   const query = mentionQuery(text, caret);
+  const slash = slashQuery(text, caret);
   const rows = useMemo(() => (query ? rankMentions(agents, query.query).slice(0, 50) : []), [agents, query?.query]);
-  // Names can contain spaces, so the list stays open across spaces while something matches; "No matches" only for one word.
-  const mentionOpen = !!query && query.start !== dismissed && (rows.length > 0 || !/\s/.test(query.query));
+  const slashRows = useMemo(() => (slash ? rankCommands(commands, slash.query).slice(0, 50) : []), [commands, slash?.query]);
+  // Names can contain spaces, so the mention list stays open across spaces while something matches; "No matches" only for one word.
+  const mentionOpen = !!query && !(dismissed?.kind === 'mention' && dismissed.at === query.start) && (rows.length > 0 || !/\s/.test(query.query));
+  const slashOpen = !!slash && !(dismissed?.kind === 'slash' && dismissed.at === slash.start);
   const index = Math.min(active, Math.max(rows.length - 1, 0));
+  const slashIndex = Math.min(active, Math.max(slashRows.length - 1, 0));
   const mentioned = useMemo(() => mentionedAgents(text, agents), [text, agents]);
-  useEffect(() => setActive(0), [query?.start, query?.query]);
+  const commandToken = leadingCommandToken(text, commands);
+  const commandBody = commandToken ? text.slice(commandToken.end) : text;
+  useEffect(() => setActive(0), [query?.start, query?.query, slash?.start, slash?.query]);
 
   const trackCaret = () => { const el = ref.current; if (el) setCaret(el.selectionStart ?? el.value.length); };
   const pick = (agent: Bot) => {
@@ -698,21 +741,66 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
     setCaret(at);
     requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(at, at); } });
   };
+  const pickCommand = (command: SlashCommand) => {
+    if (!slash) return;
+    const insert = `/${command.name} `;
+    const next = text.slice(0, slash.start) + insert + text.slice(caret).replace(/^ /, '');
+    const at = slash.start + insert.length;
+    setText(next);
+    setCaret(at);
+    requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(at, at); } });
+  };
 
   /** "/ticket Fix the sidebar" files a ticket in the Inbox, linked to this chat, instead of messaging the agent. */
   const capture = (title: string) => {
-    if (!title) { setError('Write the ticket after /ticket, like "/ticket Fix the sidebar".'); return; }
+    if (!title) { setError(TICKET_USAGE); return; }
     sending.current = true;
     const projectId = bot.sessions?.find(s => s.id === bot.activeSessionId)?.projectId;
     api().captureTicket(title, projectId, bot.activeSessionId ? { botId: bot.id, sessionId: bot.activeSessionId } : undefined)
-      .then(t => { setText(''); setError(''); setNotice(`Captured ${t.key} in the Inbox.`); }, e => setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
+      .then(t => { setText(''); setError(''); setNotice(`Captured ${t.key} in the Inbox.`); }, e => setError(ipcError(e)))
       .finally(() => { sending.current = false; });
   };
 
+  const runLocal = (command: LocalSlashCommand, arg: string) => {
+    switch (command.name) {
+      case 'ticket':
+        capture(arg);
+        return;
+      case 'task':
+        if (arg) { setError(TASK_USAGE); return; }
+        if (busy) { setError('Stop this agent before starting a new task.'); return; }
+        sending.current = true;
+        api().startTask(bot.id, false).then(() => { setText(''); setError(''); }, e => { if (mounted.current) setError(ipcError(e)); }).finally(() => { sending.current = false; });
+        return;
+      case 'handoff': {
+        if (!onStartHandoff) { setError('No other agent to hand off to.'); return; }
+        if (!arg) { onStartHandoff(); setText(''); setError(''); return; }
+        const target = handoffTarget(agents, arg);
+        if (!target) { setError(`No agent named ${arg}.`); return; }
+        onStartHandoff(target === 'several' ? undefined : target.name);
+        setText(''); setError('');
+        return;
+      }
+      case 'attach':
+        if (arg) { setError(ATTACH_USAGE); return; }
+        if (importing) return;
+        setText(''); setError('');
+        picker.current?.click();
+        return;
+      default: {
+        const unknown: never = command.name;
+        setError(`Unknown command /${unknown}.`);
+      }
+    }
+  };
+
   const send = () => {
+    const parsed = parseSlashCommand(text, commands);
+    if (parsed?.command.kind === 'local') {
+      if (!sending.current) runLocal(parsed.command, parsed.arg);
+      return;
+    }
     const t = text.trim();
-    const ticket = /^\/ticket(?:\s+([\s\S]*))?$/i.exec(t);
-    if (ticket && !sending.current) { capture((ticket[1] ?? '').trim()); return; }
     if ((!t && !files.length) || sending.current || importPending.current) return;
     if (mentioned.length > MAX_MENTIONS) { setError(`Mention up to ${MAX_MENTIONS} agents in one message.`); return; }
     sending.current = true;
@@ -745,18 +833,26 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
         return;
       }
     }
-    if (mentionOpen && !e.nativeEvent.isComposing) {
+    if (slashOpen && !e.nativeEvent.isComposing) {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && slashRows.length) {
+        e.preventDefault();
+        setActive((slashIndex + (e.key === 'ArrowDown' ? 1 : -1) + slashRows.length) % slashRows.length);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && slashRows.length && !e.shiftKey) { e.preventDefault(); pickCommand(slashRows[slashIndex]); return; }
+      if (e.key === 'Escape' && slash) { e.preventDefault(); setDismissed({ kind: 'slash', at: slash.start }); return; }
+    } else if (mentionOpen && !e.nativeEvent.isComposing) {
       if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && rows.length) {
         e.preventDefault();
         setActive((index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length);
         return;
       }
       if ((e.key === 'Enter' || e.key === 'Tab') && rows.length && !e.shiftKey) { e.preventDefault(); pick(rows[index]); return; }
-      if (e.key === 'Escape') { e.preventDefault(); setDismissed(query!.start); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setDismissed({ kind: 'mention', at: query!.start }); return; }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
   };
-  const listId = `mention-list-${bot.id}`;
+  const listId = slashOpen ? `command-list-${bot.id}` : `mention-list-${bot.id}`;
 
   return (
     <div className="composer-wrap">
@@ -767,7 +863,21 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
       {notice && <p role="status" className="attachment-status">{notice}</p>}
       {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
       {importing && <p className="attachment-status" role="status">Adding files…</p>}
-      {mentionOpen && (
+      {slashOpen && (
+        <div className="mention-menu" role="listbox" id={listId} aria-label="Commands">
+          {slashRows.length ? slashRows.map((command, i) => (
+            <button type="button" key={command.kind + command.name} id={`${listId}-${i}`} role="option" aria-selected={i === slashIndex} tabIndex={-1}
+              className={'mention-menu__row' + (i === slashIndex ? ' is-active' : '')}
+              onMouseDown={e => e.preventDefault()} onMouseMove={() => i !== slashIndex && setActive(i)} onClick={() => pickCommand(command)}>
+              <span className="mention-menu__name">/{command.name}</span>
+              <span className="mention-menu__sub">{command.description}</span>
+            </button>
+          )) : (
+            <div className="mention-menu__empty">{`No matches for \u201c${slash!.query}\u201d`}</div>
+          )}
+        </div>
+      )}
+      {mentionOpen && !slashOpen && (
         <div className="mention-menu" role="listbox" id={listId} aria-label="Mention">
           {rows.length ? rows.map((a, i) => (
             <button type="button" key={a.id} id={`${listId}-${i}`} role="option" aria-selected={i === index} tabIndex={-1}
@@ -788,7 +898,8 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
         <div className="composer__field">
           {/* Draws the text, with mentions highlighted, under the textarea (whose own text is transparent). */}
           <div className="composer__backdrop" ref={backdrop} aria-hidden>
-            {mentionSegments(text, agents).map((s, i) => {
+            {commandToken && <>{text.slice(0, commandToken.start)}<span className="composer__command">{text.slice(commandToken.start, commandToken.end)}</span></>}
+            {mentionSegments(commandBody, agents).map((s, i) => {
               const peer = s.agent && agents.find(a => a.id === s.agent!.id);
               // The avatar is drawn over the "@", which keeps its width so the caret lines up with the textarea's text.
               return peer ? (
@@ -799,13 +910,13 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
             })}{'\u200b'}
           </div>
           <textarea ref={ref} className="composer__input" aria-label="Prompt" placeholder={`Message ${bot.name}`} rows={1}
-            role="combobox" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined} aria-autocomplete="list"
-            aria-activedescendant={mentionOpen && rows.length ? `${listId}-${index}` : undefined}
+            role="combobox" aria-expanded={slashOpen || mentionOpen} aria-controls={slashOpen || mentionOpen ? listId : undefined} aria-autocomplete="list"
+            aria-activedescendant={slashOpen && slashRows.length ? `${listId}-${slashIndex}` : mentionOpen && rows.length ? `${listId}-${index}` : undefined}
             spellCheck={spellcheck} value={text}
             onChange={e => { setText(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); }}
             onSelect={trackCaret} onKeyDown={onKey} onScroll={syncBackdrop}
             onPaste={e => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); void addFiles(pasted); } }}
-            onBlur={() => setDismissed(query?.start ?? null)} onFocus={() => setDismissed(null)} />
+            onBlur={() => setDismissed(slash ? { kind: 'slash', at: slash.start } : query ? { kind: 'mention', at: query.start } : null)} onFocus={() => setDismissed(null)} />
         </div>
         <div className="composer__right">
           {busy && <button className="round-28 round-28--accent" aria-label="Stop" title="Stop" onClick={() => api().interrupt(bot.id)}><span className="stop-square" /></button>}
@@ -830,11 +941,11 @@ function Composer({ bot, agents, spellcheck, neutral, onStartHandoff }: { bot: B
   );
 }
 
-function HandoffDialog({ bot, agents, messages, seedMessage, onClose, onHandedOff }: { bot: Bot; agents: Bot[]; messages: Message[]; seedMessage?: string; onClose(): void; onHandedOff(targetId: string): void }) {
+function HandoffDialog({ bot, agents, messages, seedMessage, seedTarget, onClose, onHandedOff }: { bot: Bot; agents: Bot[]; messages: Message[]; seedMessage?: string; seedTarget?: string; onClose(): void; onHandedOff(targetId: string): void }) {
   const session = bot.sessions?.find(s => s.id === bot.activeSessionId) ?? bot.sessions?.[bot.sessions.length - 1];
   const cp = session?.checkpoint;
   const lastUser = [...messages].reverse().find(m => m.role === 'user' && !m.fromAgent)?.text ?? '';
-  const [targetId, setTargetId] = useState(agents[0]?.id ?? '');
+  const [targetId, setTargetId] = useState(() => agents.find(agent => agent.name.toLowerCase() === seedTarget?.trim().toLowerCase())?.id ?? agents[0]?.id ?? '');
   const [objective, setObjective] = useState(() => cp?.objective || lastUser.slice(0, 500) || session?.title || '');
   const [remaining, setRemaining] = useState(() => cp?.remaining || '');
   const [completed, setCompleted] = useState(() => cp?.completed || '');

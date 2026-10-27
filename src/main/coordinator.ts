@@ -8,6 +8,7 @@ import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, Avatar
 import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
+import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
 import { effectiveInstructions, roleTitleKey } from '../shared/roles';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
@@ -1041,11 +1042,50 @@ export class Coordinator implements AgentToolHost {
     await this.execute(botId, text, { mentions, attachments });
   }
 
+  /** Built-ins plus skills enabled for this agent. Shared by send, queue edit, and dispatch. */
+  private composerCommands(bot: Bot): SlashCommand[] {
+    return commandsFor(this.skills.listSkills(bot.id).map(skill => ({ id: skill.name, name: skill.name, description: skill.description })));
+  }
+
+  /** Runs a local slash command. Returns null when the text should be delivered to the agent. */
+  private consumeLocalCommand(bot: Bot, text: string): LocalSlashCommand | null {
+    const parsed = parseSlashCommand(text, this.composerCommands(bot));
+    if (!parsed || parsed.command.kind !== 'local') return null;
+    const { command, arg } = parsed;
+    switch (command.name) {
+      case 'ticket': {
+        if (!arg) throw new Error(TICKET_USAGE);
+        const projectId = activeSession(bot).projectId;
+        const ticket = this.captureTicket(arg, projectId, bot.activeSessionId ? { botId: bot.id, sessionId: bot.activeSessionId } : undefined);
+        this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', text: `Captured ${ticket.key} in the Inbox.`, createdAt: Date.now(), runId: LOCAL_COMMAND_RUN });
+        return command;
+      }
+      case 'task':
+        if (arg) throw new Error(TASK_USAGE);
+        this.startTask(bot.id, false);
+        return command;
+      case 'handoff':
+      case 'attach':
+        throw new Error(`Run /${command.name} from the chat composer.`);
+      default: {
+        const unknown: never = command.name;
+        throw new Error(`Unknown command /${unknown}.`);
+      }
+    }
+  }
+
+  private invokedSkill(bot: Bot, text: string): string | null {
+    const parsed = parseSlashCommand(text, this.composerCommands(bot));
+    return parsed?.command.kind === 'skill' ? parsed.command.name : null;
+  }
+
   submitPrompt(botId: string, text: string, mentionIds: string[] = [], todo?: TodoRef, attachmentIds: string[] = []) {
     const bot = this.bot(botId);
+    if (typeof text !== 'string' || text.length > 16000) throw new Error('Write a message or attach files (up to 16,000 characters).');
+    if (text.trim() && this.consumeLocalCommand(bot, text)) return;
     const mentions = this.queueMentions(botId, mentionIds);
     const attachments = resolveAttachments(attachmentIds);
-    if (typeof text !== 'string' || (!text.trim() && !attachments.length) || text.length > 16000) throw new Error('Write a message or attach files (up to 16,000 characters).');
+    if (!text.trim() && !attachments.length) throw new Error('Write a message or attach files (up to 16,000 characters).');
     if ((bot.queue?.length ?? 0) >= 10) throw new Error('Queue is full (10 messages).');
     // Always enqueue composer submissions: acceptance is durable and independent of model latency.
     const item: QueuedMessage = { id: randomUUID(), botId, text, mentions, ...(attachments.length ? { attachments } : {}),
@@ -1076,14 +1116,19 @@ export class Coordinator implements AgentToolHost {
           bot.queueEditing = { id: item.id, token: command.token };
         } else if (command.action === 'edit' || command.action === 'cancel') {
           if (bot.queueEditing?.id !== item.id || bot.queueEditing.token !== command.token) throw new Error('This edit is no longer active.');
+          let consumed: LocalSlashCommand | null = null;
           if (command.action === 'edit') {
             if (typeof command.text !== 'string' || (!command.text.trim() && !item.attachments?.length) || command.text.length > 16000) throw new Error('Write 1-16,000 characters, attach files, or delete the item.');
-            const mentions = this.queueMentions(botId, command.mentions);
-            item.text = command.text; item.mentions = mentions; delete item.error;
+            consumed = command.text.trim() ? this.consumeLocalCommand(bot, command.text) : null;
+            if (consumed) queue.splice(index, 1);
+            else {
+              const mentions = this.queueMentions(botId, command.mentions);
+              item.text = command.text; item.mentions = mentions; delete item.error;
+            }
           }
           delete bot.queueEditing;
-          // Leaving an editor never implicitly starts work; Resume is explicit.
-          this.pauseQueue(bot, 'Edit closed; resume when ready', false);
+          // Leaving an editor never implicitly starts work; Resume is explicit. /task already paused for the new task.
+          if (consumed?.name !== 'task') this.pauseQueue(bot, 'Edit closed; resume when ready', false);
         } else {
           if (bot.queueEditing) throw new Error('Save or cancel the queued edit first.');
           if (command.action === 'send-now') {
@@ -1147,9 +1192,19 @@ export class Coordinator implements AgentToolHost {
       } else if (item) {
         this.preferQueue.delete(botId);
         try {
-          const mentions = this.validateQueued(bot, item);
-          const result = await this.execute(botId, item.text, { mentions, attachments: item.attachments, queuedId: item.id });
-          if (result.outcome !== 'done' && !result.queueRedirect) this.pauseQueue(bot, result.error || 'Stopped');
+          const consumed = this.consumeLocalCommand(bot, item.text);
+          if (consumed) {
+            const queue = bot.queue ?? [];
+            const index = queue.findIndex(entry => entry.id === item.id);
+            if (index >= 0) queue.splice(index, 1);
+            if (!queue.length) { delete bot.queuePaused; delete bot.queueEditing; }
+            saveState(this.state, true);
+            this.putBot(bot);
+          } else {
+            const mentions = this.validateQueued(bot, item);
+            const result = await this.execute(botId, item.text, { mentions, attachments: item.attachments, queuedId: item.id });
+            if (result.outcome !== 'done' && !result.queueRedirect) this.pauseQueue(bot, result.error || 'Stopped');
+          }
         } catch (e) {
           item.error = (e as Error).message || String(e);
           this.pauseQueue(bot, item.error);
@@ -1309,6 +1364,7 @@ export class Coordinator implements AgentToolHost {
 
     run.breakText = () => handle({ type: 'text-break' });
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
+    const skillName = !incoming.length && !handoff && !opts.kickoff ? this.invokedSkill(bot, text) : null;
     const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
       mcpUrl: this.mcp.urlFor(bot.id),
       instructions: [this.environments ? ENVIRONMENT_INSTRUCTIONS : '', bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
@@ -1337,6 +1393,7 @@ export class Coordinator implements AgentToolHost {
         });
         if (sent.length) prompt += `\n\n[Relay: the user @mentioned other agents, so Relay sent ${listNames(sent.map(name => ({ id: name, name })))} this message. Their replies will arrive in this chat later.]`;
       }
+      if (skillName && relay) prompt += `\n\n${skillInvocationNote(skillName)}`;
       await adapter.run({
         attachments,
         registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
@@ -2055,6 +2112,11 @@ export class Coordinator implements AgentToolHost {
   }
 
   updateSettings(patch: Partial<Settings>) {
+    if (patch.theme !== undefined && !['light', 'dark', 'system'].includes(patch.theme)) throw new Error('Invalid theme.');
+    if (patch.fontFamily !== undefined) {
+      if (typeof patch.fontFamily !== 'string' || patch.fontFamily.length > 100 || /[\x00-\x1f\x7f]/.test(patch.fontFamily)) throw new Error('Invalid font family.');
+      patch = { ...patch, fontFamily: patch.fontFamily.trim() };
+    }
     if (patch.pinnedAgentIds !== undefined) {
       if (!Array.isArray(patch.pinnedAgentIds) || patch.pinnedAgentIds.some(id => typeof id !== 'string')) throw new Error('Invalid pinnedAgentIds.');
       const known = new Set(this.state.bots.map(b => b.id));

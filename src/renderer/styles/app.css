@@ -804,6 +804,7 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 }
 /* Mention chip (Grok Bot): the agent's avatar over the "@", then its name in the agent's accent color (set inline).
    In the composer the glyphs must keep the textarea's metrics, so there it changes color only. */
+.composer__command { color: var(--sand-text-accent-primary); }
 .mention { color: var(--sand-text-primary); }
 .bubble--user .mention { font-weight: 600; color: inherit; }
 /* The avatar box has no width and stays inline (no block or absolute boxes), so it covers the transparent "@" without
