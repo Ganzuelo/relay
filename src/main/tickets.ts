@@ -9,6 +9,8 @@ import type { TicketFile } from './store';
 /** Open tickets per project (and without one); done tickets don't count. */
 const MAX_OPEN = 300;
 const MAX_LABELS = 10;
+/** Scope, interfaces and acceptance criteria, each. */
+const MAX_CONTRACT = 2000;
 const PREFIX = /^[A-Z]{2,5}$/;
 
 /** A free prefix from the project name: initials of several words, else the first three letters (Relay → REL). */
@@ -174,6 +176,8 @@ export class TicketService {
   remove(ref: string) {
     const ticket = this.get(ref);
     this.host.state.tickets = this.host.state.tickets.filter(t => t !== ticket);
+    // Its parts become standalone deliverables rather than pointing at a missing ticket.
+    for (const t of this.host.state.tickets) if (t.parentId === ticket.id) delete t.parentId;
     this.save();
   }
 
@@ -186,6 +190,8 @@ export class TicketService {
     Object.assign(target, { notes, aliases: [...target.aliases, source.key, ...source.aliases], links: [...target.links, ...source.links],
       labels: [...new Set([...target.labels, ...source.labels])].slice(0, MAX_LABELS), updatedAt: Date.now(), updatedBy: by });
     this.host.state.tickets = this.host.state.tickets.filter(t => t !== source);
+    for (const t of this.host.state.tickets) if (t.parentId === source.id) { if (t === target) delete t.parentId; else t.parentId = target.id; }
+    if (target.parentId === source.id) delete target.parentId;
     this.save();
     return target;
   }
@@ -242,6 +248,25 @@ export class TicketService {
     else if (input.assigneeId !== undefined) {
       if (input.assigneeId !== 'user' && !this.host.state.bots.some(b => b.id === input.assigneeId)) throw new Error('That agent no longer exists.');
       ticket.assigneeId = input.assigneeId;
+    }
+    if (input.coordinatorId === null || input.coordinatorId === '') delete ticket.coordinatorId;
+    else if (input.coordinatorId !== undefined) {
+      if (input.coordinatorId !== 'user' && !this.host.state.bots.some(b => b.id === input.coordinatorId)) throw new Error('That coordinator no longer exists.');
+      ticket.coordinatorId = input.coordinatorId;
+    }
+    for (const field of ['scope', 'interfaces', 'acceptance'] as const) if (input[field] !== undefined) {
+      const value = input[field];
+      if (typeof value !== 'string' || value.length > MAX_CONTRACT) throw new Error(`Ticket ${field} must be ${MAX_CONTRACT.toLocaleString('en-US')} characters or fewer.`);
+      if (value.trim()) ticket[field] = value.trim(); else delete ticket[field];
+    }
+    if (input.parentId === null || input.parentId === '') delete ticket.parentId;
+    else if (input.parentId !== undefined) {
+      const parent = this.get(input.parentId);
+      // Each deliverable has one parent; walking up must never come back to this ticket.
+      for (let t: Ticket | undefined = parent, depth = 0; t; t = t.parentId ? this.find(t.parentId) : undefined, depth++) {
+        if (t.id === ticket.id || depth > 20) throw new Error(`${parent.key} is part of ${ticket.key || 'this ticket'}, so it can't also be its parent.`);
+      }
+      ticket.parentId = parent.id;
     }
     if (input.projectId !== undefined) this.move(ticket, input.projectId ? this.project(input.projectId) : undefined);
   }

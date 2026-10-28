@@ -284,10 +284,33 @@ function TicketView({ state, ticket, onEdit }: { state: AppState; ticket: Ticket
           {ticket.labels.map(label => <span key={label} className="chip">#{label}</span>)}
         </div>
         {!!ticket.attachments?.length && <Attachments files={ticket.attachments} />}
+        {!solo && <TicketOwnership state={state} ticket={ticket} />}
         {ticket.aliases.length > 0 && <p className="ticket-dialog__meta">Was {ticket.aliases.join(', ')}</p>}
       </div>
       <p className="ticket-dialog__foot">{ticket.createdAt === ticket.updatedAt ? 'Added' : 'Updated'} {ago(ticket.updatedAt)} by {who(state, ticket.updatedBy)}</p>
     </div>
+  );
+}
+
+/** Who owns the deliverable, who coordinates it, how it fits with other parts, and what done means (docs/ownership.md). */
+function TicketOwnership({ state, ticket }: { state: AppState; ticket: Ticket }) {
+  const parent = ticket.parentId ? state.tickets.find(t => t.id === ticket.parentId) : undefined;
+  const parts = state.tickets.filter(t => t.parentId === ticket.id);
+  const name = (id?: string) => !id ? 'Unassigned' : id === 'user' ? (state.settings.userName || 'You') : state.bots.find(b => b.id === id)?.name ?? 'A removed agent';
+  const rows: [string, string][] = [
+    ['Owner', name(ticket.assigneeId)],
+    ...(ticket.coordinatorId ? [['Coordinator', name(ticket.coordinatorId)] as [string, string]] : []),
+    ...(parent ? [['Part of', `${parent.key} ${parent.title}`] as [string, string]] : []),
+    ...(parts.length ? [['Parts', parts.map(t => `${t.key} (${name(t.assigneeId)})`).join(', ')] as [string, string]] : []),
+    ...(ticket.scope ? [['Scope', ticket.scope] as [string, string]] : []),
+    ...(ticket.interfaces ? [['Files and interfaces', ticket.interfaces] as [string, string]] : []),
+    ...(ticket.acceptance ? [['Acceptance', ticket.acceptance] as [string, string]] : []),
+  ];
+  if (rows.length === 1 && !ticket.assigneeId) return null;
+  return (
+    <dl className="ticket-ownership" aria-label="Ownership">
+      {rows.map(([label, value]) => <div key={label} className="ticket-ownership__row"><dt>{label}</dt><dd>{value}</dd></div>)}
+    </dl>
   );
 }
 
@@ -302,16 +325,21 @@ function TicketEditor({ state, ticket, agentOptions, onDone, onError }: { state:
   const [labelDraft, setLabelDraft] = useState('');
   const [projectId, setProjectId] = useState(ticket.projectId ?? NO_PROJECT);
   const [assignee, setAssignee] = useState(ticket.assigneeId ?? UNASSIGNED);
+  const [coordinator, setCoordinator] = useState(ticket.coordinatorId ?? UNASSIGNED);
+  const [scope, setScope] = useState(ticket.scope ?? '');
+  const [acceptance, setAcceptance] = useState(ticket.acceptance ?? '');
   const [files, setFiles] = useState<Attachment[]>(ticket.attachments ?? []);
   const [error, setError] = useState('');
   const home = state.projects.find(p => p.id === projectId);
   const solo = !!home && !ticketsShared(home);
   const statusOptions = STATUS_OPTIONS.some(option => option.value === status) ? STATUS_OPTIONS
     : [{ value: status, label: TICKET_STATUS_TEXT[status], leading: <StatusMark status={status} /> }, ...STATUS_OPTIONS];
+  const coordinatorOptions = agentOptions.map(o => o.value === UNASSIGNED ? { ...o, label: 'No coordinator' } : o);
   const save = (e: FormEvent) => {
     e.preventDefault();
     api().updateTicket(ticket.id, { title, notes, type, status, priority, labels: commitLabels(labels, labelDraft), attachments: files,
       assigneeId: solo ? null : assignee || null,
+      ...(solo ? {} : { coordinatorId: coordinator || null, scope, acceptance }),
       ...(projectId !== (ticket.projectId ?? NO_PROJECT) ? { projectId: projectId || null } : {}) })
       .then(() => { setError(''); onError(''); onDone(); }, err => { const message = cleanError(err); setError(message); onError(message); });
   };
@@ -327,6 +355,11 @@ function TicketEditor({ state, ticket, agentOptions, onDone, onError }: { state:
       </div>
       <div className="ticket-dialog__body">
         <textarea value={notes} maxLength={4000} rows={8} placeholder="Add a description…" aria-label="Description" onChange={e => setNotes(e.target.value)} />
+        {!solo && <div className="ticket-ownership-edit">
+          <Select ariaLabel="Coordinator" value={coordinator} options={coordinatorOptions} onChange={setCoordinator} menuClassName="assignee-menu" />
+          <textarea value={scope} maxLength={2000} rows={2} placeholder="Owner's scope: what's theirs and what isn't" aria-label="Scope" onChange={e => setScope(e.target.value)} />
+          <textarea value={acceptance} maxLength={2000} rows={2} placeholder="Acceptance criteria and expected verification" aria-label="Acceptance criteria" onChange={e => setAcceptance(e.target.value)} />
+        </div>}
         <div className="ticket-compose__props">
           <Select<TicketType> ariaLabel="Type" value={type} options={TYPE_OPTIONS} showLeading onChange={setType} />
           <Select ariaLabel="Project" value={projectId} options={projectOptions(state)} showLeading onChange={setProjectId} menuClassName="assignee-menu" />

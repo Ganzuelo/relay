@@ -703,6 +703,120 @@ try {
     assert.match(dispatchedPrompt, /Task: Verify release notes/);
     c.projects.remove(proj.id);
   });
+  await check('ownership: reassignment cancels a busy recipient\'s queued handoff and report obligation', async () => {
+    const sender = make('Ownership Sender'), receiver = make('Ownership Receiver');
+    const receiverBot = c.state.bots.find(b => b.id === receiver.id);
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    let deliveries = 0;
+    models.set(receiver.id, async ctx => { if (ctx.prompt === 'prior work') await blocked; else deliveries++; });
+    const busy = c.sendPrompt(receiver.id, 'prior work');
+    await until(() => prompts.get(receiver.id)?.prompt === 'prior work');
+    const ticket = c.tickets.add({ title: 'Queued ownership fix', status: 'todo', assigneeId: sender.id }, 'user');
+    const handed = await c.userHandoffTask(sender.id, receiver.id, { objective: ticket.title, ticket: ticket.key });
+    assert.equal(c.handoffs.filter(h => h.to === receiver.id).length, 1);
+    c.updateTicket(ticket.id, { assigneeId: 'user' });
+    assert.equal(c.handoffs.filter(h => h.to === receiver.id).length, 0);
+    const task = receiverBot.sessions.find(s => s.id === handed.sessionId);
+    assert.equal(task.contract, undefined);
+    assert.equal(task.requestedBy, undefined);
+    assert.match(peers(sender.id, 'out').at(-1).peer.error, /reassigned/);
+    assert.equal(peers(sender.id, 'out').at(-1).peer.handoff.queued, false);
+    release(); await busy; await settle();
+    assert.equal(deliveries, 0, 'old owner never executes the queued work');
+  });
+
+  await check('ownership: delivery rechecks ticket ownership even if queue cleanup was bypassed', async () => {
+    const sender = make('Guard Sender'), receiver = make('Guard Receiver');
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    let deliveries = 0;
+    models.set(receiver.id, async ctx => { if (ctx.prompt === 'prior work') await blocked; else deliveries++; });
+    const busy = c.sendPrompt(receiver.id, 'prior work');
+    await until(() => prompts.get(receiver.id)?.prompt === 'prior work');
+    const ticket = c.tickets.add({ title: 'Guard stale handoff', status: 'todo', assigneeId: sender.id }, 'user');
+    await c.userHandoffTask(sender.id, receiver.id, { objective: ticket.title, ticket: ticket.key });
+    // Simulate stale persisted/queued state rather than using coordinator cleanup.
+    c.tickets.update(ticket.id, { assigneeId: 'user' }, 'user');
+    release(); await busy; await settle();
+    assert.equal(deliveries, 0);
+    assert.match(peers(sender.id, 'out').at(-1).peer.error, /no longer available/);
+  });
+
+  await check('ownership: approval cannot overwrite reassignment while the request was pending', async () => {
+    const sender = make('Approval Sender'), receiver = make('Approval Receiver');
+    const ticket = c.tickets.add({ title: 'Approval ownership race', status: 'todo', assigneeId: sender.id }, 'user');
+    let failure;
+    models.set(sender.id, async () => {
+      try { await c.handoffTask(sender.id, { agent: receiver.id, objective: ticket.title, ticket: ticket.key }); }
+      catch (e) { failure = e.message; }
+    });
+    approvals = []; holdApprovals = true;
+    try {
+      const running = c.sendPrompt(sender.id, 'Transfer this ticket');
+      await until(() => approvals.some(m => m.botId === sender.id));
+      const request = approvals.find(m => m.botId === sender.id);
+      c.tickets.update(ticket.id, { assigneeId: 'user' }, 'user');
+      c.respondApproval(sender.id, request.approval.requestId, true);
+      await running; await settle();
+      assert.match(failure, /owned by|ownership.*changed/);
+      assert.equal(ticket.assigneeId, 'user');
+      assert.equal(peers(sender.id, 'out').length, 0, 'no handoff was staged');
+    } finally { holdApprovals = false; }
+  });
+
+  await check('ownership: first execution receives its ticket contract; another ticket gets a separate task', async () => {
+    const owner = make('Context Owner');
+    const seen = [];
+    models.set(owner.id, async ctx => { seen.push({ sessionId: ctx.bot.activeSessionId, instructions: ctx.bot.instructions, recovery: ctx.recoveryContext }); });
+    const first = c.tickets.add({ title: 'First deliverable', status: 'todo', assigneeId: owner.id,
+      scope: 'FIRST_SCOPE_ONLY', acceptance: 'FIRST_ACCEPTANCE' }, 'user');
+    const second = c.tickets.add({ title: 'Second deliverable', status: 'todo', assigneeId: owner.id,
+      scope: 'SECOND_SCOPE_ONLY', acceptance: 'SECOND_ACCEPTANCE' }, 'user');
+    c.sendTicket(first.id); c.sendTicket(second.id);
+    await until(() => seen.length === 2 && idle(owner.id));
+    assert.match(seen[0].instructions, /Work ownership:[\s\S]*FIRST_SCOPE_ONLY[\s\S]*FIRST_ACCEPTANCE/);
+    assert.match(seen[0].recovery, /FIRST_SCOPE_ONLY/);
+    assert.match(seen[1].instructions, /Work ownership:[\s\S]*SECOND_SCOPE_ONLY[\s\S]*SECOND_ACCEPTANCE/);
+    assert.doesNotMatch(seen[1].instructions, /FIRST_SCOPE_ONLY/);
+    assert.notEqual(seen[0].sessionId, seen[1].sessionId);
+    const bot = c.state.bots.find(b => b.id === owner.id);
+    assert.equal(bot.sessions.find(s => s.id === seen[0].sessionId).contract.ticketId, first.id);
+    assert.equal(bot.sessions.find(s => s.id === seen[1].sessionId).contract.ticketId, second.id);
+  });
+
+  await check('ownership: a scope edit during approval invalidates the approved brief', async () => {
+    const sender = make('Scope Sender'), receiver = make('Scope Receiver');
+    const ticket = c.tickets.add({ title: 'Approval scope race', status: 'todo', assigneeId: sender.id, scope: 'Original scope' }, 'user');
+    let failure;
+    models.set(sender.id, async () => {
+      try { await c.handoffTask(sender.id, { agent: receiver.id, objective: ticket.title, ticket: ticket.key }); }
+      catch (e) { failure = e.message; }
+    });
+    approvals = []; holdApprovals = true;
+    try {
+      const running = c.sendPrompt(sender.id, 'Transfer this ticket');
+      await until(() => approvals.some(m => m.botId === sender.id));
+      const request = approvals.find(m => m.botId === sender.id);
+      c.tickets.update(ticket.id, { scope: 'Expanded scope' }, 'user');
+      c.respondApproval(sender.id, request.approval.requestId, true);
+      await running; await settle();
+      assert.match(failure, /scope changed while approval was pending/);
+      assert.equal(ticket.assigneeId, sender.id);
+      assert.equal(peers(sender.id, 'out').length, 0);
+    } finally { holdApprovals = false; }
+  });
+
+  await check('ownership: an idle recipient starts only after the ticket transfer is applied', async () => {
+    const sender = make('Immediate Sender'), receiver = make('Immediate Receiver');
+    const ticket = c.tickets.add({ title: 'Immediate ownership transfer', status: 'todo', assigneeId: sender.id }, 'user');
+    let seenOwner;
+    models.set(receiver.id, async () => { seenOwner = ticket.assigneeId; });
+    await c.userHandoffTask(sender.id, receiver.id, { objective: ticket.title, ticket: ticket.key });
+    await until(() => seenOwner !== undefined && idle(receiver.id));
+    assert.equal(seenOwner, receiver.id);
+    assert.equal(peers(sender.id, 'out').at(-1).peer.error, undefined);
+  });
 } finally {
   for (const client of clients.values()) await client.close().catch(() => {});
   await mcp.close();

@@ -57,7 +57,7 @@ export function RolesSettings({ state }: { state: AppState }) {
       {state.roles.map(role => <div className="role-option" key={role.id}>
         <div className="role-option__main">
           <span className="role-option__title">{role.title}</span>
-          <span className="skill-row__desc">{role.instructions || 'No instructions yet.'}{role.handoffTargets.length ? ` · Hands off to: ${role.handoffTargets.join(', ')}` : ''}</span>
+          <span className="skill-row__desc">{role.responsibilities ? `Owns: ${role.responsibilities}` : role.instructions || 'No instructions yet.'}{role.handoffTargets.length ? ` · Hands off to: ${role.handoffTargets.join(', ')}` : ''}</span>
         </div>
         <button className="icon-button icon-button--ghost" aria-label={`Edit ${role.title}`} disabled={pending} onClick={() => setEditing(role)}><Icon name="pencil" size={14} /></button>
         <button className="icon-button icon-button--ghost" aria-label={`Delete ${role.title}`} title="Delete template; assigned agents keep their role" disabled={pending} onClick={() => void remove(role.id)}><Icon name="trash" size={14} /></button>
@@ -82,6 +82,9 @@ function RoleEditor({ state, role, initialTitle, onCancel, onSaved }: { state: A
     <div className="role-editor__scroll">
       <label className="role-field">Title<input className="field" aria-label="Role title" autoFocus required maxLength={80} value={draft.title} onChange={e => set({ title: e.target.value })} /></label>
       <label className="role-field">Instructions<textarea className="field field--area" aria-label="Role instructions" value={draft.instructions} onChange={e => set({ instructions: e.target.value })} placeholder="How should an agent in this role work?" /></label>
+      <label className="role-field">Responsibilities<textarea className="field field--area" aria-label="Role responsibilities" maxLength={2000} value={draft.responsibilities ?? ''} onChange={e => set({ responsibilities: e.target.value })} placeholder="What this role owns and delivers, e.g. messaging, copy and visitor-journey review" /></label>
+      <label className="role-field">Hands off<textarea className="field field--area" aria-label="Role hands off" maxLength={2000} value={draft.handsOff ?? ''} onChange={e => set({ handsOff: e.target.value })} placeholder="Work this role leaves to others, e.g. page implementation goes to engineering" /></label>
+      <p className="role-dialog__note">Agents use these to decide what to keep and what to hand off. They guide routing; they don't restrict tools.</p>
       <div className="settings-card">
         <div className="settings-row"><span>Preferred runtime</span><Select<RuntimeKind | ''> ariaLabel="Role runtime" value={draft.preferredRuntime ?? ''}
           options={[{ value: '', label: 'Keep agent runtime' }, ...(Object.keys(RUNTIME_INFO) as RuntimeKind[]).filter(k => !RUNTIME_INFO[k].comingSoon).map(k => ({ value: k, label: RUNTIME_INFO[k].title }))]}

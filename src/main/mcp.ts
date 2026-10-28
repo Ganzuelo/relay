@@ -34,15 +34,18 @@ export interface AgentToolHost {
   environmentExec?(agentId: string, command: string, timeoutMs?: number): Promise<unknown>;
   routines?: { list(botId: string): Routine[] };
   manageRoutine?(botId: string, action: 'save' | 'pause' | 'resume' | 'delete', input?: RoutineInput, id?: string): Promise<unknown>;
-  listAgents(agentId: string): { id: string; name: string; role?: string; busy: boolean }[];
+  listAgents(agentId: string): { id: string; name: string; role?: string; primary?: boolean; responsibilities?: string; handsOff?: string; busy: boolean }[];
   sendMessage(agentId: string, p: { agent: string; message: string; reply_to?: string }): Promise<string>;
-  handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, signal?: AbortSignal): Promise<string>;
+  handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string;
+    deliverable?: string; scope?: string; retained?: string; interfaces?: string; acceptance?: string; ticket?: string }, signal?: AbortSignal): Promise<string>;
+  setTaskContract?(agentId: string, p: { deliverable?: string; scope?: string; interfaces?: string; acceptance?: string; exception?: string; ticket?: string }): string;
   notifyUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
   listProjectTodos?(agentId: string, project?: string): string;
   manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TicketStatus; assignee?: string | null; dispatch?: boolean }): string;
   listTickets?(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string }): string;
-  manageTicket?(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus; type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean }): string;
+  manageTicket?(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus; type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean;
+    coordinator?: string | null; scope?: string; interfaces?: string; acceptance?: string; part_of?: string | null }): string;
 }
 
 /** Relay Memory: durable facts shared across the team's chats, tasks and runtimes. */
@@ -155,7 +158,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
   }
   if (agents) {
     server.registerTool('list_agents', {
-      description: 'List the other agents on your Relay team: id, name, role, and whether they are busy right now.',
+      description: "List the other agents on your Relay team: id, name, role, the role's responsibilities and what it hands off (when recorded), whether it is the primary agent, and whether it is busy right now.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     }, async () => text(JSON.stringify(agents.listAgents(agentId))));
@@ -178,8 +181,27 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
           completed: z.string().optional().describe('What you already finished'),
           remaining: z.string().optional().describe('Specific next steps, written as yourself and addressed to the receiving agent as "you"'),
           message: z.string().optional().describe('Additional context for the receiving agent, written as yourself and addressed to them as "you"'),
+          deliverable: z.string().optional().describe('What the receiving agent becomes the responsible owner of (defaults to the ticket title or objective)'),
+          scope: z.string().optional().describe("The work that is theirs, so it doesn't overlap with anyone else's"),
+          retained: z.string().optional().describe('The part of mixed work you keep for yourself (e.g. copy and review while they implement)'),
+          interfaces: z.string().optional().describe('Files, components, APIs or contracts they must use or respect'),
+          acceptance: z.string().optional().describe('How the result will be checked: acceptance criteria and expected verification'),
+          ticket: z.string().optional().describe("A ticket key (REL-12) this hands over. Its owner becomes the receiving agent; you can only hand over tickets you own (or any, if you keep the tickets)"),
         },
       }, async (p, extra) => { try { return text(await agents.handoffTask!(agentId, p, extra.signal)); } catch (e) { return fail(e); } });
+    }
+    if (agents.setTaskContract) {
+      server.registerTool('set_task_contract', {
+        description: "Record what you own in your current task: the deliverable, its scope, interfaces and acceptance criteria, and optionally the ticket (only one you own, or an unassigned one if you keep the tickets). Before substantial work outside your role's responsibilities, record the reason as exception; Relay tells the coordinator and the user. Minor adjacent edits and work the user explicitly asked you to do don't need one.",
+        inputSchema: {
+          deliverable: z.string().optional(),
+          scope: z.string().optional().describe('The work you are doing'),
+          interfaces: z.string().optional().describe('Files, components or APIs involved'),
+          acceptance: z.string().optional().describe('How the result will be checked'),
+          exception: z.string().optional().describe('Why you are doing substantial work outside your role, e.g. "Josh asked me to" or "no engineer on the team"'),
+          ticket: z.string().optional().describe('Ticket key (REL-12)'),
+        },
+      }, async p => { try { return text(agents.setTaskContract!(agentId, p)); } catch (e) { return fail(e); } });
     }
     server.registerTool('notify_user', {
       description: "Ping the user in the Relay notification inbox, with a desktop alert when Relay is unfocused. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
@@ -209,8 +231,13 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
           type: z.enum(['story', 'bug', 'task', 'spike']).optional(),
           priority: z.enum(['urgent', 'high', 'normal', 'low']).optional(),
           labels: z.array(z.string()).optional().describe('Replaces the labels'),
-          assignee: z.string().nullable().optional().describe('Agent name or id, or the user\'s name; null unassigns'),
-          dispatch: z.boolean().optional().describe('When true and the ticket is assigned and open, immediately queue it for the assignee'),
+          assignee: z.string().nullable().optional().describe('The one responsible owner: agent name or id, or the user\'s name; null unassigns'),
+          dispatch: z.boolean().optional().describe('When true and the ticket is assigned and open, immediately queue it for the assignee (skipped if they already have it)'),
+          coordinator: z.string().nullable().optional().describe('Who tracks the outcome (defaults to you when you assign it to someone else); null clears'),
+          scope: z.string().optional().describe("The owner's work, so it doesn't overlap with other parts"),
+          interfaces: z.string().optional().describe('Files, components or APIs the work touches or must respect'),
+          acceptance: z.string().optional().describe('Acceptance criteria and expected verification'),
+          part_of: z.string().nullable().optional().describe('Key of the larger deliverable this is one part of, when splitting multi-agent work; null detaches'),
         },
       }, async p => { try { return text(agents.manageTicket!(agentId, p)); } catch (e) { return fail(e); } });
     }

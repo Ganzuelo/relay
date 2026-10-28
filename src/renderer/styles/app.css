@@ -912,6 +912,7 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .handoff-card__btn:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
 .handoff-card__objective { font-size: 13px; line-height: 18px; color: var(--sand-text-primary); font-weight: 500; }
 .handoff-card__meta { display: flex; flex-wrap: wrap; gap: 5px; }
+.handoff-card__ownership { margin-bottom: 5px; }
 .handoff-card__pill {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 8px; border-radius: 9999px;
   background: var(--sand-bg-secondary); font-size: 11px; color: var(--sand-text-tertiary);
@@ -1389,6 +1390,13 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .ticket-dialog__prop { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; border: 0.909px solid var(--hairline); font-size: 13px; line-height: 18px; }
 .ticket-dialog__prop .todo-row__nobody { width: 16px; height: 16px; }
 .ticket-dialog__meta, .ticket-dialog__foot { margin: 0; font-size: 12px; line-height: 16px; color: var(--sand-text-tertiary); }
+/* Ownership: owner, coordinator, parts, scope and acceptance (tickets and task sessions). */
+.ticket-ownership { display: grid; gap: 6px; margin: 0; padding-top: 12px; border-top: 0.5px solid var(--hairline); font-size: 13px; line-height: 18px; }
+.ticket-ownership__row { display: grid; grid-template-columns: 120px 1fr; gap: 8px; }
+.ticket-ownership dt { color: var(--sand-text-tertiary); }
+.ticket-ownership dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-editor .ticket-ownership { padding-top: 0; border-top: 0; }
+.ticket-ownership-edit { display: grid; gap: 8px; padding-top: 8px; border-top: 0.5px solid var(--hairline); }
 .ticket-dialog__foot, .ticket-dialog .ticket-compose__foot { flex: none; border-top: 0.5px solid var(--hairline); }
 .ticket-dialog__foot { padding: 10px 16px 14px; }
 .ticket-dialog .ticket-compose__props { border-top: 0; padding: 0; }

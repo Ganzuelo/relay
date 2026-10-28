@@ -130,10 +130,41 @@ export interface RoleTemplate {
   preferredModel?: string;
   permissions: PermissionMode;
   handoffTargets: string[];
+  /** What this role owns and delivers. Guidance for routing work, never a tool restriction. Absent on older roles. */
+  responsibilities?: string;
+  /** Work this role leaves to others or hands off (e.g. "production code goes to engineering"). Absent on older roles. */
+  handsOff?: string;
   builtIn?: boolean;
   adHoc?: boolean;
 }
 export type RoleInput = Omit<RoleTemplate, 'id' | 'builtIn' | 'adHoc'>;
+
+/**
+ * Who is responsible for one deliverable and what "done" means (docs/ownership.md). One owner per deliverable; a
+ * coordinator tracks the outcome when the work was delegated. Lives on the owner's task session; a linked ticket's
+ * assignee is the same owner.
+ */
+export interface WorkContract {
+  deliverable: string;
+  /** The agent responsible for the deliverable (the session's agent). */
+  ownerId: string;
+  /** The agent (or 'user') tracking the outcome. */
+  coordinatorId?: string;
+  /** The work this owner is doing. */
+  scope: string;
+  /** What the delegating agent kept for itself, when it split mixed work. */
+  retained?: string;
+  /** Files, components, APIs or other interfaces the work touches or must respect. */
+  interfaces?: string;
+  acceptance?: string;
+  ticketId?: string;
+  /** Why the owner is doing substantial work outside its role's responsibilities (user override, no fitting agent…). */
+  exception?: string;
+  /** The task session it was handed over from. */
+  fromSessionId?: string;
+  updatedAt: number;
+}
+export type WorkContractInput = Partial<Pick<WorkContract, 'deliverable' | 'scope' | 'retained' | 'interfaces' | 'acceptance' | 'exception'>>;
 
 export interface RoleSkillChoice {
   key: string;
@@ -190,6 +221,8 @@ export interface TaskSession {
   folders?: string[];
   /** The agent that handed over this task and is owed a report, with its "Checking with…" card. Cleared once the report is sent. */
   requestedBy?: AgentRef & { exchangeId?: string; handoff?: boolean };
+  /** Ownership of the deliverable this task works on. Carried into continuations. */
+  contract?: WorkContract;
 }
 
 export type InstructionFilePolicy = 'allow' | 'ask' | 'never';
@@ -273,8 +306,16 @@ export interface Ticket {
   labels: string[];
   /** Files copied into Relay, same as chat attachments. */
   attachments?: Attachment[];
-  /** An agent id, or 'user' when the person using Relay is doing it. */
+  /** An agent id, or 'user' when the person using Relay is doing it. The deliverable's one responsible owner. */
   assigneeId?: string;
+  /** Who tracks the outcome when the work is delegated: an agent id or 'user'. */
+  coordinatorId?: string;
+  /** What the owner delivers, files/interfaces it must respect, and when it's done. */
+  scope?: string;
+  interfaces?: string;
+  acceptance?: string;
+  /** The larger deliverable this ticket is one part of (split multi-agent work). */
+  parentId?: string;
   links: TicketLink[];
   /** 'user', or the id of the agent who added it. */
   createdBy: string;
@@ -283,8 +324,11 @@ export interface Ticket {
   /** Who last changed it: 'user' or an agent id. */
   updatedBy: string;
 }
-export type TicketInput = Partial<Pick<Ticket, 'title' | 'notes' | 'status' | 'type' | 'priority' | 'labels' | 'attachments'>> & {
+export type TicketInput = Partial<Pick<Ticket, 'title' | 'notes' | 'status' | 'type' | 'priority' | 'labels' | 'attachments' | 'scope' | 'interfaces' | 'acceptance'>> & {
   assigneeId?: string | null;
+  coordinatorId?: string | null;
+  /** null detaches it from its parent deliverable. */
+  parentId?: string | null;
   /** null takes it out of its project. Moving gives it a new key and keeps the old one as an alias. */
   projectId?: string | null;
 };
@@ -523,6 +567,8 @@ export interface PeerMessageInfo {
 export interface HandoffInfo {
   sessionId: string;
   checkpoint: TaskCheckpoint;
+  /** Ownership the handoff transferred. Absent on handoffs from before work contracts. */
+  contract?: WorkContract;
   folders?: string[];
   queued?: boolean;
 }
@@ -861,7 +907,7 @@ export interface RelayApi {
   startTask(botId: string, carryContext: boolean): Promise<void>;
   switchTask(botId: string, sessionId: string): Promise<void>;
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string): Promise<void>;
-  handoffTask(fromBotId: string, toBotId: string, input?: Partial<TaskCheckpoint> & { message?: string }): Promise<{ sessionId: string }>;
+  handoffTask(fromBotId: string, toBotId: string, input?: Partial<TaskCheckpoint> & WorkContractInput & { message?: string; ticket?: string }): Promise<{ sessionId: string }>;
   markNotificationRead(id?: string): Promise<void>;
   dismissNotification(id: string): Promise<void>;
   respondApproval(botId: string, requestId: string, approve: boolean, remember?: boolean): Promise<void>;
@@ -924,8 +970,9 @@ export interface RelayApi {
   removeTicket(id: string): Promise<void>;
   /** Folds an Inbox ticket into another: its title and notes join the target's notes and its key becomes an alias. */
   mergeTicket(id: string, intoId: string): Promise<Ticket>;
-  /** Messages the assignee with the ticket (queued behind anything they're doing). */
-  sendTicket(id: string): Promise<void>;
+  /** Messages the assignee with the ticket (queued behind anything they're doing). 'already' when they already have it
+   * (queued, in a handoff, or in progress); nothing is sent twice. */
+  sendTicket(id: string): Promise<'queued' | 'already'>;
   setTicketPrefix(projectId: string, prefix: string): Promise<void>;
   projectGit(id: string): Promise<ProjectGit>;
   /** Commits on `branch` that aren't on the base branch (or its latest commits when it is the base). */

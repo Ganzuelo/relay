@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleDecision, RoleInput, RoleTemplate, RelayNotification, RuntimeKind, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
-import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
+import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES, ticketClosed } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
-import { effectiveInstructions, roleTitleKey } from '../shared/roles';
+import { effectiveInstructions, roleScope, roleTitleKey } from '../shared/roles';
+import { cleanContractInput, CONTRACT_FIELD_LIMIT, contractLines, ownershipConflict, roleFitInstructions } from './ownership';
 import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, saveState, saveTickets, setKey } from './store';
@@ -64,6 +65,12 @@ interface ActiveRun {
   inbound?: { hop: number; latest: Map<string, Message> };
 }
 
+/** handoff_task's arguments: the checkpoint, plus the ownership being transferred (docs/ownership.md). */
+interface HandoffRequest {
+  agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string;
+  deliverable?: string; scope?: string; retained?: string; interfaces?: string; acceptance?: string; ticket?: string;
+}
+
 /** Agent messages in a row without a user turn; the next send is refused, so agents can't bounce work around forever. */
 const MAX_PEER_HOPS = 6;
 const MAX_PEER_SENDS = MAX_MENTIONS;
@@ -87,6 +94,7 @@ interface RunOutcome { queueRedirect?: boolean; outcome: 'done' | 'stopped' | 'e
 
 interface QueuedHandoff {
   to: string;
+  ticketId?: string;
   from: AgentRef;
   sessionId: string;
   exchangeId: string;
@@ -839,9 +847,15 @@ export class Coordinator implements AgentToolHost {
     if (input.preferredRuntime && (!RUNTIME_INFO[input.preferredRuntime] || RUNTIME_INFO[input.preferredRuntime].comingSoon)) throw new Error('Choose an available runtime.');
     const defaultSkills = [...new Set(input.defaultSkills)];
     this.skills.validateRoleSkills(defaultSkills);
+    const scope = (value: unknown, label: string) => {
+      if (value === undefined || value === null) return undefined;
+      if (typeof value !== 'string' || value.length > CONTRACT_FIELD_LIMIT) throw new Error(`${label} must be text of ${CONTRACT_FIELD_LIMIT.toLocaleString('en-US')} characters or fewer.`);
+      return value.trim();
+    };
     const role: RoleTemplate = { id: id ?? randomUUID(), title, instructions: input.instructions.trim(), defaultSkills,
       preferredRuntime: input.preferredRuntime || undefined, preferredModel: input.preferredModel?.trim() || undefined,
-      permissions: input.permissions, handoffTargets: [...new Set(input.handoffTargets)], builtIn: existing?.builtIn, adHoc };
+      permissions: input.permissions, handoffTargets: [...new Set(input.handoffTargets)],
+      responsibilities: scope(input.responsibilities, 'Responsibilities'), handsOff: scope(input.handsOff, 'Hands off'), builtIn: existing?.builtIn, adHoc };
     if (existing) this.state.roles = this.state.roles.map(r => r.id === id ? role : r); else this.state.roles.push(role);
     this.emit({ type: 'roles', roles: this.state.roles });
     this.persist();
@@ -965,7 +979,11 @@ export class Coordinator implements AgentToolHost {
     const session: TaskSession = { id: randomUUID(), title: carryContext ? previous.title : 'New task', createdAt: Date.now(),
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
       projectId: previous.projectId, workspace: carryContext ? previous.workspace : undefined,
+      // A continuation is the same work: ownership and the report owed to the delegating agent carry over.
+      ...(carryContext && previous.contract ? { contract: structuredClone(previous.contract) } : {}),
+      ...(carryContext && previous.requestedBy ? { requestedBy: previous.requestedBy } : {}),
       carryover: carryContext && !engineChanged ? recentExcerpts(history, bot.name) || previous.carryover : '' };
+    if (session.requestedBy) delete previous.requestedBy;
     this.pauseQueue(bot, 'The task changed');
     bot.sessions!.push(session); bot.activeSessionId = session.id; bot.sessionRef = undefined;
     session.configuration = configuration(bot, this.state);
@@ -1225,8 +1243,17 @@ export class Coordinator implements AgentToolHost {
   }
 
   private validateQueued(bot: Bot, item: QueuedMessage) {
-    if (item.botId !== bot.id || item.sessionId !== activeSession(bot).id) throw new Error('The task changed. Choose Send to this task to update the binding.');
-    if (item.configuration !== configuration(bot, this.state) || activeSession(bot).configuration !== item.configuration) throw new Error('Agent configuration changed. Review the task and update the binding.');
+    // Ticket dispatch can select its own task; ordinary composer messages remain bound to the active task.
+    const session = item.todo ? bot.sessions?.find(s => s.id === item.sessionId) : activeSession(bot);
+    if (item.botId !== bot.id || !session || item.sessionId !== session.id) throw new Error('The task changed. Choose Send to this task to update the binding.');
+    if (item.configuration !== configuration(bot, this.state) || session.configuration !== item.configuration) throw new Error('Agent configuration changed. Review the task and update the binding.');
+    if (item.todo) {
+      const ticket = this.tickets.find(item.todo.todoId);
+      if (!ticket || ticket.assigneeId !== bot.id || !this.sendable(ticket)) throw new Error('This ticket is no longer available for you to work on.');
+      if (session.projectId) throw new Error('Project execution is not enabled yet. Workspace isolation and scheduling must be verified first.');
+      if (usesChatGPT(bot, this.state) && session.runtimeBinding && session.runtimeBinding.registrationId !== this.state.accounts.openai.registrationId)
+        throw new Error('This task belongs to another ChatGPT connection. Switch back or start a new task before sending this ticket.');
+    }
     return this.queueMentions(bot.id, item.mentions.map(m => m.id));
   }
 
@@ -1305,6 +1332,10 @@ export class Coordinator implements AgentToolHost {
     if (opts.queuedId) this.validateQueued(bot, bot.queue!.find(q => q.id === opts.queuedId)!);
     if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
     this.connections.assertReady(botId);
+    if (opts.queuedId) {
+      const item = bot.queue!.find(q => q.id === opts.queuedId)!;
+      if (item.todo) this.prepareTicketTask(bot, item);
+    }
     const session = activeSession(bot);
     if (handoff) session.requestedBy = { ...handoff.from, exchangeId: handoff.exchangeId, handoff: true };
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
@@ -1314,8 +1345,9 @@ export class Coordinator implements AgentToolHost {
     const topic = incoming.length && !handoff ? incoming.map(m => m.text).join('\n') : text;
     if (!session.checkpoint.objective && !opts.kickoff && !isReply) session.checkpoint.objective = topic.slice(0, 2000);
     if ((session.title === 'New task' || session.title === 'Current task') && !isReply) session.title = opts.kickoff ? 'Setup' : (topic.trim() || attachments.map(a => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 70);
-    const packet = [contextPacket(bot, session), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
-    const recoveryContext = contextPacket(bot, session, history);
+    const ownership = this.ownershipLines(bot, session);
+    const packet = [contextPacket(bot, session, undefined, ownership), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
+    const recoveryContext = contextPacket(bot, session, history, ownership);
     const adapter = this.adapterFor(bot);
     const stateful = RELAY_CAPABLE.has(adapter);
     const attachmentCost = attachments.reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
@@ -1712,10 +1744,24 @@ export class Coordinator implements AgentToolHost {
   }
 
   private ticketView(t: Ticket) {
-    const name = (id?: string) => !id ? undefined : id === 'user' ? (this.state.settings.userName || 'user') : this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent';
+    const name = (id?: string) => !id ? undefined : this.nameOf(id);
+    const parts = this.tickets.list().filter(x => x.parentId === t.id);
     return { key: t.key, id: t.id, project: this.state.projects.find(p => p.id === t.projectId)?.name, type: t.type, title: t.title, status: t.status, priority: t.priority,
-      labels: t.labels.length ? t.labels : undefined, assignee: name(t.assigneeId), notes: t.notes || undefined,
-      addedBy: t.createdBy === 'user' ? 'user' : name(t.createdBy), updated: new Date(t.updatedAt).toISOString() };
+      labels: t.labels.length ? t.labels : undefined, assignee: name(t.assigneeId), coordinator: name(t.coordinatorId),
+      scope: t.scope, interfaces: t.interfaces, acceptance: t.acceptance,
+      partOf: t.parentId ? this.tickets.find(t.parentId)?.key : undefined, parts: parts.length ? parts.map(x => `${x.key} (${name(x.assigneeId) ?? 'unassigned'})`) : undefined,
+      notes: t.notes || undefined, addedBy: t.createdBy === 'user' ? 'user' : name(t.createdBy), updated: new Date(t.updatedAt).toISOString() };
+  }
+
+  /** An agent's name, the user's name for 'user', or a placeholder for an agent that was removed. */
+  private nameOf(id: string): string {
+    return id === 'user' ? (this.state.settings.userName || 'the user') : this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent';
+  }
+
+  /** The active task's work contract as context lines, with the linked ticket's current scope when it has one. */
+  private ownershipLines(bot: Bot, session: TaskSession): string[] | undefined {
+    if (!session.contract) return undefined;
+    return contractLines(session.contract, id => this.nameOf(id), id => this.tickets.find(id)?.key, bot.id);
   }
 
   listTickets(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string } = {}) {
@@ -1738,21 +1784,27 @@ export class Coordinator implements AgentToolHost {
   }
 
   manageTicket(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus;
-    type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean }) {
+    type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean;
+    coordinator?: string | null; scope?: string; interfaces?: string; acceptance?: string; part_of?: string | null }) {
     if (!this.runs.has(agentId)) throw new Error('You can only change tickets while working on a request.');
     const manager = this.managesTodos(agentId);
     const primary = this.primaryId ? this.bot(this.primaryId).name : '';
     const user = this.state.settings.userName || 'the user';
     const project = p.project ? this.ticketProject(p.project) : undefined;
     const assigneeId = p.assignee === undefined ? undefined : p.assignee === null || p.assignee === '' ? null : this.resolveAssignee(p.assignee);
-    const fields: TicketInput = { title: p.title, notes: p.notes, status: p.status, type: p.type, priority: p.priority, labels: p.labels, assigneeId };
+    const coordinatorId = p.coordinator === undefined ? undefined : p.coordinator === null || p.coordinator === '' ? null : this.resolveAssignee(p.coordinator);
+    const parentId = p.part_of === undefined ? undefined : p.part_of === null || p.part_of === '' ? null : this.agentTicket(p.part_of).id;
+    const fields: TicketInput = { title: p.title, notes: p.notes, status: p.status, type: p.type, priority: p.priority, labels: p.labels, assigneeId,
+      coordinatorId, scope: p.scope, interfaces: p.interfaces, acceptance: p.acceptance, parentId };
     const where = (t: Ticket) => this.state.projects.find(x => x.id === t.projectId)?.name ?? 'no project';
     if (p.action === 'add') {
       if (!manager) throw new Error(`${primary} (the primary agent) keeps the tickets. Ask them to add it.`);
+      // Whoever plans delegated work tracks it unless they name another coordinator.
+      if (coordinatorId === undefined && assigneeId && assigneeId !== agentId) fields.coordinatorId = agentId;
       const ticket = this.showTickets(this.tickets.add({ ...fields, status: p.status ?? (project ? 'todo' : 'inbox'), projectId: project?.id }, agentId));
       if (p.dispatch && this.sendable(ticket)) {
-        this.sendTicket(ticket.id);
-        return `Added ${ticket.key} to ${where(ticket)} and dispatched it to ${this.bot(ticket.assigneeId!).name}.`;
+        const sent = this.sendTicket(ticket.id);
+        return `Added ${ticket.key} to ${where(ticket)} and ${sent === 'already' ? 'left it with' : 'dispatched it to'} ${this.bot(ticket.assigneeId!).name}${sent === 'already' ? ', who already has it' : ''}.`;
       }
       return `Added ${ticket.key} to ${where(ticket)}${ticket.status === 'inbox' ? `'s Inbox for ${user} to triage` : ''}.`;
     }
@@ -1763,16 +1815,21 @@ export class Coordinator implements AgentToolHost {
       this.tickets.remove(ticket.id);
       return `Removed ${ticket.key} from ${where(ticket)}.`;
     }
-    // Other agents keep their own tickets current: status and notes only.
-    if (!manager && (ticket.assigneeId !== agentId || [p.title, p.type, p.priority, p.labels, p.project, assigneeId].some(v => v !== undefined)))
+    // Other agents keep their own tickets current: status and notes only. Ownership, scope and acceptance are the coordinator's.
+    if (!manager && (ticket.assigneeId !== agentId || [p.title, p.type, p.priority, p.labels, p.project, assigneeId, coordinatorId, p.scope, p.interfaces, p.acceptance, parentId].some(v => v !== undefined)))
       throw new Error(`You can only update the status and notes of tickets assigned to you. ${primary} (the primary agent) manages the rest.`);
     // Only the user takes a ticket out of the Inbox.
     if ((ticket.status === 'inbox' && ((p.status && p.status !== 'inbox') || p.dispatch)) || (ticket.status !== 'inbox' && p.status === 'inbox'))
       throw new Error(`The Inbox is ${user}'s to triage: ${ticket.key} ${ticket.status === 'inbox' ? 'is waiting there for them' : "can't be moved back into it"}.`);
+    const previousOwner = ticket.assigneeId;
+    if (coordinatorId === undefined && assigneeId && assigneeId !== agentId && !ticket.coordinatorId) fields.coordinatorId = agentId;
     const updated = this.showTickets(this.tickets.update(ticket.id, { ...fields, ...(p.project !== undefined ? { projectId: project?.id ?? null } : {}) }, agentId));
+    this.ownerChanged(updated, previousOwner);
     if (p.dispatch && this.sendable(updated)) {
-      this.sendTicket(updated.id);
-      return `Updated ${updated.key} and dispatched it to ${this.bot(updated.assigneeId!).name}.`;
+      const sent = this.sendTicket(updated.id);
+      return sent === 'already'
+        ? `Updated ${updated.key}. ${this.bot(updated.assigneeId!).name} already has it (queued, in a handoff, or in progress), so it wasn't sent again.`
+        : `Updated ${updated.key} and dispatched it to ${this.bot(updated.assigneeId!).name}.`;
     }
     return `Updated ${updated.key}${updated.key !== ticket.key ? ` (was ${ticket.key})` : ''}.`;
   }
@@ -1797,6 +1854,27 @@ export class Coordinator implements AgentToolHost {
     return ticket;
   }
 
+  /**
+   * A ticket changed hands: the previous owner's task stops claiming it and they're told, and any copy still waiting in
+   * their queue is dropped so the deliverable is never worked on twice. Nothing here dispatches the new owner.
+   */
+  private ownerChanged(ticket: Ticket, previousOwner: string | undefined, quiet = false) {
+    if (!previousOwner || previousOwner === ticket.assigneeId || previousOwner === 'user') return;
+    const bot = this.state.bots.find(b => b.id === previousOwner);
+    if (!bot) return;
+    let changed = false;
+    const sessions = new Set((bot.sessions ?? []).filter(s => s.contract?.ticketId === ticket.id).map(s => s.id));
+    const handoffs = this.handoffs.filter(h => h.to === bot.id && (h.ticketId === ticket.id || sessions.has(h.sessionId)));
+    this.handoffs = this.handoffs.filter(h => !handoffs.includes(h));
+    for (const handoff of handoffs) this.cancelHandoff(bot, handoff, `${ticket.key} was reassigned; this queued handoff was canceled.`);
+    for (const session of bot.sessions ?? []) if (session.contract?.ticketId === ticket.id) { delete session.contract; changed = true; }
+    const queued = bot.queue?.filter(q => q.todo?.todoId === ticket.id) ?? [];
+    if (queued.length) { bot.queue = bot.queue!.filter(q => !queued.includes(q)); changed = true; }
+    if (changed) this.putBot(bot);
+    if (!quiet && (changed || bot.sessions?.some(s => s.id === bot.activeSessionId))) this.putMessage({ id: randomUUID(), botId: bot.id, sessionId: bot.activeSessionId, role: 'event',
+      text: `${ticket.key} is now owned by ${ticket.assigneeId ? this.nameOf(ticket.assigneeId) : 'nobody'}; ${bot.name} no longer owns it.`, createdAt: Date.now() });
+  }
+
   /** Quick capture: straight to the Inbox, linked to the chat it came from. */
   captureTicket(title: string, projectId?: string, session?: { botId: string; sessionId: string }) {
     const bot = session && this.state.bots.find(b => b.id === session.botId);
@@ -1807,6 +1885,7 @@ export class Coordinator implements AgentToolHost {
   updateTicket(id: string, input: TicketInput) {
     const before = this.tickets.get(id).assigneeId;
     const ticket = this.showTickets(this.tickets.update(id, input, 'user'));
+    this.ownerChanged(ticket, before);
     if (ticket.assigneeId !== before && this.sendable(ticket)) this.sendTicket(ticket.id);
     return ticket;
   }
@@ -1814,37 +1893,101 @@ export class Coordinator implements AgentToolHost {
   removeTicket(id: string) { this.tickets.remove(id); }
   mergeTicket(id: string, into: string) { return this.tickets.merge(id, into, 'user'); }
 
-  /** Queues the ticket for its assignee, behind anything they're already doing. Delivery marks it in progress. */
-  sendTicket(id: string) {
+  /**
+   * Queues the ticket for its assignee, behind anything they're already doing. Delivery marks it in progress. Returns
+   * 'already' (and queues nothing) when the owner already has it: waiting in their queue, in a handoff they haven't
+   * reported on, or in the task they're running now.
+   */
+  sendTicket(id: string): 'queued' | 'already' {
     const ticket = this.tickets.get(id);
     if (!ticket.assigneeId || ticket.assigneeId === 'user') throw new Error('Assign the ticket to an agent first.');
     if (ticketClosed(ticket.status)) throw new Error(ticket.status === 'canceled' ? 'This ticket is canceled. Reopen it first.' : 'This ticket is done. Reopen it first.');
     if (ticket.status === 'inbox') throw new Error('Accept the ticket from the Inbox first.');
     if (!this.agentTickets().includes(ticket)) throw new Error('This project’s ticket board is private. Share it with agents to send them tickets.');
     const bot = this.bot(ticket.assigneeId);
-    if (bot.queue?.some(q => q.todo?.todoId === ticket.id)) return;
+    if (this.holdsTicket(bot, ticket.id)) return 'already';
     this.submitPrompt(bot.id, this.ticketBrief(ticket), [], { todoId: ticket.id, ...(ticket.projectId ? { projectId: ticket.projectId } : {}) });
+    return 'queued';
+  }
+
+  /** Whether `bot` already has `ticketId` in hand: queued, handed over and not reported on, or running now. */
+  private holdsTicket(bot: Bot, ticketId: string): boolean {
+    if (bot.queue?.some(q => q.todo?.todoId === ticketId)) return true;
+    if (this.handoffs.some(h => h.to === bot.id && bot.sessions?.find(s => s.id === h.sessionId)?.contract?.ticketId === ticketId)) return true;
+    if (bot.sessions?.some(s => s.contract?.ticketId === ticketId && s.requestedBy?.handoff)) return true;
+    return this.runs.has(bot.id) && bot.sessions?.find(s => s.id === bot.activeSessionId)?.contract?.ticketId === ticketId;
   }
 
   private ticketBrief(ticket: Ticket) {
     const user = this.state.settings.userName || 'The user';
     const project = this.state.projects.find(p => p.id === ticket.projectId);
     const kind = ticket.type[0].toUpperCase() + ticket.type.slice(1);
+    const parent = ticket.parentId ? this.tickets.find(ticket.parentId) : undefined;
+    const ownership = [
+      `You are the responsible owner of ${ticket.key}.${ticket.coordinatorId ? ` ${this.nameOf(ticket.coordinatorId)} coordinates it and tracks the outcome.` : ''}`,
+      parent ? `It is one part of ${parent.key} (${parent.title}); other parts belong to their own owners.` : '',
+      ticket.scope ? `In scope: ${ticket.scope}` : '',
+      ticket.interfaces ? `Files and interfaces: ${ticket.interfaces}` : '',
+      ticket.acceptance ? `Acceptance criteria: ${ticket.acceptance}` : '',
+      'If parts of it belong to another role, hand them off or ask the coordinator to split the ticket rather than absorbing them.',
+    ].filter(Boolean);
     return [
       `${user} assigned you ${ticket.key}${project ? ` in the ${project.name} project (folder: ${project.path})` : ''}.`,
       '', `${kind}: ${ticket.title}`, ...(ticket.priority !== 'normal' ? [`Priority: ${ticket.priority}`] : []), ...(ticket.notes ? ['', ticket.notes] : []), '',
+      ...ownership, '',
       `Keep it current with manage_ticket (id ${ticket.key}): add a short note when you learn something or change course, and mark it done, or blocked with what you need, when you stop.`,
     ].join('\n');
   }
 
-  /** The assignee has picked the ticket up: move it to in progress unless someone already moved it on. */
+  /** The ticket as a work contract for its owner's task. */
+  private ticketContract(ticket: Ticket, ownerId: string, base?: WorkContract): WorkContract {
+    return { ...base, deliverable: base?.deliverable ?? ticket.title, ownerId, scope: ticket.scope ?? base?.scope ?? ticket.title, ticketId: ticket.id,
+      ...(ticket.coordinatorId ? { coordinatorId: ticket.coordinatorId } : {}),
+      ...(ticket.interfaces ? { interfaces: ticket.interfaces } : {}), ...(ticket.acceptance ? { acceptance: ticket.acceptance } : {}), updatedAt: Date.now() };
+  }
+
+  /** Bind ownership before constructing runtime context; a different deliverable gets a separate task. */
+  private prepareTicketTask(bot: Bot, item: QueuedMessage) {
+    const ticket = this.tickets.get(item.todo!.todoId);
+    let session = bot.sessions!.find(s => s.id === item.sessionId)!;
+    if (session.contract && session.contract.ticketId !== ticket.id) {
+      session = { id: randomUUID(), title: ticket.title.slice(0, 70), createdAt: Date.now(),
+        configuration: configuration(bot, this.state), checkpoint: emptyCheckpoint(), carryover: '',
+        ...(session.folders ? { folders: [...session.folders] } : {}) };
+      bot.sessions!.push(session);
+    }
+    bot.activeSessionId = session.id;
+    bot.sessionRef = session.sessionRef;
+    item.sessionId = session.id;
+    session.contract = this.ticketContract(ticket, bot.id, session.contract);
+    this.putBot(bot);
+  }
+
+  /**
+   * The assignee has picked the ticket up: move it to in progress unless someone already moved it on, and record the
+   * ownership on the task it runs in (unless that task already owns a different deliverable).
+   */
   private startedTodo(bot: Bot, ref: TodoRef) {
     const ticket = this.tickets.find(ref.todoId);
-    if (ticket && (ticket.status === 'todo' || ticket.status === 'backlog') && ticket.assigneeId === bot.id) this.tickets.update(ticket.id, { status: 'doing' }, bot.id);
+    if (!ticket || ticket.assigneeId !== bot.id) return;
+    if (ticket.status === 'todo' || ticket.status === 'backlog') this.tickets.update(ticket.id, { status: 'doing' }, bot.id);
+    const session = activeSession(bot);
+    if (!session.contract || session.contract.ticketId === ticket.id) { session.contract = this.ticketContract(ticket, bot.id, session.contract); this.putBot(bot); }
   }
 
   listAgents(agentId: string) {
-    return this.state.bots.filter(b => b.id !== agentId).map(b => ({ id: b.id, name: b.name, role: b.label || undefined, busy: this.runs.has(b.id) }));
+    return this.state.bots.filter(b => b.id !== agentId).map(b => {
+      const scope = roleScope(b.role);
+      return { id: b.id, name: b.name, role: b.label || undefined, ...(this.primaryId === b.id ? { primary: true } : {}),
+        ...(scope.responsibilities ? { responsibilities: scope.responsibilities } : {}), ...(scope.handsOff ? { handsOff: scope.handsOff } : {}), busy: this.runs.has(b.id) };
+    });
+  }
+
+  /** "Product Designer: user flows, … Hands off: production code …", for rosters. */
+  private roleSummary(bot: Bot, limit = 220): string {
+    const scope = roleScope(bot.role);
+    const text = [scope.responsibilities, scope.handsOff && `Hands off: ${scope.handsOff}`].filter(Boolean).join(' ');
+    return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
   }
 
   /** In Auto, tells the agent where it can change files freely and how to ask for another folder. */
@@ -1859,14 +2002,24 @@ export class Coordinator implements AgentToolHost {
   private agentInstructions(bot: Bot, run: ActiveRun): string {
     const others = this.state.bots.filter(b => b.id !== bot.id);
     if (!others.length) return '';
-    const roster = others.slice(0, 30).map(b => `- ${b.name}${b.label ? ` (${b.label})` : ''}${this.primaryId === b.id ? ' [primary agent]' : ''}`);
+    const roster = others.slice(0, 30).map(b => {
+      const summary = this.roleSummary(b);
+      return `- ${b.name}${b.label ? ` (${b.label})` : ''}${this.primaryId === b.id ? ' [primary agent]' : ''}${summary ? `: ${summary}` : ''}`;
+    });
+    const user = this.state.settings.userName || 'the user';
+    const own = roleScope(bot.role);
+    const ownRole = bot.label
+      ? `Your role is ${bot.label}.${own.responsibilities ? ` You own: ${own.responsibilities}` : ' It has no recorded responsibilities; go by its title and instructions.'}${own.handsOff ? ` You hand off: ${own.handsOff}` : ''}`
+      : 'You have no role, so judge fit by what you were asked to do and what the other agents\' roles cover.';
+    const coordinator = this.primaryId && this.primaryId !== bot.id ? this.bot(this.primaryId).name : undefined;
     if (this.primaryId === bot.id) {
-      const user = this.state.settings.userName || 'the user';
       return [
         `You are ${user}'s primary agent: their main point of contact on this Relay team, coordinating work with the other agents.`,
+        ownRole,
         'The other agents on your team (not you):', ...roster,
         'For requests that fit other agents\' roles, break the work into parts and delegate each part to the best-fitting agent: send_message for a part you will combine yourself (one call per agent), handoff_task to transfer ownership of a task with a structured checkpoint and working folder access. Their replies arrive as new messages; when they are in, check and combine them into one answer.',
-        `Do work yourself when no agent fits better or delegating would only add delay. Agents can't see your chat or each other, so give each one self-contained context. Say who you delegated to.`,
+        `Do work yourself when it fits your own role, when no agent's responsibilities cover it, or when ${user} asks you to; a quick answer is fine, but don't take on substantial specialist work only to save a handoff. When you delegate, you coordinate: record one owner per deliverable (handoff_task scope and acceptance, or a ticket with assignee, scope and acceptance; split mixed work into linked tickets with part_of) and check the result against it. Agents can't see your chat or each other, so give each one self-contained context. Say who you delegated to.`,
+        roleFitInstructions(user),
         DELEGATION_INSTRUCTIONS(user),
         this.state.settings.primaryDelegation !== false
           ? `${user} has allowed you to delegate without asking each time.`
@@ -1876,10 +2029,12 @@ export class Coordinator implements AgentToolHost {
     }
     const allowedTargets = others.filter(o => this.isAllowedHandoffTarget(bot, o)).map(o => o.name);
     return [
+      ownRole,
       'The other agents on your Relay team (not you). You can message them with send_message or transfer a task with handoff_task:',
       ...roster,
       "When the user @mentions an agent, message that agent. Agents can't see your chat, so give them the context they need. Messaging an agent the user didn't mention needs the user's approval, so only do that when another agent's role clearly fits the work better.",
-      DELEGATION_INSTRUCTIONS(this.state.settings.userName || 'the user'),
+      roleFitInstructions(user, coordinator),
+      DELEGATION_INSTRUCTIONS(user),
       allowedTargets.length ? `Your role is pre-authorized to message or hand off tasks to: ${allowedTargets.join(', ')}.` : '',
       this.todoInstructions(this.managesTodos(bot.id)),
     ].filter(Boolean).join('\n');
@@ -1971,33 +2126,145 @@ export class Coordinator implements AgentToolHost {
    * agent with a structured checkpoint, recent conversation excerpts, and inherited folder permissions, then starts
    * (or queues if busy) the target agent and returns immediately so the caller is never blocked.
    */
-  async handoffTask(fromId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, _signal?: AbortSignal): Promise<string> {
+  async handoffTask(fromId: string, p: HandoffRequest, _signal?: AbortSignal): Promise<string> {
     const run = this.runs.get(fromId);
     if (!run || run.abort.signal.aborted) throw new Error('Agents can only hand off tasks while working on a request.');
     const from = this.bot(fromId);
+    const user = this.state.settings.userName || 'the user';
     const to = this.findAgent(p.agent);
-    if (!to) throw new Error(`There's no agent named "${p.agent}". Call list_agents to see your team.`);
+    if (!to) throw new Error(`There's no agent named "${p.agent}". Call list_agents to see your team. If nobody on the team can take this work, tell ${this.primaryId && this.primaryId !== fromId ? `${this.bot(this.primaryId).name} (the coordinator) or ` : ''}${user} instead of doing it yourself.`);
     if (to.id === fromId) throw new Error("That's you. Choose another agent.");
     const objective = p.objective?.trim() || '';
     if (!objective) throw new Error('Provide an objective for the handoff.');
     const hop = (run.inbound?.hop ?? 0) + 1;
-    if (hop > MAX_PEER_HOPS) throw new Error(`You and other agents have exchanged ${MAX_PEER_HOPS} messages without ${this.state.settings.userName || 'the user'}. Tell them where things stand instead of handing this off.`);
+    if (hop > MAX_PEER_HOPS) throw new Error(`You and other agents have exchanged ${MAX_PEER_HOPS} messages without ${user}. Tell them where things stand instead of handing this off.`);
+    // Everything is validated before asking for approval, so a refusal or a denied approval changes nothing.
+    let ownership = this.handoffOwnership(from, to, p);
+    const fromSessionId = activeSession(from).id;
+    const ownershipStamp = () => JSON.stringify({ owner: ownership.ticket?.assigneeId, status: ownership.ticket?.status,
+      contract: { ...ownership.contract, updatedAt: undefined } });
+    const approvedOwnership = ownershipStamp();
     const initiatedBy = run.mentioned.has(to.id) ? 'user'
       : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary'
       : this.isAllowedHandoffTarget(from, to) ? 'role' : 'agent';
-    const { checkpoint, summaryText, promptText } = this.buildHandoffPayload(from, p);
+    const { checkpoint, summaryText, promptText } = this.buildHandoffPayload(from, p, ownership.contract, to);
     if (initiatedBy === 'agent') {
       await this.authorize(fromId, `${from.name} wants to hand off a task to ${to.name}`, summaryText);
+      if (this.runs.get(fromId) !== run || run.abort.signal.aborted || activeSession(from).id !== fromSessionId)
+        throw new Error('The task changed while approval was pending. Review the handoff again.');
+      ownership = this.handoffOwnership(from, to, p);
+      if (ownershipStamp() !== approvedOwnership) throw new Error('Ticket ownership or scope changed while approval was pending. Review the handoff again.');
     }
     run.breakText?.();
-    const { session: targetSession, inheritedFolders, queued } = this.stageHandoffSession(from, to, checkpoint, promptText, run.id, initiatedBy, summaryText, hop);
+    const { session: targetSession, inheritedFolders, queued } = this.stageHandoffSession(from, to, checkpoint, promptText, run.id, initiatedBy, summaryText, hop, ownership.contract);
+    this.applyHandoffOwnership(from, to, ownership);
+    const owns = `${to.name} now owns ${ownership.ticket ? ownership.ticket.key : 'this deliverable'}${ownership.contract.retained ? `; you kept: ${ownership.contract.retained}` : ''}.`;
     return queued
-      ? `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${to.name} is finishing another turn and will pick this task up next. Their report arrives in your chat as a message when the task is done.`
-      : `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${to.name} is working on it with ${this.state.settings.userName || 'the user'} in a dedicated task. Their report arrives in your chat as a message when the task is done.`;
+      ? `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${owns} ${to.name} is finishing another turn and will pick this task up next. Their report arrives in your chat as a message when the task is done.`
+      : `Handed off task "${targetSession.title}" to ${to.name}${inheritedFolders.length ? ` (shared folder access: ${inheritedFolders.join(', ')})` : ''}. ${owns} ${to.name} is working on it with ${user} in a dedicated task. Their report arrives in your chat as a message when the task is done.`;
   }
 
-  /** User-initiated task handoff from the ChatView UI ("Hand off task to…"). */
-  async userHandoffTask(fromBotId: string, toBotId: string, input: Partial<TaskCheckpoint> & { message?: string } = {}): Promise<{ sessionId: string }> {
+  /**
+   * Checks a handoff's ownership and builds its contract, before anything is staged. Refuses: handing a task straight
+   * back to the agent that handed it over (a loop), moving a ticket someone else owns, and handing over work the
+   * recipient already has.
+   */
+  private handoffOwnership(from: Bot, to: Bot, p: HandoffRequest, byUser = false): { contract: WorkContract; ticket?: Ticket; previousOwner?: string } {
+    const input = cleanContractInput({ deliverable: p.deliverable, scope: p.scope, retained: p.retained, interfaces: p.interfaces, acceptance: p.acceptance });
+    const fromSession = activeSession(from);
+    if (!byUser && fromSession.requestedBy?.handoff && fromSession.requestedBy.id === to.id)
+      throw new Error(`${to.name} handed this task to you, so don't hand it back. Finish your part, or tell ${to.name} with send_message what's blocking you and what you need; they decide what happens next.`);
+    let ticket: Ticket | undefined;
+    if (p.ticket) {
+      ticket = byUser ? this.tickets.get(p.ticket) : this.agentTicket(p.ticket);
+      if (ticketClosed(ticket.status)) throw new Error(`${ticket.key} is ${ticket.status}. Reopen it before handing it off.`);
+      if (ticket.status === 'inbox') throw new Error(`${ticket.key} is waiting in the Inbox for ${this.state.settings.userName || 'the user'} to triage.`);
+      const conflict = byUser ? undefined : ownershipConflict(ticket, from.id, to.id, this.managesTodos(from.id), id => this.nameOf(id));
+      if (conflict) throw new Error(conflict);
+      if (this.holdsTicket(to, ticket.id)) throw new Error(`${to.name} already has ${ticket.key} (queued, in a handoff, or in progress). Wait for their report instead of handing it over again.`);
+    } else {
+      const objective = p.objective.trim();
+      const pending = this.handoffs.some(h => h.to === to.id && h.from.id === from.id && to.sessions?.find(s => s.id === h.sessionId)?.checkpoint.objective === objective.slice(0, 2000));
+      if (pending) throw new Error(`You already handed "${objective.slice(0, 80)}" to ${to.name}; it's waiting for them. Don't hand it over twice.`);
+    }
+    const deliverable = input.deliverable ?? ticket?.title ?? p.objective.trim().slice(0, CONTRACT_FIELD_LIMIT);
+    const contract: WorkContract = {
+      deliverable, ownerId: to.id,
+      // The ticket's coordinator tracks it; otherwise whoever delegated does (they also get the report).
+      coordinatorId: ticket?.coordinatorId ?? (byUser ? 'user' : from.id),
+      scope: input.scope ?? ticket?.scope ?? (p.remaining?.trim() || p.objective.trim()).slice(0, CONTRACT_FIELD_LIMIT),
+      ...(input.retained ? { retained: input.retained } : {}),
+      ...((input.interfaces ?? ticket?.interfaces) ? { interfaces: input.interfaces ?? ticket?.interfaces } : {}),
+      ...((input.acceptance ?? ticket?.acceptance) ? { acceptance: input.acceptance ?? ticket?.acceptance } : {}),
+      ...(ticket ? { ticketId: ticket.id } : {}),
+      fromSessionId: fromSession.id, updatedAt: Date.now(),
+    };
+    return { contract, ticket, previousOwner: ticket?.assigneeId };
+  }
+
+  /** After a handoff is staged: the ticket follows its new owner, and the sender keeps only what it retained. */
+  private applyHandoffOwnership(from: Bot, to: Bot, o: { contract: WorkContract; ticket?: Ticket; previousOwner?: string }) {
+    const fromSession = activeSession(from);
+    if (o.ticket) {
+      const fields: TicketInput = {};
+      if (o.ticket.assigneeId !== to.id) fields.assigneeId = to.id;
+      if (!o.ticket.coordinatorId && o.contract.coordinatorId) fields.coordinatorId = o.contract.coordinatorId;
+      if (Object.keys(fields).length) this.tickets.update(o.ticket.id, fields, from.id);
+      // The sender is told by its own tool result; anyone else who owned it hears about it in their chat.
+      this.ownerChanged(o.ticket, o.previousOwner, o.previousOwner === from.id);
+    }
+    const retained = o.contract.retained;
+    const base = fromSession.contract;
+    if (o.ticket && base?.ticketId === o.ticket.id) {
+      // The ticket moved on; the sender owns only the part it kept, if any.
+      if (retained) fromSession.contract = { ...base, scope: retained, ticketId: undefined, updatedAt: Date.now() };
+      else delete fromSession.contract;
+    } else if (retained) {
+      fromSession.contract = { ...(base ?? { deliverable: o.contract.deliverable, ownerId: from.id,
+        ...(this.primaryId && this.primaryId !== from.id ? { coordinatorId: this.primaryId } : {}) }), scope: retained, updatedAt: Date.now() };
+    }
+    this.putBot(from);
+  }
+
+  /** Records the ownership of the calling agent's current task (set_task_contract). An exception is escalated, never silent. */
+  setTaskContract(agentId: string, p: WorkContractInput & { ticket?: string }): string {
+    const run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted) throw new Error('You can only record task ownership while working on a request.');
+    const bot = this.bot(agentId);
+    const user = this.state.settings.userName || 'the user';
+    const input = cleanContractInput(p);
+    const session = activeSession(bot);
+    const ticket = p.ticket ? this.agentTicket(p.ticket) : session.contract?.ticketId ? this.tickets.find(session.contract.ticketId) : undefined;
+    if (ticket && p.ticket) {
+      if (ticket.assigneeId && ticket.assigneeId !== agentId)
+        throw new Error(`${ticket.key} is owned by ${this.nameOf(ticket.assigneeId)}.${ticket.coordinatorId ? ` ${this.nameOf(ticket.coordinatorId)} coordinates it.` : ''} Ask the coordinator to reassign or split it; don't claim it.`);
+      if (!ticket.assigneeId && !this.managesTodos(agentId)) throw new Error(`${ticket.key} has no owner yet. Ask ${this.primaryId ? this.bot(this.primaryId).name : user} to assign it to you first.`);
+    }
+    const previous = session.contract;
+    const deliverable = input.deliverable ?? previous?.deliverable ?? (session.checkpoint.objective || session.title).slice(0, CONTRACT_FIELD_LIMIT);
+    const coordinatorId = previous?.coordinatorId ?? ticket?.coordinatorId ?? (this.primaryId && this.primaryId !== agentId ? this.primaryId : undefined);
+    const contract: WorkContract = { ...previous, deliverable, ownerId: agentId, scope: input.scope ?? previous?.scope ?? deliverable,
+      ...(coordinatorId ? { coordinatorId } : {}),
+      ...(input.interfaces ? { interfaces: input.interfaces } : {}), ...(input.acceptance ? { acceptance: input.acceptance } : {}),
+      ...(input.exception ? { exception: input.exception } : {}), ...(ticket ? { ticketId: ticket.id } : {}), updatedAt: Date.now() };
+    session.contract = contract;
+    if (ticket && !ticket.assigneeId) this.tickets.update(ticket.id, { assigneeId: agentId }, agentId);
+    this.putBot(bot);
+    const newException = !!input.exception && input.exception !== previous?.exception;
+    if (newException) {
+      // Out-of-role work is visible to whoever tracks it: an event in the coordinator's chat and a notification for the user.
+      const text = `${bot.name} is taking on work outside their role: ${contract.scope.slice(0, 300)}. Reason: ${input.exception!.slice(0, 300)}`;
+      run.breakText?.();
+      this.putMessage({ id: randomUUID(), botId: agentId, role: 'event', text: `Recorded an exception to role fit. Reason: ${input.exception}`, createdAt: Date.now(), runId: run.id });
+      if (coordinatorId && coordinatorId !== 'user' && coordinatorId !== agentId && this.state.bots.some(b => b.id === coordinatorId))
+        this.putMessage({ id: randomUUID(), botId: coordinatorId, role: 'event', text, createdAt: Date.now() });
+      this.addNotification({ kind: 'ping', botId: agentId, agentName: bot.name, title: text.slice(0, 300), body: text, createdAt: Date.now(), sessionId: session.id });
+    }
+    return `Recorded: you own "${deliverable}"${ticket ? ` (${ticket.key})` : ''}${coordinatorId ? `, coordinated by ${this.nameOf(coordinatorId)}` : ''}.${newException ? ` The exception was shared with ${coordinatorId && coordinatorId !== 'user' && coordinatorId !== agentId ? `${this.nameOf(coordinatorId)} and ` : ''}${user}.` : ''}`;
+  }
+
+  /** User-initiated task handoff from the ChatView UI ("Hand off task to…"). The user may move any ticket. */
+  async userHandoffTask(fromBotId: string, toBotId: string, input: Partial<TaskCheckpoint> & WorkContractInput & { message?: string; ticket?: string } = {}): Promise<{ sessionId: string }> {
     const from = this.bot(fromBotId);
     const to = this.bot(toBotId);
     if (from.id === to.id) throw new Error('Choose a different agent to hand off to.');
@@ -2007,19 +2274,15 @@ export class Coordinator implements AgentToolHost {
       || fromSession.checkpoint.objective
       || [...history].reverse().find(m => m.role === 'user')?.text.slice(0, 500)
       || fromSession.title;
-    const { checkpoint, summaryText, promptText } = this.buildHandoffPayload(from, {
-      objective: defaultObjective,
-      decisions: input.decisions,
-      files: input.files,
-      completed: input.completed,
-      remaining: input.remaining,
-      message: input.message,
-    });
-    const { session } = this.stageHandoffSession(from, to, checkpoint, promptText, undefined, 'user', summaryText, 1);
+    const request: HandoffRequest = { ...input, agent: to.id, objective: defaultObjective };
+    const ownership = this.handoffOwnership(from, to, request, true);
+    const { checkpoint, summaryText, promptText } = this.buildHandoffPayload(from, request, ownership.contract, to);
+    const { session } = this.stageHandoffSession(from, to, checkpoint, promptText, undefined, 'user', summaryText, 1, ownership.contract);
+    this.applyHandoffOwnership(from, to, ownership);
     return { sessionId: session.id };
   }
 
-  private buildHandoffPayload(from: Bot, p: { objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }) {
+  private buildHandoffPayload(from: Bot, p: { objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string }, contract?: WorkContract, to?: Bot) {
     const fromSession = activeSession(from);
     const checkpoint: TaskCheckpoint = {
       objective: (p.objective?.trim() || fromSession.checkpoint.objective || 'Continue task').slice(0, 2000),
@@ -2035,6 +2298,7 @@ export class Coordinator implements AgentToolHost {
       checkpoint.remaining ? `Remaining: ${checkpoint.remaining}` : '',
       checkpoint.decisions ? `Decisions: ${checkpoint.decisions}` : '',
       checkpoint.files ? `Files: ${checkpoint.files}` : '',
+      ...(contract ? ['', ...contractLines(contract, id => this.nameOf(id), id => this.tickets.find(id)?.key)] : []),
       extraMessage ? `\n${extraMessage}` : '',
     ].filter(Boolean);
     const summaryText = summaryLines.join('\n').slice(0, 16000);
@@ -2044,6 +2308,7 @@ export class Coordinator implements AgentToolHost {
       checkpoint.completed ? `Already completed: ${checkpoint.completed}` : '',
       checkpoint.decisions ? `Decisions & constraints: ${checkpoint.decisions}` : '',
       checkpoint.files ? `Relevant files: ${checkpoint.files}` : '',
+      ...(contract ? ['', 'Work ownership:', ...contractLines(contract, id => this.nameOf(id), id => this.tickets.find(id)?.key, to?.id)] : []),
       extraMessage ? `\nInstructions from ${from.name}:\n${extraMessage}` : '',
     ].filter(Boolean);
     const promptText = promptLines.join('\n').slice(0, 16000);
@@ -2059,6 +2324,7 @@ export class Coordinator implements AgentToolHost {
     initiatedBy: 'user' | 'agent' | 'primary' | 'role',
     summaryText: string,
     hop: number,
+    contract?: WorkContract,
   ): { session: TaskSession; inheritedFolders: string[]; queued: boolean } {
     const fromSession = activeSession(from);
     const fromHistory = (this.state.messages[from.id] ?? []).filter(m => m.sessionId === fromSession.id);
@@ -2073,27 +2339,48 @@ export class Coordinator implements AgentToolHost {
       checkpoint,
       carryover: recentExcerpts(fromHistory, from.name) || fromSession.carryover || '',
       ...(inheritedFolders.length ? { folders: inheritedFolders } : {}),
+      ...(contract ? { contract } : {}),
     };
     to.sessions!.push(session);
     const isBusy = this.runs.has(to.id);
     // The handoff is an agent message whose card carries the checkpoint; the recipient's copy opens its new task.
-    const handoff: HandoffInfo = { sessionId: session.id, checkpoint, ...(inheritedFolders.length ? { folders: inheritedFolders } : {}), ...(isBusy ? { queued: true } : {}) };
+    const handoff: HandoffInfo = { sessionId: session.id, checkpoint, ...(contract ? { contract } : {}), ...(inheritedFolders.length ? { folders: inheritedFolders } : {}), ...(isBusy ? { queued: true } : {}) };
     const exchangeId = this.postPeer(from, to, summaryText, { hop, initiatedBy, runId, handoff, toSessionId: session.id, deliver: false });
     session.requestedBy = { id: from.id, name: from.name, exchangeId, handoff: true };
     const copy = (this.state.messages[to.id] ?? []).find(m => m.peer?.messageId === exchangeId)!;
-    const handoffItem: QueuedHandoff = { to: to.id, from: { id: from.id, name: from.name }, exchangeId, sessionId: session.id, prompt: promptText, messageId: copy.id };
+    const handoffItem: QueuedHandoff = { to: to.id, ...(contract?.ticketId ? { ticketId: contract.ticketId } : {}), from: { id: from.id, name: from.name }, exchangeId, sessionId: session.id, prompt: promptText, messageId: copy.id };
     this.putBot(to);
-    if (isBusy) {
-      this.handoffs.push(handoffItem);
-      return { session, inheritedFolders, queued: true };
+    // Apply ownership in the caller before delivery, including when the recipient is idle.
+    this.handoffs.push(handoffItem);
+    setImmediate(() => this.flushInbox());
+    return { session, inheritedFolders, queued: isBusy };
+  }
+
+  private cancelHandoff(to: Bot, handoff: QueuedHandoff, reason: string) {
+    const session = to.sessions?.find(s => s.id === handoff.sessionId);
+    if (session) delete session.requestedBy;
+    for (const botId of [to.id, handoff.from.id]) {
+      const card = this.peerCopy(botId, handoff.exchangeId);
+      if (card?.peer) {
+        card.peer = { ...card.peer, error: reason, ...(card.peer.handoff ? { handoff: { ...card.peer.handoff, queued: false } } : {}) };
+        this.putMessage(card);
+      }
     }
-    void this.runQueuedHandoff(to, handoffItem);
-    return { session, inheritedFolders, queued: false };
+    this.putMessage({ id: randomUUID(), botId: to.id, sessionId: handoff.sessionId, role: 'event', text: reason, createdAt: Date.now() });
+    this.putBot(to);
   }
 
   private async runQueuedHandoff(to: Bot, handoff: QueuedHandoff) {
     const session = to.sessions?.find(s => s.id === handoff.sessionId);
     if (!session) return;
+    const ticketId = handoff.ticketId ?? session.contract?.ticketId;
+    if (ticketId) {
+      const ticket = this.tickets.find(ticketId);
+      if (!ticket || ticket.assigneeId !== to.id || !this.sendable(ticket)) {
+        this.cancelHandoff(to, handoff, 'This ticket is no longer available for you; the queued handoff was canceled.');
+        return;
+      }
+    }
     if (to.activeSessionId !== session.id) {
       this.pauseQueue(to, `New task handed off from ${handoff.from.name}`);
       to.activeSessionId = session.id;

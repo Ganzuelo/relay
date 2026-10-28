@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import type { Bot, TaskCheckpoint } from '../../shared/types';
+import type { AppState, Bot, TaskCheckpoint, TaskSession } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { Modal } from './Modal';
 
-export function TaskSessions({ bot }: { bot: Bot }) {
+export function TaskSessions({ bot, state }: { bot: Bot; state: AppState }) {
   const [open, setOpen] = useState(false);
   const current = bot.sessions?.find(s => s.id === bot.activeSessionId);
   if (!current) return null;
@@ -14,11 +14,11 @@ export function TaskSessions({ bot }: { bot: Bot }) {
       {current.compactedAt && <small>Compacted</small>}
       {current.inputTokens !== undefined && <small title="Last reported runtime context usage">{current.inputTokens.toLocaleString()}{current.contextWindow ? ` / ${current.contextWindow.toLocaleString()}` : ''} tokens</small>}
     </button>
-    {open && <TaskDialog key={current.id} bot={bot} onClose={() => setOpen(false)} />}
+    {open && <TaskDialog key={current.id} bot={bot} state={state} onClose={() => setOpen(false)} />}
   </>;
 }
 
-function TaskDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
+function TaskDialog({ bot, state, onClose }: { bot: Bot; state: AppState; onClose(): void }) {
   const current = bot.sessions!.find(s => s.id === bot.activeSessionId)!;
   const [title, setTitle] = useState(current.title);
   const [checkpoint, setCheckpoint] = useState(current.checkpoint);
@@ -47,6 +47,7 @@ function TaskDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
         <span>{session.title}</span><small>{session.parentId ? 'Continuation - ' : ''}{new Date(session.createdAt).toLocaleDateString()}</small>
       </button>)}</nav>
       <form className="task-editor" onSubmit={e => { e.preventDefault(); void act(save); }}>
+        <TaskOwnership session={current} state={state} />
         <label className="role-field">Task title<input className="field" aria-label="Task title" maxLength={100} required value={title} onChange={e => setTitle(e.target.value)} /></label>
         {(Object.keys(labels) as (keyof TaskCheckpoint)[]).map(key => <label className="role-field" key={key}>{labels[key]}<textarea className="field field--area" aria-label={labels[key]} maxLength={2000} value={checkpoint[key]} onChange={e => setCheckpoint(p => ({ ...p, [key]: e.target.value }))} /></label>)}
         <label className="role-field">Agent notes - shared across tasks<textarea className="field field--area" aria-label="Agent notes" maxLength={4000} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Durable preferences and facts for this agent" /></label>
@@ -57,4 +58,20 @@ function TaskDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
       </form>
     </div>
   </Modal>;
+}
+
+/** The deliverable this task owns, from its work contract (set by handoffs, tickets and set_task_contract). Read-only. */
+function TaskOwnership({ session, state }: { session: TaskSession; state: AppState }) {
+  const c = session.contract;
+  if (!c) return null;
+  const name = (id: string) => id === 'user' ? (state.settings.userName || 'You') : state.bots.find(b => b.id === id)?.name ?? 'A removed agent';
+  const ticket = c.ticketId ? state.tickets.find(t => t.id === c.ticketId) : undefined;
+  return <dl className="ticket-ownership" aria-label="Task ownership">
+    <div className="ticket-ownership__row"><dt>Owns</dt><dd>{c.deliverable}{ticket ? ` (${ticket.key})` : ''}</dd></div>
+    {c.coordinatorId && <div className="ticket-ownership__row"><dt>Coordinator</dt><dd>{name(c.coordinatorId)}</dd></div>}
+    <div className="ticket-ownership__row"><dt>Scope</dt><dd>{c.scope}</dd></div>
+    {c.retained && <div className="ticket-ownership__row"><dt>Kept by sender</dt><dd>{c.retained}</dd></div>}
+    {c.acceptance && <div className="ticket-ownership__row"><dt>Acceptance</dt><dd>{c.acceptance}</dd></div>}
+    {c.exception && <div className="ticket-ownership__row"><dt>Exception</dt><dd>{c.exception}</dd></div>}
+  </dl>;
 }

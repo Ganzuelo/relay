@@ -73,6 +73,13 @@ export function loadState(): AppState {
     if (typeof state.settings.fontFamily !== 'string' || state.settings.fontFamily.length > 100 || /[\x00-\x1f\x7f]/.test(state.settings.fontFamily)) state.settings.fontFamily = '';
     // Profiles from before onboarding existed already have their agents; don't walk them through it again.
     if (saved.settings?.onboarded === undefined && state.bots.length) state.settings.onboarded = true;
+    // Built-in templates saved before role responsibilities existed take the current defaults. Agents' role snapshots are
+    // left alone (they're part of the task fingerprint); roleScope reads the defaults for them.
+    for (const role of state.roles) if (role.builtIn) {
+      const starter = base.roles.find(r => r.id === role.id);
+      if (starter && role.responsibilities === undefined) role.responsibilities = starter.responsibilities;
+      if (starter && role.handsOff === undefined) role.handsOff = starter.handsOff;
+    }
     // Legacy labels become ad-hoc templates without changing runtime, instructions, skills or permissions.
     for (const bot of state.bots) if (bot.label.trim() && !bot.role) {
       let role = state.roles.find(r => roleTitleKey(r.title) === roleTitleKey(bot.label));

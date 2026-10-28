@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message, SkillInfo } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message, SkillInfo, WorkContract } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
@@ -166,7 +166,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
         {headerStatus && <span key={headerStatus} className="header-pill__status">{headerStatus}</span>}
         <span className="header-pill__chevron" aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
       </button>
-      <TaskSessions key={bot.id} bot={bot} />
+      <TaskSessions key={bot.id} bot={bot} state={state} />
       {/* Stays mounted under the pair view, so closing it returns to the same reading position and draft. */}
       <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller} inert={!!pair}
         onScroll={e => onScroll(e.currentTarget)}>
@@ -347,8 +347,23 @@ function PeerLine({ message: m, bot, state, onOpenPair, run, active = false }: {
  * once the reply is in. When `x.handoff` is present, also renders a structured Handoff Card with checkpoint details,
  * shared folders, and a quick button to jump to the target agent.
  */
+/** What the handoff made the receiving agent responsible for, and what the sender kept. */
+function HandoffOwnership({ contract, state }: { contract: WorkContract; state: AppState }) {
+  const name = (id?: string) => !id ? undefined : id === 'user' ? (state.settings.userName || 'You') : state.bots.find(b => b.id === id)?.name ?? 'A removed agent';
+  const ticket = contract.ticketId ? state.tickets.find(t => t.id === contract.ticketId) : undefined;
+  return (
+    <div className="handoff-card__meta handoff-card__ownership">
+      <span className="handoff-card__pill"><b>Owner:</b> {name(contract.ownerId)}{ticket ? ` · ${ticket.key}` : ''}</span>
+      {contract.coordinatorId && <span className="handoff-card__pill"><b>Coordinator:</b> {name(contract.coordinatorId)}</span>}
+      <span className="handoff-card__pill" title={contract.scope}><b>Scope:</b> {contract.scope}</span>
+      {contract.retained && <span className="handoff-card__pill" title={contract.retained}><b>Kept by sender:</b> {contract.retained}</span>}
+      {contract.acceptance && <span className="handoff-card__pill" title={contract.acceptance}><b>Done when:</b> {contract.acceptance}</span>}
+    </div>
+  );
+}
+
 /** The checkpoint of a handed-off task, under the line that sent it. */
-function HandoffCard({ handoff, name, onOpen, onConversation }: { handoff: HandoffInfo; name: string; onOpen?: () => void; onConversation(): void }) {
+function HandoffCard({ handoff, name, state, onOpen, onConversation }: { handoff: HandoffInfo; name: string; state: AppState; onOpen?: () => void; onConversation(): void }) {
   return (
     <div className="handoff-card">
       <div className="handoff-card__head">
@@ -359,6 +374,7 @@ function HandoffCard({ handoff, name, onOpen, onConversation }: { handoff: Hando
         </div>
       </div>
       {handoff.checkpoint.objective && <div className="handoff-card__objective">{handoff.checkpoint.objective}</div>}
+      {handoff.contract && <HandoffOwnership contract={handoff.contract} state={state} />}
       <div className="handoff-card__meta">
         {handoff.checkpoint.remaining && <span className="handoff-card__pill" title={handoff.checkpoint.remaining}><b>Next:</b> {handoff.checkpoint.remaining}</span>}
         {handoff.checkpoint.files && <span className="handoff-card__pill" title={handoff.checkpoint.files}><b>Files:</b> {handoff.checkpoint.files}</span>}
@@ -402,7 +418,7 @@ function AgentCommRow({ messages, bot, state, onOpenBot, onOpenPair }: { message
         </button>
         {status === 'needs your approval' && waited && <button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(waited.id)} aria-label={`Review ${waited.name}'s request`}>Review</button>}
       </div>
-      {handoff?.peer?.handoff && <HandoffCard handoff={handoff.peer.handoff} name={nameOf(handoff.peer.agent)}
+      {handoff?.peer?.handoff && <HandoffCard handoff={handoff.peer.handoff} name={nameOf(handoff.peer.agent)} state={state}
         onOpen={handoff.peer.direction === 'out' && state.bots.some(b => b.id === handoff.peer!.agent.id) ? () => onOpenBot(handoff.peer!.agent.id) : undefined}
         onConversation={() => onOpenPair(handoff.peer!.agent, handoff.peer!.messageId)} />}
       {failed.map(m => <div key={m.id + ':error'} className="event-line pair-msg__error">Couldn’t deliver to {nameOf(m.peer!.agent)}: {m.peer!.error}</div>)}
@@ -428,7 +444,7 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
         </button>
         {needsYou && peer && <button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)} aria-label={`Review ${name}'s request`}>Review</button>}
       </div>
-      {handoff && <HandoffCard handoff={handoff} name={name} onOpen={peer && (() => onOpenBot(peer.id))} onConversation={() => onOpenPair(x.agent, m.id + (done ? ':reply' : ':request'))} />}
+      {handoff && <HandoffCard handoff={handoff} name={name} state={state} onOpen={peer && (() => onOpenBot(peer.id))} onConversation={() => onOpenPair(x.agent, m.id + (done ? ':reply' : ':request'))} />}
       {done && (
         <button className="exchange-line__row is-reply" onClick={() => onOpenPair(x.agent, m.id + ':reply')} aria-label={label(`${handoff ? 'Report from' : 'Message from'} ${name}`)}>
           <span>{handoff ? 'Report from' : 'Message from'}</span><LineAgent state={state} agent={x.agent} />
