@@ -145,6 +145,8 @@ export type RoleInput = Omit<RoleTemplate, 'id' | 'builtIn' | 'adHoc'>;
  * assignee is the same owner.
  */
 export interface WorkContract {
+  /** Execution and review history for this deliverable, independent of the agent's runtime status. */
+  progress?: WorkProgress;
   deliverable: string;
   /** The agent responsible for the deliverable (the session's agent). */
   ownerId: string;
@@ -165,6 +167,29 @@ export interface WorkContract {
   updatedAt: number;
 }
 export type WorkContractInput = Partial<Pick<WorkContract, 'deliverable' | 'scope' | 'retained' | 'interfaces' | 'acceptance' | 'exception'>>;
+
+export type WorkState = 'queued' | 'running' | 'waiting' | 'blocked' | 'error' | 'idle-unfinished' | 'review' | 'complete';
+export interface WorkProgress {
+  id: string;
+  state: WorkState;
+  revision: number;
+  reason?: string;
+  result?: string;
+  evidence?: string;
+  gaps?: string;
+  supervisorSessionId?: string;
+  followups: number;
+  nextCheckAt: number;
+  escalated?: boolean;
+  updatedAt: number;
+}
+export interface WorkProgressInput {
+  state: 'running' | 'waiting' | 'blocked' | 'review';
+  reason?: string;
+  result?: string;
+  evidence?: string;
+  gaps?: string;
+}
 
 export interface RoleSkillChoice {
   key: string;
@@ -392,6 +417,8 @@ export interface Attachment {
 }
 
 export interface QueuedMessage {
+  /** An internal supervisor follow-up, rendered as an event rather than a user message. */
+  supervision?: { assignmentId: string; revision: number };
   attachments?: Attachment[];
   id: string; botId: string; text: string; mentions: AgentRef[];
   sessionId: string; configuration: string; createdAt: number; error?: string;
@@ -860,6 +887,7 @@ export interface DeploymentDiscoveryResult {
 }
 
 export interface RelayApi {
+  reviewWork(ownerId: string, sessionId: string, accept: boolean, reason?: string): Promise<void>;
   listEnvironmentFiles(botId: string, folder: string): Promise<import('./environmentFiles').EnvironmentDirectory>;
   previewEnvironmentFile(botId: string, file: string): Promise<import('./environmentFiles').EnvironmentPreview>;
   uploadEnvironmentFile(botId: string, folder: string): Promise<string | null>;

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AppState, Bot, TaskCheckpoint, TaskSession } from '../../shared/types';
 import { api, Icon } from '../lib/ui';
 import { Modal } from './Modal';
+import { workLabels } from './WorkBoard';
 
 export function TaskSessions({ bot, state }: { bot: Bot; state: AppState }) {
   const [open, setOpen] = useState(false);
@@ -67,6 +68,7 @@ function TaskOwnership({ session, state }: { session: TaskSession; state: AppSta
   const name = (id: string) => id === 'user' ? (state.settings.userName || 'You') : state.bots.find(b => b.id === id)?.name ?? 'A removed agent';
   const ticket = c.ticketId ? state.tickets.find(t => t.id === c.ticketId) : undefined;
   return <dl className="ticket-ownership" aria-label="Task ownership">
+    {c.progress && <div className="ticket-ownership__row"><dt>Status</dt><dd>{workLabels[c.progress.state]}{c.progress.reason ? `: ${c.progress.reason}` : ''}</dd></div>}
     <div className="ticket-ownership__row"><dt>Owns</dt><dd>{c.deliverable}{ticket ? ` (${ticket.key})` : ''}</dd></div>
     {c.coordinatorId && <div className="ticket-ownership__row"><dt>Coordinator</dt><dd>{name(c.coordinatorId)}</dd></div>}
     <div className="ticket-ownership__row"><dt>Scope</dt><dd>{c.scope}</dd></div>

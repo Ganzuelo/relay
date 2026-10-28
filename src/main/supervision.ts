@@ -1,0 +1,29 @@
+import type { WorkProgress, WorkProgressInput, WorkState } from '../shared/types';
+
+export const SUPERVISION_INTERVAL = 60_000;
+export const MAX_FOLLOWUPS = 3;
+
+export function newProgress(id: string, state: WorkState, supervisorSessionId?: string, now = Date.now()): WorkProgress {
+  return { id, state, supervisorSessionId, revision: 0, followups: 0, nextCheckAt: now + SUPERVISION_INTERVAL, updatedAt: now };
+}
+
+export function progressInput(input: WorkProgressInput): WorkProgressInput {
+  if (!['running', 'waiting', 'blocked', 'review'].includes(input.state)) throw new Error('Choose running, waiting, blocked or review.');
+  const out: WorkProgressInput = { state: input.state };
+  for (const key of ['reason', 'result', 'evidence', 'gaps'] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length > 4000) throw new Error(`${key} must be text of 4,000 characters or fewer.`);
+    out[key] = value.trim();
+  }
+  if ((out.state === 'waiting' || out.state === 'blocked') && !out.reason) throw new Error('Explain what you are waiting for or what blocks the work.');
+  if (out.state === 'review' && (!out.result || !out.evidence || !out.gaps))
+    throw new Error('Review requires a result, verification evidence, and remaining gaps (say "none" when there are none).');
+  return out;
+}
+
+export function transitionProgress(progress: WorkProgress, state: WorkState, reason?: string, now = Date.now()): boolean {
+  if (progress.state === state && progress.reason === reason) return false;
+  Object.assign(progress, { state, reason, revision: progress.revision + 1, updatedAt: now, nextCheckAt: now + SUPERVISION_INTERVAL });
+  return true;
+}

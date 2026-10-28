@@ -31,6 +31,7 @@ export function contractLines(c: WorkContract, nameOf: (id: string) => string, k
     c.interfaces ? `Files and interfaces: ${c.interfaces}` : '',
     c.acceptance ? `Acceptance criteria: ${c.acceptance}` : '',
     c.exception ? `Recorded exception to role fit: ${c.exception}` : '',
+    c.progress ? `Assignment status: ${c.progress.state}${c.progress.reason ? ` (${c.progress.reason})` : ''}. Use report_work for explicit waits, blockers and submission for review; completion requires result, evidence, gaps and coordinator acceptance.` : '',
   ].filter(Boolean);
 }
 

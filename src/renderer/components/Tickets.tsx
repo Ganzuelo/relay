@@ -16,6 +16,7 @@ import { Menu } from './Menu';
 import { Modal } from './Modal';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { ago } from './ProjectPanels';
+import { WorkBoard } from './WorkBoard';
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -553,6 +554,7 @@ export function TicketsPage({ state, onOpenAgent, onCapture }: { state: AppState
         </div>
         {error && <div className="confirm-dialog__error" role="alert">{error}</div>}
 
+        <WorkBoard state={state} onOpenAgent={onOpenAgent} />
         {state.tickets.length === 0 ? (
           <div className="settings-card"><div className="settings-row text-tertiary tickets-page__empty">
             Nothing tracked yet. Press {shortcutLabel(state.settings.captureShortcut || 'CommandOrControl+Shift+K')} to write a ticket, or type /ticket in a chat to drop a thought in the Inbox.

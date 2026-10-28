@@ -19,6 +19,7 @@ import {Sidebar} from '../../src/renderer/components/Sidebar';
 const calls=[]; const now=Date.now(), h=3600e3;
 const avatar={color:'blue',shape:'circle'};
 const bots=[{id:'b1',name:'Bea',label:'Frontend',status:'working',avatar,queue:[]},{id:'b2',name:'Cy',label:'Backend',status:'waiting',avatar,queue:[]},{id:'b3',name:'Dee',status:'idle',avatar,queue:[]}];
+bots[2].sessions=[{id:'review-session',title:'Supervised delivery',contract:{ownerId:'b3',coordinatorId:'b1',deliverable:'Supervised delivery',scope:'Implement checkout',acceptance:'Checkout test passes',progress:{id:'assignment-ui',state:'review',result:'Checkout implemented',evidence:'Checkout regression passed',gaps:'none',followups:1}}}];
 const projects=[{id:'p1',name:'Relay',path:'/code/relay',ticketPrefix:'REL',icon:'folder',color:'blue',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1},
   {id:'p3',name:'Garden',path:'/code/garden',icon:'leaf',color:'green',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1},
   {id:'p2',name:'Site',path:'/code/site',ticketPrefix:'SIT',icon:'globe',color:'green',instructions:'',instructionFilePolicy:'ask',pinned:false,createdAt:1,lastActivityAt:1}];
@@ -37,7 +38,7 @@ const tickets=[
 ];
 const state={projects,tickets,bots,messages:{},mcpConnections:[],settings:{userName:'Josh',captureShortcut:'CommandOrControl+Shift+K',primaryAgentId:'b1'}};
 const record=name=>async(...args)=>{calls.push([name,...args]);return {...tickets[0],key:'RLY-4'}};
-window.relay={updateTicket:record('updateTicket'),mergeTicket:record('mergeTicket'),removeTicket:record('removeTicket'),captureTicket:record('captureTicket'),
+window.relay={reviewWork:record('reviewWork'),updateTicket:record('updateTicket'),mergeTicket:record('mergeTicket'),removeTicket:record('removeTicket'),captureTicket:record('captureTicket'),
   addTicket:record('addTicket'),sendTicket:record('sendTicket'),setTicketPrefix:record('setTicketPrefix'),updateSettings:record('updateSettings'),onEvent:()=>()=>{}};
 window.__calls=calls; window.__count=ticketsBadge(state);
 const root=createRoot(document.getElementById('root'));
@@ -90,6 +91,21 @@ app.whenReady().then(async()=>{
     if(!(key.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING))throw Error('Ticket number should sit left of the status');
     return sections;`)}).then(sections => assert.deepEqual(sections, [['Now', ['REL-7']], ['Needs you', ['REL-4', 'REL-9']], ['Inbox', ['RLY-3', 'SIT-2']], ['Up next', ['REL-11', 'REL-12', 'SIT-3', 'RLY-1']]]));
   await shot('work');
+  await run(${page(`
+    const board=document.querySelector('[aria-label="Delegated work"]');
+    if(!board||!board.textContent.includes('Ready for review'))throw Error('Missing assignment lifecycle');
+    board.querySelector('summary').click();await delay();
+    if(!board.textContent.includes('Checkout regression passed')||!board.textContent.includes('none'))throw Error('Review must show evidence and gaps');
+    if(!button('Request changes').disabled)throw Error('A change request needs a reason');
+    click('Accept as complete');await wait(()=>window.__calls.some(c=>c[0]==='reviewWork'));
+    const accepted=window.__calls.find(c=>c[0]==='reviewWork');
+    if(JSON.stringify(accepted)!==JSON.stringify(['reviewWork','b3','review-session',true,'']))throw Error('Wrong acceptance target');
+    const field=board.querySelector('[aria-label="Changes required"]');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Add keyboard coverage');field.dispatchEvent(new Event('input',{bubbles:true}));await delay();
+    click('Request changes');await wait(()=>window.__calls.filter(c=>c[0]==='reviewWork').length===2);
+    const rejected=window.__calls.filter(c=>c[0]==='reviewWork')[1];
+    if(JSON.stringify(rejected)!==JSON.stringify(['reviewWork','b3','review-session',false,'Add keyboard coverage']))throw Error('Missing change-request reason');`)});
+  await shot('supervision-review');
 
   const calls=await run(${page(`
     const inbox=[...document.querySelectorAll('.todo-row.is-inbox')].find(r=>r.textContent.includes('SIT-2'));

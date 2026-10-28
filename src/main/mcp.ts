@@ -30,6 +30,9 @@ export interface UiToolHost {
 
 /** Agent-to-agent messages: what an @mention of another agent turns into. */
 export interface AgentToolHost {
+  listWork?(agentId: string): unknown;
+  reportWork?(agentId: string, input: import('../shared/types').WorkProgressInput): string;
+  reviewWork?(agentId: string, ownerId: string, sessionId: string, accept: boolean, reason?: string): void;
   environmentStatus?(agentId: string): Promise<unknown>;
   environmentExec?(agentId: string, command: string, timeoutMs?: number): Promise<unknown>;
   routines?: { list(botId: string): Routine[] };
@@ -189,6 +192,20 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
           ticket: z.string().optional().describe("A ticket key (REL-12) this hands over. Its owner becomes the receiving agent; you can only hand over tickets you own (or any, if you keep the tickets)"),
         },
       }, async (p, extra) => { try { return text(await agents.handoffTask!(agentId, p, extra.signal)); } catch (e) { return fail(e); } });
+    }
+    if (agents.listWork && agents.reportWork && agents.reviewWork) {
+      server.registerTool('list_work', {
+        description: 'List deliverables you own or supervise, including lifecycle, result, evidence, remaining gaps and follow-up count. Runtime idle does not mean complete.',
+        inputSchema: {},
+      }, async () => text(JSON.stringify(agents.listWork!(agentId))));
+      server.registerTool('report_work', {
+        description: 'Update the current task: running, waiting or blocked (with a reason), or review (requires result, verification evidence and gaps; use "none" for no gaps). Only the coordinator or user can accept review as complete. Sending a message or ending a turn does not complete the assignment.',
+        inputSchema: { state: z.enum(['running', 'waiting', 'blocked', 'review']), reason: z.string().optional(), result: z.string().optional(), evidence: z.string().optional(), gaps: z.string().optional() },
+      }, async p => { try { return text(agents.reportWork!(agentId, p)); } catch (e) { return fail(e); } });
+      server.registerTool('review_work', {
+        description: 'As the coordinator, accept submitted work after checking its acceptance criteria, result, evidence and gaps, or request changes with a reason. Acceptance marks the linked ticket done. Use ownerId and sessionId from list_work.',
+        inputSchema: { ownerId: z.string(), sessionId: z.string(), accept: z.boolean(), reason: z.string().optional() },
+      }, async p => { try { agents.reviewWork!(agentId, p.ownerId, p.sessionId, p.accept, p.reason); return text(p.accept ? 'Accepted as complete.' : 'Changes requested.'); } catch (e) { return fail(e); } });
     }
     if (agents.setTaskContract) {
       server.registerTool('set_task_contract', {

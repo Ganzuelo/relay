@@ -169,6 +169,7 @@ function registerIpc() {
   handle('switchTask', (...args) => coordinator.switchTask(...args as Parameters<Coordinator['switchTask']>));
   handle('saveTaskContext', (...args) => coordinator.saveTaskContext(...args as Parameters<Coordinator['saveTaskContext']>));
   handle('handoffTask', (fromBotId, toBotId, input) => coordinator.userHandoffTask(fromBotId, toBotId, input));
+  handle('reviewWork', (ownerId, sessionId, accept, reason) => coordinator.reviewWork('user', ownerId, sessionId, accept, reason));
   handle('markNotificationRead', id => coordinator.markNotificationRead(id));
   handle('dismissNotification', id => coordinator.dismissNotification(id));
   handle('respondApproval', (id, requestId, approve, remember) => coordinator.respondApproval(id, requestId, approve, !!remember));

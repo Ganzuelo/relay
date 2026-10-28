@@ -12,6 +12,8 @@ import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote,
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
 import { effectiveInstructions, roleScope, roleTitleKey } from '../shared/roles';
 import { cleanContractInput, CONTRACT_FIELD_LIMIT, contractLines, ownershipConflict, roleFitInstructions } from './ownership';
+import { MAX_FOLLOWUPS, newProgress, progressInput, SUPERVISION_INTERVAL, transitionProgress } from './supervision';
+import type { WorkProgressInput, WorkState } from '../shared/types';
 import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, saveState, saveTickets, setKey } from './store';
@@ -116,6 +118,8 @@ export class Coordinator implements AgentToolHost {
   private preferQueue = new Set<string>();
   private queueRedirects = new Map<string, string>();
   private listeners = new Set<(e: AppEvent) => void>();
+  private supervisionTimer?: ReturnType<typeof setInterval>;
+  private workCursor = 0;
   readonly projects = new ProjectService({
     state: this.state,
     workspaceRoot: path.join(app.getPath('userData'), 'relay', 'project-workspaces'),
@@ -174,7 +178,7 @@ export class Coordinator implements AgentToolHost {
   constructor() {
     try { this.state.memoryCount = this.memory.count(); } catch (e) { console.error('Relay memory is unavailable:', e); }
   }
-  closeMemory() { this.memoryStore?.close(); this.memoryStore = undefined; }
+  closeMemory() { clearInterval(this.supervisionTimer); this.memoryStore?.close(); this.memoryStore = undefined; }
 
   private environments?: AgentEnvironments;
   setEnvironments(environments: AgentEnvironments) { this.environments = environments; }
@@ -200,7 +204,13 @@ export class Coordinator implements AgentToolHost {
     return this.environments.exec(agentId, command, timeoutMs, signal);
   }
   private mcp?: RelayMcp;
-  setMcp(mcp: RelayMcp) { this.mcp = mcp; }
+  setMcp(mcp: RelayMcp) {
+    this.mcp = mcp;
+    this.reconcileWork(true);
+    clearInterval(this.supervisionTimer);
+    this.supervisionTimer = setInterval(() => { try { this.reconcileWork(); } catch (e) { console.error('Work reconciliation failed:', e); } }, SUPERVISION_INTERVAL);
+    this.supervisionTimer.unref();
+  }
 
   /** Intelligent UI host for Relay's MCP server: agents show interactive views in their own chat. */
   readonly ui: UiToolHost = {
@@ -984,6 +994,13 @@ export class Coordinator implements AgentToolHost {
       ...(carryContext && previous.requestedBy ? { requestedBy: previous.requestedBy } : {}),
       carryover: carryContext && !engineChanged ? recentExcerpts(history, bot.name) || previous.carryover : '' };
     if (session.requestedBy) delete previous.requestedBy;
+    if (carryContext && session.contract?.progress) delete previous.contract!.progress;
+    if (carryContext) for (const owner of this.state.bots) for (const task of owner.sessions ?? []) {
+      if (task.contract?.coordinatorId === botId && task.contract.progress?.supervisorSessionId === previous.id) {
+        task.contract.progress.supervisorSessionId = session.id;
+        this.putBot(owner);
+      }
+    }
     this.pauseQueue(bot, 'The task changed');
     bot.sessions!.push(session); bot.activeSessionId = session.id; bot.sessionRef = undefined;
     session.configuration = configuration(bot, this.state);
@@ -1076,12 +1093,13 @@ export class Coordinator implements AgentToolHost {
     run.breakText?.();
     const message: Message = { id: randomUUID(), botId, role: 'approval', text: '', createdAt: Date.now(), runId: run.id,
       approval: { requestId, title, detail, status: 'pending', canRemember: !!remember } };
-    this.putMessage(message); bot.status = 'waiting'; this.putBot(bot);
+    this.putMessage(message); bot.status = 'waiting'; this.workState(bot, activeSession(bot), 'waiting', 'Waiting for user approval'); this.putBot(bot);
     await new Promise<void>((resolve, reject) => {
       const finish = (approved: boolean, aborted = false, keep = false) => {
         run.approvals.delete(requestId); run.abort.signal.removeEventListener('abort', onAbort);
         if (approved && keep && remember) { remember(); message.approval!.remembered = true; }
         message.approval!.status = aborted ? 'expired' : approved ? 'approved' : 'denied'; this.putMessage(message);
+        this.workState(bot, activeSession(bot), approved ? 'running' : 'blocked', approved ? undefined : aborted ? 'The run was stopped' : 'The user declined approval; do not retry');
         if (this.state.bots.includes(bot)) { bot.status = [...run.approvals.keys()].length ? 'waiting' : 'working'; this.putBot(bot); }
         if (approved) resolve(); else reject(new Error(aborted ? 'Run stopped' : 'The user declined this request.'));
       };
@@ -1267,6 +1285,18 @@ export class Coordinator implements AgentToolHost {
     if (!item && !inboxed.length && handoffIndex < 0) return;
     this.dispatching.add(botId);
     try {
+      if (item?.supervision) {
+        const ref = item.supervision;
+        const contract = this.state.bots.flatMap(b => b.sessions ?? []).map(s => s.contract).find(c => c?.progress?.id === ref.assignmentId);
+        const ticket = contract?.ticketId ? this.tickets.find(contract.ticketId) : undefined;
+        if (!contract || contract.coordinatorId !== botId || contract.progress!.supervisorSessionId !== item.sessionId
+          || (contract.ticketId && (!ticket || ticket.assigneeId !== contract.ownerId || ticketClosed(ticket.status) || !this.agentTickets().includes(ticket)))
+          || contract.progress!.revision !== ref.revision || !['idle-unfinished', 'error', 'review'].includes(contract.progress!.state)) {
+          bot.queue = bot.queue!.filter(q => q.id !== item.id);
+          this.putBot(bot); saveState(this.state, true);
+          return;
+        }
+      }
       if (inboxed.length && (!item || !this.preferQueue.has(botId))) {
         this.inbox = this.inbox.filter(r => r.to !== botId);
         this.preferQueue.add(botId);
@@ -1338,6 +1368,7 @@ export class Coordinator implements AgentToolHost {
     }
     const session = activeSession(bot);
     if (handoff) session.requestedBy = { ...handoff.from, exchangeId: handoff.exchangeId, handoff: true };
+    if (session.contract?.progress?.state !== 'complete') this.workState(bot, session, 'running');
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
     // A reply belongs to work this agent already started, so it doesn't name the task or set its objective.
     const isReply = incoming.some(m => m.peer?.replyTo);
@@ -1369,6 +1400,7 @@ export class Coordinator implements AgentToolHost {
         const queue = bot.queue!, index = queue.findIndex(q => q.id === opts.queuedId);
         if (index !== 0 || bot.queuePaused || bot.queueEditing) throw new Error('The queue changed before delivery.');
         const [item] = queue.splice(index, 1), list = this.state.messages[botId] ??= [];
+        if (item.supervision) message.role = 'event';
         list.push(message);
         try { saveState(this.state, true); }
         catch (e) { list.pop(); queue.splice(index, 0, item); throw e; }
@@ -1501,12 +1533,13 @@ export class Coordinator implements AgentToolHost {
             ...(offer ? { canRemember: true, rememberLabel: `Allow ${path.basename(offer)} for this task`, rememberHint: `Don't ask again while this task is open when ${bot.name} changes files in ${offer}` } : {}) } };
           if (current) handle({ type: 'text-break' });
           this.putMessage(m);
-          bot.status = 'waiting'; this.putBot(bot);
+          bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval'); this.putBot(bot);
           const finish = (ok: boolean, keep?: boolean) => {
             if (m.approval!.status !== 'pending') return;
             run.approvals.delete(requestId);
             if (ok && keep && offer) { this.grantFolder(bot, offer); m.approval!.remembered = true; }
             m.approval!.status = run.abort.signal.aborted ? 'expired' : ok ? 'approved' : 'denied';
+            this.workState(bot, session, ok ? 'running' : 'blocked', ok ? undefined : 'Approval was declined or stopped; do not retry');
             this.putMessage(m);
             bot.status = 'working'; this.putBot(bot);
             resolve(ok);
@@ -1542,6 +1575,10 @@ export class Coordinator implements AgentToolHost {
       for (const finish of [...run.approvals.values()]) finish(false);
       bot.status = finalStatus;
       this.runs.delete(botId);
+      if (outcome.outcome === 'stopped') this.workState(bot, session, 'blocked', 'The user stopped this run; resume only when asked');
+      else if (outcome.outcome === 'error' && session.contract?.progress?.state !== 'blocked') this.workState(bot, session, 'error', outcome.error);
+      else if (session.contract?.progress?.state === 'running') this.workState(bot, session, bot.waitingOn?.length ? 'waiting' : 'idle-unfinished', bot.waitingOn?.length ? 'Waiting for another agent' : 'The turn ended without a result submitted for review');
+      this.reconcileWork();
       outcome.queueRedirect = this.queueRedirects.get(botId) === run.id;
       this.queueRedirects.delete(botId);
       if (outcome.outcome !== 'done' && !outcome.queueRedirect) this.pauseQueue(bot, outcome.outcome === 'stopped' ? 'Stopped' : 'Last run failed', false);
@@ -1556,6 +1593,115 @@ export class Coordinator implements AgentToolHost {
   }
 
   // ---- Agent-to-agent messages (@mentions): Relay MCP tools list_agents, send_message and handoff_task ----
+
+  private workState(owner: Bot, session: TaskSession, state: WorkState, reason?: string) {
+    const contract = session.contract, progress = contract?.progress;
+    if (!contract || !progress || progress.state === 'complete') return;
+    if (!transitionProgress(progress, state, reason)) return;
+    const text = `${owner.name}: ${contract.deliverable} — ${state}${reason ? `. ${reason}` : ''}`;
+    // The assignment/revision id makes restart reconciliation and repeated callbacks idempotent.
+    const supervisor = this.state.bots.find(b => b.id === contract.coordinatorId);
+    for (const target of [owner, ...(supervisor && supervisor.id !== owner.id ? [supervisor] : [])]) {
+      this.putMessage({ id: `work:${progress.id}:${progress.revision}:${target.id}`, botId: target.id,
+        sessionId: target.id === owner.id ? session.id : progress.supervisorSessionId ?? target.activeSessionId,
+        role: 'event', text, createdAt: progress.updatedAt });
+    }
+    this.putBot(owner);
+    saveState(this.state, true);
+  }
+
+  listWork(agentId: string) {
+    return this.state.bots.flatMap(owner => (owner.sessions ?? []).flatMap(session => {
+      const c = session.contract;
+      if (!c?.progress || (c.ownerId !== agentId && c.coordinatorId !== agentId)) return [];
+      if (c.ticketId && !this.agentTickets().some(t => t.id === c.ticketId)) return [];
+      return [{ owner: owner.name, ownerId: owner.id, sessionId: session.id, deliverable: c.deliverable, acceptance: c.acceptance, ...c.progress }];
+    }));
+  }
+
+  reportWork(agentId: string, input: WorkProgressInput) {
+    if (!this.runs.has(agentId) || this.runs.get(agentId)!.abort.signal.aborted) throw new Error('An active run is required.');
+    const owner = this.bot(agentId), session = activeSession(owner), contract = session.contract;
+    if (!contract || contract.ownerId !== agentId) throw new Error('Record a task contract before reporting progress.');
+    const p = progressInput(input);
+    if (contract.progress?.state === 'complete') throw new Error('This deliverable is complete. Start a new task for new work.');
+    contract.progress ??= newProgress(randomUUID(), 'running', this.state.bots.find(b => b.id === contract.coordinatorId)?.activeSessionId);
+    if (p.state === 'review' && contract.ticketId) {
+      const ticket = this.agentTicket(contract.ticketId);
+      if (ticket.assigneeId !== agentId || ticketClosed(ticket.status)) throw new Error('This ticket is no longer yours or is closed.');
+    }
+    const progress = contract.progress;
+    // Evidence updates are distinct revisions, even when the lifecycle state stays the same.
+    if (p.state === 'review' && (progress.result !== p.result || progress.evidence !== p.evidence || progress.gaps !== p.gaps)) progress.reason = undefined;
+    Object.assign(progress, { ...(p.result ? { result: p.result } : {}), ...(p.evidence ? { evidence: p.evidence } : {}), ...(p.gaps ? { gaps: p.gaps } : {}) });
+    this.workState(owner, session, p.state, p.reason ?? (p.state === 'review' ? 'Result ready for acceptance review' : undefined));
+    if ((p.state === 'review' || p.state === 'blocked') && contract.ticketId) this.tickets.update(contract.ticketId, { status: p.state }, agentId);
+    this.putBot(owner); saveState(this.state, true);
+    this.reconcileWork();
+    return p.state === 'review' ? 'Submitted for review. The coordinator or user must accept the evidence before this work is complete.' : `Recorded ${p.state}.`;
+  }
+
+  reviewWork(reviewerId: string, ownerId: string, sessionId: string, accept: boolean, reason?: string) {
+    if (typeof accept !== 'boolean') throw new Error('Choose whether to accept this work.');
+    if (reviewerId !== 'user' && !this.runs.has(reviewerId)) throw new Error('An active run is required.');
+    const owner = this.bot(ownerId), session = owner.sessions?.find(s => s.id === sessionId), c = session?.contract, p = c?.progress;
+    if (!session || !c || !p || p.state !== 'review') throw new Error('This work has not been submitted for review.');
+    if (this.runs.has(ownerId)) throw new Error('Wait for the owner to finish their turn before reviewing the result.');
+    if (reviewerId !== 'user' && (reviewerId !== c.coordinatorId || reviewerId === ownerId)) throw new Error('Only the coordinator or user can accept this work.');
+    if (!p.result || !p.evidence || !p.gaps) throw new Error('A result, verification evidence and remaining gaps are required.');
+    if (!accept && (!reason?.trim() || reason.length > 4000)) throw new Error('Explain the changes required (up to 4,000 characters).');
+    const ticket = c.ticketId ? reviewerId === 'user' ? this.tickets.get(c.ticketId) : this.agentTicket(c.ticketId) : undefined;
+    if (ticket && (ticket.assigneeId !== ownerId || ticketClosed(ticket.status))) throw new Error('The linked ticket changed owner or is closed; resolve that before review.');
+    this.workState(owner, session, accept ? 'complete' : 'blocked', accept ? 'Accepted after review' : reason!.trim());
+    if (ticket) this.tickets.update(ticket.id, { status: accept ? 'done' : 'blocked' }, reviewerId);
+    if (accept) delete session.requestedBy;
+    this.putBot(owner); saveState(this.state, true);
+  }
+
+  /** Reconcile persisted assignments; only supervisors are nudged, never replay worker commands. */
+  private reconcileWork(startup = false, now = Date.now()) {
+    const tasks = this.state.bots.flatMap(owner => (owner.sessions ?? []).filter(session => session.contract?.progress).map(session => ({ owner, session })));
+    if (this.workCursor >= tasks.length) this.workCursor = 0;
+    const batch = tasks.slice(this.workCursor, this.workCursor + 100);
+    this.workCursor = this.workCursor + 100 >= tasks.length ? 0 : this.workCursor + 100;
+    for (const { owner, session } of batch) {
+      const c = session.contract, p = c?.progress;
+      if (!c || !p || p.state === 'complete') continue;
+      if (c.ticketId) {
+        const ticket = this.tickets.find(c.ticketId);
+        if (!ticket || ticket.assigneeId !== owner.id || ticketClosed(ticket.status) || !this.agentTickets().includes(ticket)) continue;
+      }
+      const orphaned = !this.runs.has(owner.id) && (p.state === 'running' || (p.state === 'queued'
+        && !this.handoffs.some(h => h.sessionId === session.id)
+        && !owner.queue?.some(q => c.ticketId && q.todo?.todoId === c.ticketId)));
+      if (orphaned)
+        this.workState(owner, session, 'idle-unfinished', 'Relay restarted before this assignment finished. Review before resuming; no worker command was replayed.');
+      if (this.runs.has(owner.id) || !['idle-unfinished', 'error', 'review'].includes(p.state)) continue;
+      if (!startup && p.followups > 0 && now < p.nextCheckAt) continue;
+      const supervisor = this.state.bots.find(b => b.id === c.coordinatorId && b.id !== owner.id);
+      if (supervisor?.queue?.some(q => q.supervision?.assignmentId === p.id)) continue;
+      if (p.escalated) continue;
+      if (!supervisor || supervisor.activeSessionId !== p.supervisorSessionId || p.followups >= MAX_FOLLOWUPS) {
+        p.escalated = true;
+        const text = `Needs your attention: ${owner.name}'s ${c.deliverable} is ${p.state}. ${p.followups >= MAX_FOLLOWUPS ? 'Automatic supervisor follow-up reached its limit.' : 'The coordinator is unavailable or working in another task.'}`;
+        this.putMessage({ id: `work:${p.id}:escalation`, botId: owner.id, sessionId: session.id, role: 'event', text, createdAt: now });
+        this.addNotification({ kind: 'ping', botId: owner.id, agentName: owner.name, title: 'Delegated work needs attention', body: text, sessionId: session.id, createdAt: now });
+        this.putBot(owner); saveState(this.state, true);
+        continue;
+      }
+      // Paused queues and approval decisions are never bypassed. A follow-up remains durable in the normal queue.
+      if ((supervisor.queue?.length ?? 0) >= 10) continue;
+      const text = `Relay supervision: ${owner.name} owns "${c.deliverable}" (task ${session.id}). State: ${p.state}. ${p.reason ?? ''}\nAcceptance: ${c.acceptance ?? 'Check the agreed scope.'}\n${p.result ? `Result: ${p.result}\nEvidence: ${p.evidence}\nGaps: ${p.gaps}` : 'No completion evidence has been submitted.'}\nYou coordinate this work. Inspect it with list_work. Review evidence with review_work when ready, or resolve the unfinished work. Respect explicit waits, stopped runs and declined approvals; do not retry rejected actions. This is follow-up ${p.followups + 1} of ${MAX_FOLLOWUPS}.`;
+      const item: QueuedMessage = { id: `supervision:${p.id}:${p.followups + 1}`, botId: supervisor.id, text, mentions: [],
+        sessionId: p.supervisorSessionId!, configuration: activeSession(supervisor).configuration, createdAt: now,
+        supervision: { assignmentId: p.id, revision: p.revision } };
+      p.followups++; p.nextCheckAt = now + SUPERVISION_INTERVAL;
+      (supervisor.queue ??= []).push(item);
+      try { saveState(this.state, true); } catch (e) { supervisor.queue!.pop(); p.followups--; throw e; }
+      this.putBot(supervisor); this.putBot(owner);
+      setImmediate(() => this.flushInbox());
+    }
+  }
 
   private findAgent(target: string): Bot | undefined {
     const byId = this.state.bots.find(b => b.id === target.trim());
@@ -1677,7 +1823,7 @@ export class Coordinator implements AgentToolHost {
     const by = activeSession(bot).requestedBy;
     if (!by?.handoff) return '';
     const user = this.state.settings.userName || 'the user';
-    return `${by.name} handed you this task; you own it and work on it with ${user} in this chat, so address your work, findings and questions to ${user}. When the task is done, call send_message once with a short note for ${by.name} (a few sentences): the outcome, where the results are, and anything ${by.name} itself must do. Don't repeat your findings in it: ${user} already read them here. Don't send it for progress updates or while you still need ${user}'s input.`;
+    return `${by.name} handed you this task; you own it and work on it with ${user} in this chat. Use report_work to record waiting or blocked with a reason. Submit the result with report_work state review, including result, evidence of verification and remaining gaps (say none if there are none). The coordinator or user accepts the result with review_work; a final reply or send_message does not mark the assignment complete. You may send ${by.name} a short report with send_message, but do not claim completion before acceptance.`;
   }
 
   notifyUser(agentId: string, message: string): string {
@@ -1822,6 +1968,7 @@ export class Coordinator implements AgentToolHost {
     if ((ticket.status === 'inbox' && ((p.status && p.status !== 'inbox') || p.dispatch)) || (ticket.status !== 'inbox' && p.status === 'inbox'))
       throw new Error(`The Inbox is ${user}'s to triage: ${ticket.key} ${ticket.status === 'inbox' ? 'is waiting there for them' : "can't be moved back into it"}.`);
     const previousOwner = ticket.assigneeId;
+    if (p.status === 'done') this.assertWorkAccepted(ticket.id);
     if (coordinatorId === undefined && assigneeId && assigneeId !== agentId && !ticket.coordinatorId) fields.coordinatorId = agentId;
     const updated = this.showTickets(this.tickets.update(ticket.id, { ...fields, ...(p.project !== undefined ? { projectId: project?.id ?? null } : {}) }, agentId));
     this.ownerChanged(updated, previousOwner);
@@ -1883,6 +2030,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   updateTicket(id: string, input: TicketInput) {
+    if (input.status === 'done') this.assertWorkAccepted(id);
     const before = this.tickets.get(id).assigneeId;
     const ticket = this.showTickets(this.tickets.update(id, input, 'user'));
     this.ownerChanged(ticket, before);
@@ -1891,6 +2039,10 @@ export class Coordinator implements AgentToolHost {
   }
 
   removeTicket(id: string) { this.tickets.remove(id); }
+  private assertWorkAccepted(ticketId: string) {
+    const progress = this.state.bots.flatMap(b => b.sessions ?? []).filter(s => s.contract?.ticketId === ticketId).map(s => s.contract!.progress).filter(Boolean);
+    if (progress.some(p => p!.state !== 'complete')) throw new Error('Submit this assignment with report_work and accept its evidence with review_work before marking the ticket done.');
+  }
   mergeTicket(id: string, into: string) { return this.tickets.merge(id, into, 'user'); }
 
   /**
@@ -1941,8 +2093,9 @@ export class Coordinator implements AgentToolHost {
 
   /** The ticket as a work contract for its owner's task. */
   private ticketContract(ticket: Ticket, ownerId: string, base?: WorkContract): WorkContract {
-    return { ...base, deliverable: base?.deliverable ?? ticket.title, ownerId, scope: ticket.scope ?? base?.scope ?? ticket.title, ticketId: ticket.id,
-      ...(ticket.coordinatorId ? { coordinatorId: ticket.coordinatorId } : {}),
+    const coordinatorId = ticket.coordinatorId ?? base?.coordinatorId ?? 'user';
+    return { ...base, ...(!base?.progress || base.progress.state === 'complete' ? { progress: newProgress(randomUUID(), 'queued', this.state.bots.find(b => b.id === coordinatorId)?.activeSessionId) } : {}), deliverable: base?.deliverable ?? ticket.title, ownerId, scope: ticket.scope ?? base?.scope ?? ticket.title, ticketId: ticket.id,
+      coordinatorId,
       ...(ticket.interfaces ? { interfaces: ticket.interfaces } : {}), ...(ticket.acceptance ? { acceptance: ticket.acceptance } : {}), updatedAt: Date.now() };
   }
 
@@ -2341,6 +2494,7 @@ export class Coordinator implements AgentToolHost {
       ...(inheritedFolders.length ? { folders: inheritedFolders } : {}),
       ...(contract ? { contract } : {}),
     };
+    if (contract) contract.progress = newProgress(randomUUID(), 'queued', contract.coordinatorId === from.id ? fromSession.id : this.state.bots.find(b => b.id === contract.coordinatorId)?.activeSessionId);
     to.sessions!.push(session);
     const isBusy = this.runs.has(to.id);
     // The handoff is an agent message whose card carries the checkpoint; the recipient's copy opens its new task.

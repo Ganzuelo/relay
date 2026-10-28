@@ -173,7 +173,8 @@ const last = (id, role) => msgs(id).filter(m => m.role === role).at(-1);
 /** Per-agent scripted models, keyed by agent id. */
 const models = new Map();
 const prompts = new Map();
-globalThis.__modelRun = async ctx => { prompts.set(ctx.bot.id, ctx); const fn = models.get(ctx.bot.id); if (fn) await fn(ctx); };
+const supervisionModels = new Set();
+globalThis.__modelRun = async ctx => { prompts.set(ctx.bot.id, ctx); if (ctx.prompt.startsWith('Relay supervision:') && !supervisionModels.has(ctx.bot.id)) return; const fn = models.get(ctx.bot.id); if (fn) await fn(ctx); };
 let approvals = []; let approve = true; let rememberNext = false; let holdApprovals = false;
 c.onEvent(e => {
   if (e.type === 'message' && e.message.approval?.status === 'pending') {
@@ -516,7 +517,8 @@ try {
     let seen, statusDuringRun;
     models.set(B.id, async ctx => {
       seen = ctx.prompt; statusDuringRun = todoOf(id).status;
-      const r = await (await bridge(B.id)).callTool({ name: 'manage_ticket', arguments: { action: 'update', id: todoOf(id).key, status: 'done', notes: 'Shipped' } });
+      c.reportWork(B.id, { state: 'review', result: 'Cart implemented', evidence: 'Cart regression passed', gaps: 'none' });
+      const r = await (await bridge(B.id)).callTool({ name: 'manage_ticket', arguments: { action: 'update', id: todoOf(id).key, notes: 'Shipped' } });
       assert.ok(!r.isError, textOf(r));
     });
     const unassigned = c.addTicket({ title: 'Nobody yet', projectId: project.id });
@@ -525,7 +527,8 @@ try {
     const { id } = c.updateTicket(unassigned.id, { title: 'Add a cart', priority: 'high', assigneeId: B.id });
     assert.deepEqual(bot(B.id).queue.map(q => q.todo), [{ projectId: project.id, todoId: id }], 'assigning queues it for the agent');
     c.sendTicket(id); // already queued or running: no duplicate
-    await until(() => todoOf(id).status === 'done' && bot(B.id).status === 'idle');
+    await until(() => todoOf(id).status === 'review' && bot(B.id).status === 'idle');
+    c.reviewWork('user', B.id, bot(B.id).activeSessionId, true);
     assert.match(seen, /Josh assigned you SHO-\d+ in the Shop project[\s\S]*Task: Add a cart\nPriority: high[\s\S]*manage_ticket \(id SHO-\d+\)/);
     assert.equal(statusDuringRun, 'doing', 'delivery marks it in progress');
     assert.equal(todoOf(id).notes, 'Shipped');
@@ -614,6 +617,7 @@ try {
     models.set(B.id, async ctx => {
       bHandoffCtx = ctx;
       ctx.emit({ type: 'text-delta', text: 'Here is the callback design. Should state live in a cookie?' });
+      c.reportWork(B.id, { state: 'waiting', reason: 'Waiting for Josh to choose where state lives' });
     });
     releaseB();
     await bInitialRun;
@@ -625,7 +629,7 @@ try {
     assert.ok(msgs(B.id).some(m => m.role === 'assistant' && m.text.startsWith('Here is the callback design')), "Bea's work is a visible bubble");
     assert.equal(aReportSeen, undefined, 'a turn that asks the user a question is not the report');
     assert.match(bHandoffCtx.prompt, /You own it now and work on it directly with Josh, who reads this chat/);
-    assert.match(bHandoffCtx.relay.instructions, /Ada handed you this task; you own it and work on it with Josh[\s\S]*call send_message once with a short note for Ada/);
+    assert.match(bHandoffCtx.relay.instructions, /Ada handed you this task; you own it and work on it with Josh[\s\S]*report_work[\s\S]*review_work/);
 
     let sent;
     models.set(B.id, async ctx => {
@@ -816,6 +820,145 @@ try {
     await until(() => seenOwner !== undefined && idle(receiver.id));
     assert.equal(seenOwner, receiver.id);
     assert.equal(peers(sender.id, 'out').at(-1).peer.error, undefined);
+  });
+  const supervisedHandoff = async (boss, worker, input) => {
+    const ticket = c.tickets.add({ title: input.objective, status: 'todo', assigneeId: boss.id, coordinatorId: boss.id, acceptance: input.acceptance }, 'user');
+    return c.userHandoffTask(boss.id, worker.id, { ...input, ticket: ticket.key });
+  };
+
+  await check('supervision: unfinished turns wake the coordinator without claiming completion', async () => {
+    const boss = make('Followup Boss'), worker = make('Followup Worker');
+    const received = [];
+    supervisionModels.add(boss.id);
+    models.set(boss.id, async ctx => { received.push(ctx.prompt); });
+    models.set(worker.id, async ctx => { ctx.emit({ type: 'text-delta', text: 'I inspected one file.' }); });
+    const handed = await supervisedHandoff(boss, worker, { objective: 'Finish supervised deliverable', acceptance: 'Tests pass' });
+    await until(() => received.some(p => p.startsWith('Relay supervision:')) && idle(boss.id));
+    const session = c.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === handed.sessionId);
+    assert.equal(session.contract.progress.state, 'idle-unfinished');
+    assert.equal(session.contract.progress.followups, 1);
+    assert.equal(msgs(boss.id).filter(m => m.role === 'user' && m.text.startsWith('Relay supervision:')).length, 0);
+    assert.ok(msgs(boss.id).some(m => m.role === 'event' && /idle-unfinished/.test(m.text)));
+    const before = msgs(boss.id).length;
+    c.reconcileWork(); c.reconcileWork(); await settle();
+    assert.equal(msgs(boss.id).length, before, 'reconciliation is deduplicated');
+  });
+
+  await check('supervision: explicit waits and denied approvals never auto-retry the worker', async () => {
+    const boss = make('Wait Boss'), worker = make('Wait Worker');
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'waiting', reason: 'Need the user to choose an option' }));
+    let handed = await supervisedHandoff(boss, worker, { objective: 'Wait explicitly' });
+    await settle();
+    const bot = c.state.bots.find(b => b.id === worker.id);
+    let progress = bot.sessions.find(s => s.id === handed.sessionId).contract.progress;
+    assert.equal(progress.state, 'waiting');
+    assert.equal(progress.followups, 0);
+    let executions = 0;
+    models.set(worker.id, async ctx => { executions++; await ctx.requestApproval({ title: 'Risky test', detail: 'Decline this' }); });
+    approve = false;
+    try {
+      handed = await supervisedHandoff(boss, worker, { objective: 'Respect a denial' });
+      await settle();
+    } finally { approve = true; }
+    progress = bot.sessions.find(s => s.id === handed.sessionId).contract.progress;
+    assert.equal(progress.state, 'blocked');
+    c.reconcileWork(false, Date.now() + 1_000_000); await settle();
+    assert.equal(progress.followups, 0);
+    assert.equal(executions, 1);
+  });
+
+  await check('supervision: evidence and coordinator acceptance gate ticket completion', async () => {
+    const boss = make('Review Boss'), worker = make('Review Worker'), stranger = make('Review Stranger');
+    const ticket = c.tickets.add({ title: 'Evidence-gated delivery', status: 'todo', assigneeId: boss.id, coordinatorId: boss.id }, 'user');
+    let incomplete;
+    models.set(worker.id, async () => {
+      incomplete = await (await bridge(worker.id)).callTool({ name: 'report_work', arguments: { state: 'review', result: 'Implemented' } });
+      c.reportWork(worker.id, { state: 'review', result: 'Implemented', evidence: 'Regression test passed', gaps: 'none' });
+    });
+    const handed = await c.userHandoffTask(boss.id, worker.id, { objective: ticket.title, ticket: ticket.key });
+    await settle();
+    assert.equal(incomplete.isError, true);
+    assert.equal(ticket.status, 'review');
+    assert.throws(() => c.updateTicket(ticket.id, { status: 'done' }), /accept its evidence/);
+    assert.throws(() => c.reviewWork('user', worker.id, handed.sessionId, false), /Explain/);
+    let denied;
+    models.set(stranger.id, async () => { try { c.reviewWork(stranger.id, worker.id, handed.sessionId, true); } catch (e) { denied = e.message; } });
+    await c.sendPrompt(stranger.id, 'Try to accept');
+    assert.match(denied, /Only the coordinator/);
+    models.set(boss.id, async () => c.reviewWork(boss.id, worker.id, handed.sessionId, true));
+    await c.sendPrompt(boss.id, 'Review the test evidence');
+    const progress = c.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === handed.sessionId).contract.progress;
+    assert.equal(progress.state, 'complete');
+    assert.equal(ticket.status, 'done');
+    assert.equal(progress.evidence, 'Regression test passed');
+  });
+
+  await check('supervision: persisted restart recovery is bounded and never replays the worker', async () => {
+    const boss = make('Recovery Boss'), worker = make('Recovery Worker');
+    const supervisor = c.state.bots.find(b => b.id === boss.id);
+    supervisor.queuePaused = { at: Date.now(), reason: 'User pause' };
+    models.set(worker.id, async () => {});
+    const handed = await supervisedHandoff(boss, worker, { objective: 'Recover unfinished delivery' });
+    await settle();
+    const workerBot = c.state.bots.find(b => b.id === worker.id);
+    const session = workerBot.sessions.find(s => s.id === handed.sessionId);
+    const p = session.contract.progress;
+    p.state = 'running'; // persisted process-exit snapshot
+    const snapshot = JSON.parse(JSON.stringify(p));
+    session.contract.progress = snapshot;
+    c.reconcileWork(true);
+    assert.equal(snapshot.state, 'idle-unfinished');
+    assert.equal(supervisor.queue.length, 1, 'existing durable follow-up is not duplicated on restart');
+    const notifications = c.state.notifications.length;
+    for (let i = 0; i < 4; i++) {
+      supervisor.queue = [];
+      c.reconcileWork(false, Date.now() + (i + 1) * 120_000);
+    }
+    assert.equal(snapshot.followups, 3);
+    assert.equal(snapshot.escalated, true);
+    assert.equal(c.state.notifications.length, notifications + 1);
+    c.reconcileWork(true);
+    assert.equal(c.state.notifications.length, notifications + 1, 'escalation is durable and deduplicated');
+    assert.equal(workerBot.queue?.length ?? 0, 0, 'no worker command was replayed');
+    assert.equal(supervisor.queuePaused.reason, 'User pause');
+    supervisor.queue = [];
+  });
+
+  await check('supervision: changing coordinator tasks escalates without waking an unrelated task', async () => {
+    const boss = make('Switched Boss'), worker = make('Switched Worker');
+    c.startTask(boss.id, false);
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    models.set(worker.id, async () => { await gate; });
+    await supervisedHandoff(boss, worker, { objective: 'Stay scoped to coordinator task' });
+    await until(() => !idle(worker.id));
+    c.startTask(boss.id, false);
+    release(); await settle();
+    const supervisor = c.state.bots.find(b => b.id === boss.id);
+    assert.equal(supervisor.queue?.length ?? 0, 0);
+    const p = c.state.bots.find(b => b.id === worker.id).sessions.at(-1).contract.progress;
+    assert.equal(p.escalated, true);
+  });
+
+  await check('supervision: a new explicit wait invalidates a queued supervisor follow-up', async () => {
+    const boss = make('Stale Boss'), worker = make('Stale Worker');
+    const supervisor = c.state.bots.find(b => b.id === boss.id);
+    supervisor.queuePaused = { at: Date.now(), reason: 'User pause' };
+    let wakes = 0;
+    supervisionModels.add(boss.id);
+    models.set(boss.id, async () => { wakes++; });
+    models.set(worker.id, async () => {});
+    const handed = await supervisedHandoff(boss, worker, { objective: 'Invalidate stale nudge' });
+    await settle();
+    assert.equal(supervisor.queue.length, 1);
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'waiting', reason: 'Waiting for user input' }));
+    await c.sendPrompt(worker.id, 'Record the wait');
+    delete supervisor.queuePaused;
+    c.flushInbox(); await settle();
+    assert.equal(wakes, 0);
+    assert.equal(supervisor.queue.length, 0);
+    const session = c.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === handed.sessionId);
+    assert.equal(session.contract.progress.state, 'waiting');
   });
 } finally {
   for (const client of clients.values()) await client.close().catch(() => {});

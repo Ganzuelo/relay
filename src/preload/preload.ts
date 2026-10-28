@@ -4,6 +4,7 @@ import type { AppEvent, RelayApi } from '../shared/types';
 const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
 
 const api: RelayApi = {
+  reviewWork: call('reviewWork') as RelayApi['reviewWork'],
   listEnvironmentFiles: call('listEnvironmentFiles') as RelayApi['listEnvironmentFiles'],
   previewEnvironmentFile: call('previewEnvironmentFile') as RelayApi['previewEnvironmentFile'],
   uploadEnvironmentFile: call('uploadEnvironmentFile') as RelayApi['uploadEnvironmentFile'],

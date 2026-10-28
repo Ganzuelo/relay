@@ -1781,3 +1781,13 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .environment-files__hint { color: var(--sand-text-secondary); margin-top: 18px; }
 .environment-preview { width: min(760px, 90vw); padding: 24px; max-height: 85vh; overflow: auto; }
 .environment-preview pre { font: 12px/1.6 monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; padding: 12px; background: var(--sand-bg-secondary); border-radius: 6px; }
+/* Assignment lifecycle and review, shared across projects on the Tickets page. */
+.work-board { margin-block: 20px; }
+.work-board__header, .work-board__row > summary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.work-board__header { justify-content: space-between; }
+.work-board__row { border-bottom: 1px solid var(--hairline); padding-block: 12px; }
+.work-board__row > summary { cursor: pointer; }
+.work-board__row > summary > span:first-child { flex: 1; min-width: 180px; }
+.work-board__detail { padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-board__review { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+.work-board__review textarea { flex: 1; min-width: 200px; }

@@ -42,6 +42,10 @@ export function initializeSessions(state: AppState) {
     for (const session of bot.sessions) {
       // A damaged contract is dropped rather than trusted; ownership is re-established on the next handoff or ticket.
       if (session.contract && (typeof session.contract.ownerId !== 'string' || typeof session.contract.scope !== 'string' || typeof session.contract.deliverable !== 'string')) delete session.contract;
+      const progress = session.contract?.progress;
+      if (progress && (typeof progress.id !== 'string' || !['queued', 'running', 'waiting', 'blocked', 'error', 'idle-unfinished', 'review', 'complete'].includes(progress.state)
+        || !Number.isInteger(progress.revision) || progress.revision < 0 || !Number.isInteger(progress.followups) || progress.followups < 0 || !Number.isFinite(progress.nextCheckAt)))
+        delete session.contract!.progress;
       if (codexHistory(session, bot) && session.sessionRef && !session.runtimeBinding) {
         // API-key sessions never had vendor refs. Preserve all old refs, but never reuse the shared namespace.
         session.legacySessionRef ??= session.sessionRef; delete session.sessionRef;
