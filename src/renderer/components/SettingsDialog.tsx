@@ -90,8 +90,11 @@ function PrimarySettings({ state, onChoose }: { state: AppState; onChoose(mode: 
           <button className="pill-button pill-button--small" onClick={() => onChoose(primary ? 'choose' : 'intro')}>{primary ? 'Change' : 'Set up'}</button>
         </div>
         <div className="settings-row">
-          <span className="settings-row__stack"><span>Delegate without asking</span><span className="text-secondary">Your primary agent can hand work to other agents without an approval each time. Other agents always ask before messaging an agent you didn't mention.</span></span>
+          <span className="settings-row__stack"><span>Delegate without asking</span><span className="text-secondary">Your primary agent can hand work to other agents without an approval each time. Specialist contact follows the task collaboration setting below. Turning this off preserves primary-agent delegation approvals.</span></span>
           <Toggle ariaLabel="Delegate without asking" checked={s.primaryDelegation !== false} onChange={primaryDelegation => api().updateSettings({ primaryDelegation })} />
+        </div>
+        <div className="settings-row"><span className="settings-row__stack"><span>Collaborate within authorized tasks</span><span className="text-secondary">Enabled by default. Agents can work together within your task. File, connector and execution approvals still apply. Turn off to approve new contacts.</span></span>
+          <Toggle ariaLabel="Collaborate within authorized tasks" checked={s.taskCollaboration === 'authorized-task'} onChange={enabled => api().updateSettings({ taskCollaboration: enabled ? 'authorized-task' : 'new-contact' })} />
         </div>
       </div>
     </section>

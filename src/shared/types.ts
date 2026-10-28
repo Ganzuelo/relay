@@ -417,6 +417,8 @@ export interface Attachment {
 }
 
 export interface QueuedMessage {
+  /** Set by coordinator entrypoints. Missing legacy origin never renews task authority. */
+  initiation?: 'user' | 'delegation';
   /** An internal supervisor follow-up, rendered as an event rather than a user message. */
   supervision?: { assignmentId: string; revision: number };
   attachments?: Attachment[];
@@ -584,7 +586,8 @@ export interface PeerMessageInfo {
   /** Agent messages in a row since a user turn (loop control). */
   hop: number;
   /** As AgentExchange.initiatedBy; 'reply' answers an agent that messaged first. */
-  initiatedBy: 'user' | 'agent' | 'primary' | 'role' | 'reply';
+  initiatedBy: 'user' | 'agent' | 'primary' | 'role' | 'reply' | 'task';
+  taskScope?: { id: string; sourceSessionId: string; targetSessionId: string; projectId?: string };
   /** A structured task handoff (handoff_task or the "Hand off task to…" dialog). */
   handoff?: HandoffInfo;
   /** Why the recipient couldn't take it (sender's copy only). */
@@ -726,6 +729,8 @@ export interface Settings {
   pinnedAgentIds?: string[];
   /** The primary agent may message other agents without asking each time (others always ask). */
   primaryDelegation: boolean;
+  /** Enabled by default: trusted task provenance permits routine team contact, never broader tool access. */
+  taskCollaboration?: 'authorized-task' | 'new-contact';
   /** The "Introducing your primary agent" dialog was shown (or a primary was chosen). */
   primaryIntroSeen: boolean;
   /** Relay Memory: agents save facts and are given relevant ones at the start of each turn. Off keeps saved memories but hides them from agents. */

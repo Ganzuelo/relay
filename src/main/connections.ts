@@ -18,6 +18,7 @@ const inputSchema = z.object({ name: z.string().trim().min(1).max(80), transport
 const credentialSchema = z.object({ headers: z.record(z.string(), z.string().max(8192)), env: z.record(z.string(), z.string().max(8192)) });
 interface Host {
   state: AppState;
+  executionBot?(agentId: string): Bot;
   changed(): void;
   assertIdle(agentIds: string[]): void;
   accessChanged(agentId: string): void;
@@ -154,7 +155,7 @@ export class ConnectionService {
     if (bot?.mcpConnectionIds?.some(id => this.mutations.has(id))) throw new Error('Wait for the app connection change to finish.');
   }
   listApps(agentId: string) {
-    const bot = this.host.state.bots.find(b => b.id === agentId);
+    const bot = this.host.executionBot?.(agentId) ?? this.host.state.bots.find(b => b.id === agentId);
     return this.host.state.mcpConnections.filter(c => c.enabled && bot?.mcpConnectionIds?.includes(c.id)).map(c => {
       const project = this.projectFor(c.id);
       return { id: c.id, name: project?.name ?? c.name, status: c.status, transport: c.transport,
@@ -169,6 +170,7 @@ export class ConnectionService {
   private checkAccess(agentId: string, id: string) {
     const c = this.get(id);
     if (!this.listApps(agentId).some(x => x.id === id) || this.mutations.has(id)) throw new Error('This app is not enabled for this agent.');
+    if (this.host.executionBot && !this.host.executionBot(agentId).mcpConnectionIds?.includes(id)) throw new Error('This connector is outside the task collaboration authority.');
     return c;
   }
   private async connect(id: string): Promise<Live> {
@@ -309,7 +311,7 @@ export class ConnectionService {
     const tool = (await this.listTools(agentId, id)).find(t => t.name === name);
     if (!tool) throw new Error('Tool not found on this server.');
     if (c.transport === 'ssh') args = sshCommandSchema.parse({ ...args, cwd: args.cwd ?? this.projectFor(id)?.path });
-    const bot = this.host.state.bots.find(b => b.id === agentId)!;
+    const bot = this.host.executionBot?.(agentId) ?? this.host.state.bots.find(b => b.id === agentId)!;
     if (bot.permissions === 'read-only' && tool.readOnlyHint !== true) throw new Error('This read-only agent cannot call a tool that is not declared read-only.');
     const secrets = this.credentials(id);
     let signal: AbortSignal;

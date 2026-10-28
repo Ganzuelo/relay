@@ -8,6 +8,7 @@ import { starterRoles, roleTitleKey } from '../shared/roles';
 import { initializeSessions, hasLegacyCodexHistory } from './sessions';
 import { withProjectDefaults } from './projects';
 import { normalizeSshConnections } from './sshConnections';
+import { collaborationPolicy } from './collaboration';
 import { randomUUID } from 'node:crypto';
 
 const dir = () => path.join(app.getPath('userData'), 'relay');
@@ -36,7 +37,7 @@ export function defaultState(): AppState {
     accounts: { openai: { signedIn: false, detail: 'Checking…' }, anthropic: { signedIn: false, detail: 'Checking…' } },
     skills: [],
     skillSources: [],
-    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, primaryIntroSeen: false, pinnedAgentIds: [], memory: true, notificationSound: true, captureShortcut: 'CommandOrControl+Shift+K' },
+    settings: { skillAutonomy: 'suggest', intelligentUi: true, accent: 'bot', spellcheck: true, userName: '', userOrg: '', userAvatar: { color: '#3a3a3a' }, onboarded: false, primaryDelegation: true, taskCollaboration: 'authorized-task', primaryIntroSeen: false, pinnedAgentIds: [], memory: true, notificationSound: true, captureShortcut: 'CommandOrControl+Shift+K' },
     memoryCount: 0,
   };
 }
@@ -68,6 +69,7 @@ export function loadState(): AppState {
     const saved = JSON.parse(fs.readFileSync(statePath(), 'utf8')) as Partial<AppState>;
     // Runtime detection and account status are always read live, never trusted from disk.
     const state: AppState = { ...base, ...saved, tickets: [], runtimes: base.runtimes, accounts: base.accounts, providers: { ...base.providers, ...saved.providers }, settings: { ...base.settings, ...saved.settings } };
+    state.settings.taskCollaboration = collaborationPolicy(saved.settings ?? {});
     state.projects = (state.projects ?? []).map(withProjectDefaults);
     if (!['light', 'dark', 'system'].includes(state.settings.theme ?? 'dark')) state.settings.theme = 'dark';
     if (typeof state.settings.fontFamily !== 'string' || state.settings.fontFamily.length > 100 || /[\x00-\x1f\x7f]/.test(state.settings.fontFamily)) state.settings.fontFamily = '';

@@ -19,7 +19,7 @@ export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCode
 export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
-  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions'; export * from './src/shared/agentPhase'; export * from './src/shared/sidebarOrder'; export {defaultState,migratePinnedAgents} from './src/main/store';", resolveDir: process.cwd() },
+  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export * from './src/shared/mentions'; export * from './src/shared/agentPhase'; export * from './src/shared/sidebarOrder'; export {defaultState,migratePinnedAgents,saveState} from './src/main/store'; export {CollaborationAuthority,collaborationPolicy} from './src/main/collaboration';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
   plugins: [{ name: 'offline', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'offline' }));
@@ -29,7 +29,7 @@ await build({
   } }],
 });
 const require = createRequire(import.meta.url);
-const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents, agentPhase, agentCommSummary, agentCommLabel, exchangeView, exchangeLine, pairHistory, reportOnExchange, pairFocus, peerRuns, sortSidebarAgents, withPinnedAgent, withoutPinnedAgent, migratePinnedAgents, defaultState } = require(path.join(dir, 'test.cjs'));
+const { Coordinator, RelayMcp, mentionQuery, rankMentions, mentionSegments, mentionedAgents, agentPhase, agentCommSummary, agentCommLabel, exchangeView, exchangeLine, pairHistory, reportOnExchange, pairFocus, peerRuns, sortSidebarAgents, withPinnedAgent, withoutPinnedAgent, migratePinnedAgents, defaultState, saveState, CollaborationAuthority, collaborationPolicy } = require(path.join(dir, 'test.cjs'));
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
@@ -148,6 +148,8 @@ await check('legacy peer runs stop at user/task boundaries; missing pair text is
 });
 
 const c = new Coordinator(); c.state.skillSources = []; c.state.settings.userName = 'Josh';
+// Exercise legacy contact-approval behavior explicitly; task collaboration cases select their policy below.
+c.updateSettings({ taskCollaboration: 'new-contact' });
 const mcp = new RelayMcp(c.skills, c.connections, c.ui, c); await mcp.start(); c.setMcp(mcp);
 const make = name => c.createBot({ name, runtime: 'codex' });
 const A = make('Ada'), B = make('Bea'), C = make('Cy'), D = make('Dee');
@@ -265,7 +267,8 @@ try {
     assert.match(textOf(results[5]), /already sent 5 messages in this turn/);
   });
 
-  await check('a busy recipient reads everything that arrived meanwhile in one turn', async () => {
+  await check('a busy recipient reads queued task scopes separately', async () => {
+    c.startTask(A.id, false); c.startTask(C.id, false);
     let release; const blocked = new Promise(r => { release = r; });
     const turns = [];
     models.set(B.id, async ctx => { if (ctx.prompt === 'busy work') await blocked; else turns.push(ctx.prompt); });
@@ -276,8 +279,9 @@ try {
     await c.sendPrompt(A.id, '@Bea note', [B.id]);
     await c.sendPrompt(C.id, '@Bea note', [B.id]);
     release(); await bRun; await settle();
-    assert.equal(turns.length, 1);
-    assert.match(turns[0], /Ada and Cy, other agents on your Relay team, sent you these messages[\s\S]*from Ada[\s\S]*---[\s\S]*from Cy/);
+    assert.equal(turns.length, 2);
+    assert.match(turns[0], /Ada[\s\S]*from Ada/);
+    assert.match(turns[1], /Cy[\s\S]*from Cy/);
   });
 
   await check('stopping an agent drops messages waiting for it and leaves the sender alone', async () => {
@@ -959,6 +963,361 @@ try {
     assert.equal(supervisor.queue.length, 0);
     const session = c.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === handed.sessionId);
     assert.equal(session.contract.progress.state, 'waiting');
+  });
+
+  await check('task collaboration: primary -> Bingo -> Bluey first contact needs no approval and retains trusted provenance', async () => {
+    c.updateSettings({ taskCollaboration: 'authorized-task' });
+    const boss = make('Task Boss'), bingo = make('Task Bingo'), bluey = make('Task Bluey');
+    c.setPrimaryAgent(boss.id);
+    let received, forwarded, receivedFolders;
+    models.set(boss.id, async () => { await c.sendMessage(boss.id, { agent: bingo.id, message: 'Check the layout with Bluey for this task' }); });
+    models.set(bingo.id, async ctx => {
+      assert.match(ctx.relay.instructions, /routine collaboration on this authorized task/);
+      forwarded = await c.sendMessage(bingo.id, { agent: bluey.id, message: 'Please check this layout interface for our task.' });
+    });
+    models.set(bluey.id, async ctx => { received = ctx; receivedFolders = ctx.writableFolders(); });
+    approvals = [];
+    await c.sendPrompt(boss.id, 'Review this layout with my team'); await settle();
+    assert.match(forwarded, /^Sent/); assert.ok(received);
+    assert.equal(approvals.length, 0, 'Bingo -> Bluey causes zero approval prompts');
+    const copy = peers(bluey.id, 'in').at(-1);
+    assert.equal(copy.peer.initiatedBy, 'task'); assert.ok(copy.peer.taskScope);
+    assert.equal(copy.peer.taskScope.targetSessionId, copy.sessionId);
+    assert.equal(received.bot.permissions, 'standard');
+    assert.deepEqual(receivedFolders, [], 'message routing transfers no folders');
+    assert.equal(c.state.bots.find(b => b.id === bluey.id).sessions.at(-1).carryover, '', 'no handoff history copied by a message');
+  });
+
+  await check('task collaboration: Standard/read-only cannot borrow Auto or recipient-only connectors', async () => {
+    for (const permission of ['standard', 'read-only']) {
+      const source = make(`Ceiling ${permission}`), target = make(`Auto ${permission}`);
+      c.updateBot(source.id, { permissions: permission }); c.updateBot(target.id, { permissions: 'auto' });
+      const connectionId = `recipient-only-${permission}`;
+      c.state.mcpConnections.push({ id: connectionId, name: 'Recipient-only fixture', enabled: true, transport: 'http' });
+      c.state.bots.find(b => b.id === target.id).mcpConnectionIds = [connectionId];
+      let received, commandError;
+      models.set(source.id, async () => { await c.sendMessage(source.id, { agent: target.id, message: 'Review only within my authority' }); });
+      models.set(target.id, async ctx => {
+        received = ctx;
+        assert.deepEqual(ctx.bot.mcpConnectionIds, []);
+        assert.throws(() => c.connections.checkAccess(target.id, connectionId), /not enabled|outside/);
+        try { await c.environmentExec(target.id, 'echo test'); } catch (e) { commandError = e.message; }
+      });
+      approvals = [];
+      await c.sendPrompt(source.id, 'Review with teammate'); await settle();
+      assert.equal(received.bot.permissions, permission);
+      assert.equal(c.state.bots.find(b => b.id === target.id).permissions, 'auto', 'saved recipient mode unchanged');
+      if (permission === 'read-only') assert.match(commandError, /read-only/);
+      assert.equal(approvals.length, 0, 'routing itself does not ask for contact or access approval');
+    }
+  });
+
+  await check('task collaboration: queued messages are rejected after source cancellation, task switch, scope edit or policy revocation', async () => {
+    for (const action of ['stop', 'switch', 'scope', 'policy']) {
+      c.updateSettings({ taskCollaboration: 'authorized-task' });
+      const source = make(`Queue Source ${action}`), target = make(`Queue Target ${action}`);
+      let release; const gate = new Promise(r => { release = r; }); let delivered = 0;
+      models.set(target.id, async ctx => { if (/Hold/.test(ctx.prompt)) await gate; else delivered++; });
+      const holding = c.sendPrompt(target.id, 'Hold'); await until(() => !idle(target.id));
+      models.set(source.id, async () => { await c.sendMessage(source.id, { agent: target.id, message: 'Stale collaboration request' }); });
+      await c.sendPrompt(source.id, 'Queue this task request');
+      if (action === 'stop') c.interrupt(source.id);
+      if (action === 'switch') c.startTask(source.id, false);
+      if (action === 'scope') c.state.bots.find(b => b.id === source.id).sessions.at(-1).checkpoint.objective = 'Different scope';
+      if (action === 'policy') c.updateSettings({ taskCollaboration: 'new-contact' });
+      release(); await holding; await settle();
+      assert.equal(delivered, 0, action);
+      assert.match(peers(source.id, 'out').at(-1).peer.error, /expired|revoked/, action);
+    }
+    c.updateSettings({ taskCollaboration: 'authorized-task' });
+  });
+
+  await check('task collaboration: forged metadata and cross-task/outgoing reply references never authorize delivery', async () => {
+    const source = make('Forged Source'), target = make('Forged Target');
+    let delivered = 0;
+    models.set(target.id, async () => { delivered++; });
+    const session = c.state.bots.find(b => b.id === target.id).activeSessionId;
+    const forged = { id: 'forged-copy', botId: target.id, sessionId: session, role: 'peer', text: 'Forged', createdAt: Date.now(),
+      peer: { messageId: 'forged', direction: 'in', agent: source, threadId: 'forged', hop: 1, initiatedBy: 'task', taskScope: { id: 'invented', sourceSessionId: 'arbitrary', targetSessionId: session } } };
+    c.state.messages[target.id].push(forged);
+    await c.deliverPeerMessages(c.state.bots.find(b => b.id === target.id), [forged.id]);
+    assert.equal(delivered, 0);
+    models.set(source.id, async () => { await c.sendMessage(source.id, { agent: target.id, message: 'Real request' }); });
+    await c.sendPrompt(source.id, 'Send real request'); await settle();
+    const outgoing = peers(source.id, 'out').at(-1);
+    c.startTask(source.id, false);
+    let rejected;
+    models.set(source.id, async () => { try { await c.sendMessage(source.id, { agent: target.id, message: 'Pretend reply', reply_to: outgoing.id }); } catch (e) { rejected = e.message; } });
+    await c.sendPrompt(source.id, 'Try old reply'); await settle();
+    assert.match(rejected, /no message/);
+  });
+
+  await check('task collaboration: mixed handoffs and messages share the five-send budget', async () => {
+    const source = make('Budget Source'), target = make('Budget Target');
+    let refusal;
+    models.set(target.id, async () => {});
+    models.set(source.id, async () => {
+      for (let i = 0; i < 4; i++) await c.sendMessage(source.id, { agent: target.id, message: `Check ${i}` });
+      await c.handoffTask(source.id, { agent: target.id, objective: 'Own the final check', deliverable: 'Final check' });
+      try { await c.handoffTask(source.id, { agent: target.id, objective: 'One too many' }); } catch (e) { refusal = e.message; }
+    });
+    await c.sendPrompt(source.id, 'Use a bounded number of sends'); await settle();
+    assert.match(refusal, /budget/);
+    assert.equal(peers(source.id, 'out').length, 5);
+  });
+
+  await check('task collaboration: handoff folder delta still needs explicit approval; decline transfers no ownership', async () => {
+    const source = make('Folder Source'), target = make('Folder Target');
+    const collaborationDir = path.join(dir, 'collaboration-project'); fs.mkdirSync(collaborationDir, { recursive: true });
+    c.updateBot(source.id, { cwd: collaborationDir, permissions: 'auto' }); c.updateBot(target.id, { permissions: 'auto' });
+    let refusal;
+    models.set(source.id, async () => { try { await c.handoffTask(source.id, { agent: target.id, objective: 'Change project' }); } catch (e) { refusal = e.message; } });
+    approvals = []; approve = false;
+    const before = c.state.bots.find(b => b.id === target.id).sessions.length;
+    await c.sendPrompt(source.id, 'Ask before widening recipient folders'); await settle(); approve = true;
+    assert.equal(approvals.length, 1); assert.match(approvals[0].approval.title, /Share task folders/);
+    assert.match(refusal, /declined/);
+    assert.equal(c.state.bots.find(b => b.id === target.id).sessions.length, before);
+  });
+
+  await check('task collaboration: defaults on and migration preserves explicit restrictions', async () => {
+    for (const saved of [{}, { primaryDelegation: true }]) assert.equal(collaborationPolicy(saved), 'authorized-task');
+    for (const saved of [{ primaryDelegation: false }, { taskCollaboration: 'new-contact' }, { taskCollaboration: 'invalid' }]) assert.equal(collaborationPolicy(saved), 'new-contact');
+    assert.equal(collaborationPolicy({ taskCollaboration: 'authorized-task', primaryDelegation: false }), 'authorized-task');
+    assert.equal(defaultState().settings.taskCollaboration, 'authorized-task');
+    c.updateSettings({ taskCollaboration: 'authorized-task', primaryDelegation: false });
+    const source = make('Restricted Primary'), target = make('Restricted Target'); c.setPrimaryAgent(source.id);
+    models.set(source.id, async () => { await c.sendMessage(source.id, { agent: target.id, message: 'Delegate with explicit approval' }); });
+    approvals = []; await c.sendPrompt(source.id, 'Respect my primary-agent restriction'); await settle();
+    assert.equal(approvals.length, 1); assert.equal(peers(source.id, 'out').at(-1).peer.initiatedBy, 'agent');
+    c.updateSettings({ primaryDelegation: true });
+  });
+
+  await check('task collaboration: authority registry rejects forged grants, project changes and restart replay', () => {
+    const makeTask = (id, projectId) => ({ id, projectId, configuration: '', checkpoint: { objective: 'Authorized task' }, carryover: '' });
+    const aTask = makeTask('a-task', 'project-a'), bTask = makeTask('b-task', 'project-a');
+    const a = { id: 'a', permissions: 'read-only', activeSessionId: aTask.id, sessions: [aTask] };
+    const b = { id: 'b', permissions: 'auto', activeSessionId: bTask.id, sessions: [bTask] };
+    const registry = new CollaborationAuthority(() => [a, b]);
+    const root = registry.root(a, aTask, ['/project']);
+    assert.equal(registry.valid({ ...root }), false, 'copying an id or object cannot mint authority');
+    const child = registry.delegate(root, b, bTask);
+    assert.equal(child.permissions, 'read-only'); registry.stamp('delivery', root, child);
+    assert.ok(registry.delivery('delivery', b.id, bTask.id));
+    assert.equal(new CollaborationAuthority(() => [a, b]).delivery('delivery', b.id, bTask.id), undefined, 'no serialized grant is trusted after restart');
+    bTask.projectId = 'project-b'; assert.equal(registry.delivery('delivery', b.id, bTask.id), undefined);
+    bTask.projectId = 'project-a'; aTask.projectId = 'project-b'; assert.equal(registry.valid(child), false);
+    assert.throws(() => registry.delegate(root, b, bTask), /changed|revoked/);
+  });
+
+  await check('task collaboration: queued handoff is canceled after the originating task changes', async () => {
+    const source = make('Queued Handoff Source'), target = make('Queued Handoff Target');
+    let release; const gate = new Promise(r => { release = r; }); let handoffRuns = 0;
+    models.set(target.id, async ctx => { if (ctx.prompt === 'Hold') await gate; else handoffRuns++; });
+    const busy = c.sendPrompt(target.id, 'Hold'); await until(() => !idle(target.id));
+    models.set(source.id, async () => { await c.handoffTask(source.id, { agent: target.id, objective: 'Queued scoped handoff' }); });
+    await c.sendPrompt(source.id, 'Hand over this task'); c.startTask(source.id, false);
+    release(); await busy; await settle();
+    assert.equal(handoffRuns, 0); assert.match(peers(source.id, 'out').at(-1).peer.error, /revoked|expired/);
+  });
+
+  await check('task collaboration: same-task queued messages batch without combining unrelated context', async () => {
+    const source = make('Batch Source'), target = make('Batch Target');
+    let release; const gate = new Promise(r => { release = r; }); const turns = [];
+    models.set(target.id, async ctx => { if (ctx.prompt === 'Hold') await gate; else turns.push(ctx.prompt); });
+    const busy = c.sendPrompt(target.id, 'Hold'); await until(() => !idle(target.id));
+    models.set(source.id, async () => { for (let i = 0; i < 3; i++) await c.sendMessage(source.id, { agent: target.id, message: `Same task part ${i}` }); });
+    await c.sendPrompt(source.id, 'Collaborate on these related parts'); release(); await busy; await settle();
+    assert.equal(turns.length, 1); assert.match(turns[0], /part 0[\s\S]*part 1[\s\S]*part 2/);
+    assert.equal(new Set(peers(source.id, 'out').map(m => m.peer.taskScope.targetSessionId)).size, 1);
+  });
+
+  await check('task collaboration: authorized mode retains the six-hop bound', async () => {
+    const a = make('Loop A'), b = make('Loop B');
+    const failures = [];
+    for (const [from, to] of [[a, b], [b, a]]) models.set(from.id, async () => {
+      try { await c.sendMessage(from.id, { agent: to.id, message: 'Routine scoped reply' }); } catch (e) { failures.push(e.message); }
+    });
+    approvals = []; await c.sendPrompt(a.id, 'Bound this collaboration'); await settle();
+    assert.equal(peers(a.id, 'out').length + peers(b.id, 'out').length, 6);
+    assert.equal(approvals.length, 0); assert.match(failures[0], /exchanged 6/);
+  });
+
+
+  await check('review P1: automatic routines neither mint nor borrow an existing user collaboration grant', async () => {
+    const source = make('Routine Authority Source'), target = make('Routine Authority Target');
+    models.set(source.id, async () => {});
+    await c.sendPrompt(source.id, 'An explicitly authorized user task');
+    const bot = c.state.bots.find(b => b.id === source.id), task = bot.sessions.find(s => s.id === bot.activeSessionId);
+    const original = c.collaboration.get(bot, task); assert.ok(original);
+    const routine = c.routines.save(source.id, { name: 'Automatic scope check', prompt: 'Do this scheduled work', enabled: false, trigger: { type: 'cron', expression: '0 9 * * *', timezone: 'America/New_York' } });
+    let refusal, targetRuns = 0;
+    models.set(target.id, async () => { targetRuns++; });
+    models.set(source.id, async () => {
+      assert.equal(c.runs.get(source.id).collaboration, undefined, 'scheduled execution has no user task grant');
+      try { await c.sendMessage(source.id, { agent: target.id, message: 'Borrow the last user task scope' }); } catch (e) { refusal = e.message; }
+    });
+    await c.routines.run(routine.id);
+    assert.match(refusal, /authority is missing/); assert.equal(targetRuns, 0);
+    assert.equal(c.collaboration.get(bot, task), original, 'routine did not replace or renew the grant');
+    c.collaboration.clear(); await c.routines.run(routine.id);
+    assert.equal(c.collaboration.get(bot, task), undefined, 'automatic execution cannot create authority after registry loss');
+    c.routines.remove(routine.id);
+  });
+
+  await check('review P1: agent-dispatched tickets inherit a transient proof and Standard execution ceiling', async () => {
+    const source = make('Dispatch Supervisor'), target = make('Dispatch Auto Worker');
+    c.setPrimaryAgent(source.id); c.updateBot(target.id, { permissions: 'auto' });
+    let received, inherited, ticketId;
+    models.set(source.id, async () => {
+      c.manageTicket(source.id, { action: 'add', title: 'Scoped delegated assignment', status: 'todo', assignee: target.id, dispatch: true });
+      ticketId = c.state.tickets.find(t => t.title === 'Scoped delegated assignment').id;
+    });
+    models.set(target.id, async ctx => {
+      received = ctx;
+      inherited = c.runs.get(target.id).collaboration;
+      c.reportWork(target.id, { state: 'waiting', reason: 'User review of this fixture is required' });
+    });
+    await c.sendPrompt(source.id, 'Delegate the scoped assignment'); await settle();
+    assert.ok(received); assert.equal(received.bot.permissions, 'standard');
+    assert.equal(inherited.parent.botId, source.id);
+    assert.ok(msgs(target.id).some(m => m.role === 'event' && m.text.startsWith('Dispatch Supervisor assigned you')));
+    assert.equal(c.delegatedQueues.size, 0, 'consumed transient queue proof is released');
+    c.removeTicket(ticketId);
+  });
+  await check('review P2: internal peer and handoff task switches abort running descendants before the next adapter starts', async () => {
+    for (const route of ['peer', 'handoff']) {
+      const root = make(`Switch Root ${route}`), ancestor = make(`Switch Ancestor ${route}`), child = make(`Switch Child ${route}`), other = make(`Switch Other ${route}`);
+      let childSignal, aborted = false, nextStarted = false, afterAbortEffects = 0;
+      models.set(child.id, async ctx => {
+        childSignal = ctx.signal;
+        await new Promise(resolve => ctx.signal.addEventListener('abort', () => { aborted = true; resolve(); }, { once: true }));
+        if (!ctx.signal.aborted) afterAbortEffects++;
+      });
+      models.set(ancestor.id, async ctx => {
+        if (/original scope/.test(ctx.prompt)) await c.sendMessage(ancestor.id, { agent: child.id, message: 'Keep working on the original descendant task' });
+        else { assert.equal(aborted, true, 'descendant signal fires before new ancestor execution'); nextStarted = true; }
+      });
+      models.set(root.id, async () => { await c.sendMessage(root.id, { agent: ancestor.id, message: 'Check the original scope with your teammate' }); });
+      await c.sendPrompt(root.id, 'Start original authorized scope'); await until(() => childSignal && idle(ancestor.id));
+      models.set(other.id, async () => {
+        if (route === 'peer') await c.sendMessage(other.id, { agent: ancestor.id, message: 'A different authorized scope' });
+        else await c.handoffTask(other.id, { agent: ancestor.id, objective: 'A different authorized handoff' });
+      });
+      await c.sendPrompt(other.id, 'Start another task'); await settle();
+      assert.equal(childSignal.aborted, true); assert.equal(nextStarted, true); assert.equal(afterAbortEffects, 0);
+      assert.equal(c.collaboration.get(c.state.bots.find(b => b.id === other.id), c.state.bots.find(b => b.id === other.id).sessions.at(-1)).revoked, false, 'new originating proof survives');
+    }
+  });
+
+  await check('review P3: making a linked ticket board private immediately revokes active and queued scope, without reviving on reshare', async () => {
+    const project = await c.projects.save({ name: 'Privacy Revocation', path: dir, instructions: '', instructionFilePolicy: 'ask', modules: [{ kind: 'tickets' }] });
+    const owner = make('Privacy Owner'), child = make('Privacy Child'), queued = make('Privacy Queued');
+    let ownerSignal, childSignal, queuedRuns = 0, release;
+    const gate = new Promise(r => { release = r; });
+    models.set(queued.id, async ctx => { if (ctx.prompt === 'Hold unrelated task') await gate; else queuedRuns++; });
+    const holding = c.sendPrompt(queued.id, 'Hold unrelated task'); await until(() => !idle(queued.id));
+    models.set(child.id, async ctx => { childSignal = ctx.signal; await new Promise(r => ctx.signal.addEventListener('abort', r, { once: true })); });
+    models.set(owner.id, async ctx => {
+      ownerSignal = ctx.signal;
+      await c.sendMessage(owner.id, { agent: child.id, message: 'Review the linked board task' });
+      await c.sendMessage(owner.id, { agent: queued.id, message: 'Queued linked board task context' });
+      await new Promise(r => ctx.signal.addEventListener('abort', r, { once: true }));
+    });
+    const ticket = c.addTicket({ title: 'Private board revocation check', projectId: project.id, assigneeId: owner.id });
+    await until(() => !!ownerSignal && !!childSignal);
+    const ownerBot = c.state.bots.find(b => b.id === owner.id), task = ownerBot.sessions.find(t => t.id === ownerBot.activeSessionId);
+    const original = c.collaboration.get(ownerBot, task); assert.ok(original);
+    await c.projects.save({ name: project.name, path: dir, instructions: '', instructionFilePolicy: 'ask', modules: [{ kind: 'tickets', private: true }] }, project.id);
+    assert.equal(ownerSignal.aborted, true); assert.equal(childSignal.aborted, true, 'privacy callback aborts descendants synchronously');
+    assert.equal(c.collaboration.valid(original), false);
+    release(); await holding; await settle();
+    assert.equal(queuedRuns, 0);
+    assert.match(peers(owner.id, 'out').find(m => m.peer.agent.id === queued.id).peer.error, /revoked|expired/);
+    await c.projects.save({ name: project.name, path: dir, instructions: '', instructionFilePolicy: 'ask', modules: [{ kind: 'tickets' }] }, project.id);
+    assert.equal(c.collaboration.valid(original), false, 'resharing cannot revive a revoked grant');
+    c.removeTicket(ticket.id); c.projects.remove(project.id);
+  });
+
+
+  await check('review P3: original board provenance survives ownership transfer and revokes the former owner scope', async () => {
+    const project = await c.projects.save({ name: 'Transferred Privacy', path: dir, instructions: '', instructionFilePolicy: 'ask', modules: [{ kind: 'tickets' }] });
+    const source = make('Transferred Original Owner'), target = make('Transferred New Owner');
+    let signal;
+    models.set(target.id, async ctx => { signal = ctx.signal; await new Promise(r => ctx.signal.addEventListener('abort', r, { once: true })); });
+    models.set(source.id, async () => {
+      const task = c.state.bots.find(b => b.id === source.id).sessions.at(-1);
+      await c.handoffTask(source.id, { agent: target.id, objective: 'Transfer the linked-board task', ticket: task.contract.ticketId });
+    });
+    const ticket = c.addTicket({ title: 'Preserve original board provenance', projectId: project.id, assigneeId: source.id });
+    await until(() => signal && idle(source.id));
+    const bot = c.state.bots.find(b => b.id === source.id), task = bot.sessions.find(t => t.id === bot.activeSessionId);
+    assert.equal(task.contract, undefined, 'former owner no longer claims the transferred ticket');
+    const grant = c.collaboration.get(bot, task); assert.ok(grant); assert.equal(grant.tickets[0].id, ticket.id);
+    await c.projects.save({ name: project.name, path: dir, instructions: '', instructionFilePolicy: 'ask', modules: [{ kind: 'tickets', private: true }] }, project.id);
+    assert.equal(signal.aborted, true); assert.equal(c.collaboration.valid(grant), false);
+    await settle(); c.removeTicket(ticket.id); c.projects.remove(project.id);
+  });
+  await check('review P1: full coordinator restart and durable supervision/delegation queues cannot mint authority or execute until user renewal', async () => {
+    await settle(); c.closeMemory();
+    const previousProfile = globalThis.__rolesProfile;
+    const recoveryProfile = fs.mkdtempSync(path.join(dir, 'restart-profile-'));
+    globalThis.__rolesProfile = recoveryProfile;
+    let before, restarted;
+    try {
+      before = new Coordinator(); before.state.skillSources = []; before.updateSettings({ taskCollaboration: 'authorized-task' });
+      const boss = before.createBot({ name: 'Restart Supervisor', runtime: 'codex' });
+      const worker = before.createBot({ name: 'Restart Worker', runtime: 'codex' });
+      const delegated = before.createBot({ name: 'Restart Delegated', runtime: 'codex' });
+      const collaborator = before.createBot({ name: 'Restart Collaborator', runtime: 'codex' });
+      before.setPrimaryAgent(boss.id); before.updateBot(boss.id, { permissions: 'auto' });
+      const supervisor = before.state.bots.find(b => b.id === boss.id), pendingWorker = before.state.bots.find(b => b.id === delegated.id);
+      supervisor.queuePaused = { at: Date.now(), reason: 'Hold follow-ups until restart' };
+      pendingWorker.queuePaused = { at: Date.now(), reason: 'Hold delegated work until restart' };
+      models.set(worker.id, async () => {});
+      models.set(boss.id, async () => {
+        await before.handoffTask(boss.id, { agent: worker.id, objective: 'Persist unfinished work for restart' });
+        before.manageTicket(boss.id, { action: 'add', title: 'Persist a delegated queue item', status: 'todo', assignee: delegated.id, dispatch: true });
+      });
+      await before.sendPrompt(boss.id, 'Authorize work before process restart');
+      await until(() => supervisor.queue?.some(q => q.supervision) && !before.runs.has(worker.id));
+      assert.equal(pendingWorker.queue[0].initiation, 'delegation');
+      saveState(before.state, true); before.closeMemory();
+      restarted = new Coordinator(); restarted.state.skillSources = [];
+      let supervisorRuns = 0, workerRuns = 0, delegatedRuns = 0, collaboratorRuns = 0, nativeActions = 0;
+      supervisionModels.add(boss.id);
+      models.set(boss.id, async () => {
+        supervisorRuns++;
+        await restarted.sendMessage(boss.id, { agent: collaborator.id, message: 'Only a renewed user task may delegate this' });
+        await restarted.environmentExec(boss.id, 'echo renewed');
+      });
+      models.set(worker.id, async () => { workerRuns++; });
+      models.set(delegated.id, async () => { delegatedRuns++; });
+      models.set(collaborator.id, async () => { collaboratorRuns++; });
+      restarted.setEnvironments({ exec: async () => { nativeActions++; return {}; } });
+      restarted.setMcp({ urlFor: () => 'http://127.0.0.1/offline-review-fixture' });
+      const resumedBoss = restarted.state.bots.find(b => b.id === boss.id), resumedDelegated = restarted.state.bots.find(b => b.id === delegated.id);
+      delete resumedBoss.queuePaused; delete resumedDelegated.queuePaused;
+      await restarted.dispatch(boss.id); await restarted.dispatch(delegated.id);
+      await new Promise(r => setTimeout(r, 30));
+      assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns, nativeActions], [0, 0, 0, 0, 0]);
+      assert.equal(restarted.collaboration.get(resumedBoss, resumedBoss.sessions.find(s => s.id === resumedBoss.activeSessionId)), undefined);
+      assert.equal(resumedBoss.queue.length, 0, 'expired supervision is dropped, not replayed');
+      assert.match(resumedDelegated.queue[0].error, /authority expired/);
+      assert.ok(restarted.state.messages[boss.id].some(m => /Automatic supervision stopped/.test(m.text)));
+      assert.ok(restarted.state.notifications.some(n => n.title === 'Task authority needs renewal'));
+      await restarted.sendPrompt(boss.id, 'Renew this task and continue the review');
+      await until(() => collaboratorRuns === 1 && !restarted.runs.size);
+      assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns, nativeActions], [1, 0, 0, 1, 1]);
+      assert.ok(restarted.collaboration.get(resumedBoss, resumedBoss.sessions.find(s => s.id === resumedBoss.activeSessionId)));
+      restarted.queueCommand(delegated.id, { action: 'send-now', id: resumedDelegated.queue[0].id });
+      await until(() => delegatedRuns === 1 && !restarted.runs.size);
+      assert.equal(resumedDelegated.queue.length, 0, 'specific user Send now explicitly renews the reviewed queue entry');
+    } finally {
+      before?.closeMemory(); restarted?.closeMemory();
+      if (restarted) saveState(restarted.state, true);
+      globalThis.__rolesProfile = previousProfile;
+    }
   });
 } finally {
   for (const client of clients.values()) await client.close().catch(() => {});
