@@ -56,7 +56,7 @@ async function main() {
   await require('esbuild').build({ entryPoints: [path.join(cwd, 'src/main/main.ts')], outfile: fixture, bundle: true, platform: 'node', format: 'cjs', packages: 'external', plugins: [{ name: 'isolated-startup', setup(b) {
     b.onLoad({ filter: /[\\/]src[\\/]main[\\/]main\.ts$/ }, args => ({ contents: fs.readFileSync(args.path, 'utf8')
       .replace('  ensureStartMenuShortcut();', '')
-      .replace('    width: 1055,', '    show: false, width: 1055,')
+      .replace('  revealWindow(win);', '')
       .replace('  try { setCaptureShortcut(coordinator.state.settings.captureShortcut); }', '  try { /* no global shortcut in tests */ }')
       .replace('  void Promise.allSettled([coordinator.detectRuntimes(), coordinator.refreshAccounts()]);', ''), resolveDir: path.dirname(args.path), loader: 'ts' }));
   } }] });

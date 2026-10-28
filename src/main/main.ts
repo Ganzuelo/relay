@@ -17,6 +17,7 @@ import { registerEnvironmentFileIpc } from './sandbox/fileIpc';
 import { AgentEnvironments } from './sandbox/environments';
 import { SandboxService } from './sandbox/service';
 import { registerSandboxIpc, sandboxRuntimeConfig } from './sandbox/ipc';
+import { LAUNCH_CHROME } from '../shared/launchTheme';
 
 // One process owns rotating OAuth credentials for each Electron profile.
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -80,17 +81,29 @@ function ensureStartMenuShortcut() {
  * The renderer marks its top strip as draggable and keeps clear of the buttons (env(titlebar-area-*)).
  */
 const TITLE_BAR_HEIGHT = 51;
+function chromeColor(): string {
+  return nativeTheme.shouldUseDarkColors ? LAUNCH_CHROME.dark : LAUNCH_CHROME.light;
+}
 function chromeOptions(): Electron.BrowserWindowConstructorOptions {
   if (process.platform === 'darwin') return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } };
-  if (process.platform === 'win32') return { titleBarStyle: 'hidden', titleBarOverlay: { color: nativeTheme.shouldUseDarkColors ? '#121212' : '#ffffff', symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#202024', height: TITLE_BAR_HEIGHT } };
+  if (process.platform === 'win32') return { titleBarStyle: 'hidden', titleBarOverlay: { color: chromeColor(), symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#202024', height: TITLE_BAR_HEIGHT } };
   return {};
+}
+
+/** UI tests delete the revealWindow(win) call so a show:false window stays hidden. */
+function revealWindow(target: BrowserWindow) {
+  const reveal = () => { if (!target.isDestroyed()) target.show(); };
+  target.once('ready-to-show', reveal);
+  const backup = setTimeout(reveal, 4000);
+  target.once('closed', () => clearTimeout(backup));
 }
 
 function createWindow() {
   nativeTheme.themeSource = coordinator.state.settings.theme ?? 'dark';
   win = new BrowserWindow({
     width: 1055, height: 770, useContentSize: true, minWidth: 720, minHeight: 520,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#121212' : '#ffffff',
+    show: false,
+    backgroundColor: chromeColor(),
     title: 'Relay',
     icon: ICON,
     autoHideMenuBar: true,
@@ -110,6 +123,8 @@ function createWindow() {
   attachContextMenu(win);
   if (process.env.VITE_DEV_URL) win.loadURL(process.env.VITE_DEV_URL);
   else win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  // The first paint is the launch mark. Showing earlier is an empty window.
+  revealWindow(win);
 }
 
 function registerIpc() {

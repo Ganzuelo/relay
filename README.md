@@ -16,7 +16,11 @@ Agents run on **Claude Code** and **Codex** locally, or chat through your **Clau
 - **Extensions.** Connect MCP servers (suggested services or your own, over HTTP or stdio, with browser sign-in or tokens) and choose which agents can use them. Every call asks for approval.
 - **Routines.** Schedules, one-time reminders, intervals and authenticated local webhooks that run an agent while Relay is open.
 - **Tasks.** Each agent keeps separate task sessions with checkpoints, so you can start fresh or continue with context.
+- **Projects.** Group work on a folder on this computer, a cloned GitHub repository or a remote server over SSH. Project pages are built from modules: Repository (read-only Git view), Docs, Tickets and Deployments (Vercel and GitHub Pages status).
+- **Tickets.** Local stories, bugs and tasks with keys (`REL-42`) across projects, a Tickets page for what's in progress and what needs you, and quick capture with Ctrl/Cmd+Shift+K.
+- **Chat.** Attach files and images, queue messages while an agent is busy, and use slash commands (`/ticket`, `/task`, `/handoff`, `/attach`, skills).
 - **Interactive answers.** Agents can answer with sandboxed interactive views (charts, calculators, diagrams).
+- **Appearance.** Light, dark or system theme, and a choice of font.
 
 Everything is stored on your computer in `%APPDATA%\Relay\relay\`. API keys, connector credentials and Relay's ChatGPT OAuth credentials are encrypted with the operating system's keychain. Existing Codex credentials and shared history are preserved.
 
@@ -69,7 +73,16 @@ Tests run offline against fake model transports and local fixtures. They make no
 | Model selection | `npm run test:models`, `npm run test:models-ui` |
 | Routines | `npm run test:routines`, `npm run test:routines-ui` |
 | Message queue | `npm run test:queue`, `npm run test:queue-ui` |
+| Attachments | `npm run test:attachments`, `npm run test:attachments-ui` |
+| Slash commands | `npm run test:commands` |
+| Notifications | `npm run test:notifications`, `npm run test:notifications-ui` |
+| Tool activity | `npm run test:tool-stacks` |
+| Interactive answers (streaming) | `npm run test:intelligent-ui` |
+| Appearance | `npm run test:appearance-ui` |
 | Projects and worktrees | `npm run test:projects` |
+| Remote (SSH) projects | `npm run test:ssh`, `npm run test:ssh-ui` |
+| Repository and deployment integrations | `npm run test:deployments`, `npm run test:project-integrations-ui` |
+| Tickets | `npm run test:tickets`, `npm run test:tickets-ui` |
 | Guided agent setup | `npm run test:setup` |
 | Agent sandbox runtime checker | `npm run test:sandbox` |
 | File paths and mapped network drives | `npm run test:paths` |
@@ -87,7 +100,11 @@ src/main/        Electron main process
   adapters/        one adapter per runtime (Claude Code, Codex, Anthropic, OpenAI-compatible)
   mcp.ts           Relay's local MCP server: skills, connectors, memory, views, messaging
   memory.ts        memory store (SQLite)
-  projects.ts      projects, task lists and Git worktrees
+  projects.ts      projects, Git overview and worktrees
+  tickets.ts       tickets
+  deployments.ts   Vercel and GitHub Pages status
+  ssh*.ts          SSH commands, saved connections and host keys
+  attachments.ts   chat attachments
   sessions.ts      task sessions
   setup.ts         guided new-agent setup
   routines.ts      schedules and webhooks
@@ -112,14 +129,19 @@ assets/          app icon
 - [ChatGPT connections and isolated history](docs/chatgpt-connection.md)
 - [Interactive answers](docs/intelligent-ui.md)
 - [Message queue](docs/message-queue.md)
-- [Projects](docs/projects.md) and [Projects in the sidebar](docs/projects-sidebar.md)
-- [ChatGPT subscription isolation plan](docs/chatgpt-subscription-isolation-plan.md)
-- [Agent sandbox runtime checker](docs/sandbox-runtime.md) (setup wizard backend; prototype)
+- [Attachments](docs/attachments.md)
+- [Slash commands](docs/slash-commands.md)
+- [Notifications](docs/notifications.md)
+- [Tool activity](docs/tool-stacks.md)
+- [Projects](docs/projects.md) and the [project integration contract](docs/project-hub-contract.md)
+- [Tickets](docs/tickets.md)
+- [Agent sandbox runtime](docs/sandbox-runtime.md)
+- Plans: [ChatGPT subscription isolation](docs/chatgpt-subscription-isolation-plan.md) (stage 1 built), [agent continuity](docs/agent-continuity-plan.md) (proposed), [multi-device sync](docs/multi-device-agent-sync-plan.md) (deferred)
 - [Todo](docs/todo.md): outstanding work
 
 ## Status
 
-Not built yet: voice, file attachments, group chats, a light theme, packaging and an installer. Grok (xAI) and Muse providers are present but disabled (`comingSoon` in `src/shared/types.ts`).
+Not built yet: voice, group chats, packaging and an installer. Project execution is gated until writer scheduling ships, so agents can't yet start tasks from a project page. Grok (xAI) and Muse providers are present but disabled (`comingSoon` in `src/shared/types.ts`).
 
 ## License
 

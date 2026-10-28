@@ -120,7 +120,10 @@ export function App() {
     return () => document.removeEventListener('keydown', key);
   }, [openCapture]);
 
-  if (!state) return <LoadingScreen />;
+  useLaunchSplash(state != null);
+
+  // The document splash covers this until the snapshot arrives. LoadingScreen is the fallback without it.
+  if (!state) return document.getElementById('splash') ? null : <LoadingScreen />;
 
   // First run: the whole window walks the user through creating their first agent.
   if (!state.settings.onboarded && state.bots.length === 0) {
@@ -180,7 +183,29 @@ export function App() {
   );
 }
 
-/** The app icon, with a pulse traveling its connector, shown until the first snapshot arrives. */
+/** Keep the launch mark on screen long enough to read as loading, measured from its first paint. */
+const LAUNCH_SPLASH_MS = 600;
+
+function useLaunchSplash(ready: boolean) {
+  useEffect(() => {
+    const splash = document.getElementById('splash');
+    if (!splash || !ready) return;
+    const shownAt = window.__relaySplashAt ?? performance.now();
+    let fallback = 0;
+    const remove = () => splash.remove();
+    const dismiss = () => {
+      splash.classList.add('is-done');
+      splash.addEventListener('transitionend', event => {
+        if (event.target === splash && event.propertyName === 'opacity') remove();
+      });
+      fallback = window.setTimeout(remove, 400);
+    };
+    const hold = window.setTimeout(dismiss, Math.max(0, LAUNCH_SPLASH_MS - (performance.now() - shownAt)));
+    return () => { window.clearTimeout(hold); window.clearTimeout(fallback); };
+  }, [ready]);
+}
+
+/** The app icon, with a pulse traveling its connector. The document splash is what launch shows; this covers a missing one. */
 function LoadingScreen() {
   return (
     <div className="app app--loading" role="status" aria-label="Loading Relay">

@@ -18,7 +18,7 @@ async function main() {
       .replace("import fs from 'node:fs';", "import fs from 'node:fs';\nimport {EventEmitter} from 'node:events';\nconst fixtureAlerts=[]; class FixtureNotification extends EventEmitter { constructor(options){super();this.options=options;} show(){fixtureAlerts.push(this);} }")
       .replace('  ensureStartMenuShortcut();','')
       .replace('  coordinator = new Coordinator();','  coordinator = new Coordinator(); globalThis.__fixtureCoordinator = coordinator;')
-      .replace('    width: 1055,','    show: false, width: 1055,')
+      .replace('  revealWindow(win);','')
       .replace('  guardWidgetFrames(win.webContents);','  win.isFocused = () => globalThis.__fixtureFocused !== false;\n  guardWidgetFrames(win.webContents);')
       .replace("handle('getState', () => coordinator.state)","handle('getState', () => ({...coordinator.state, fixtureAlerts:fixtureAlerts.map(n=>n.options)}))")
       .replace("handle('updateSettings', patch => coordinator.updateSettings(patch))", "handle('updateSettings', patch => { if ('fixtureFocus' in patch) {globalThis.__fixtureFocused=patch.fixtureFocus;return;} if (patch.fixtureClick) {fixtureAlerts.at(-1)?.emit('click');return;} return coordinator.updateSettings(patch);})")

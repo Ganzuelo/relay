@@ -11,7 +11,7 @@ async function wait(fn, label) { for (let i = 0; i < 150; i++) { try { const res
 async function main() {
   const fixture = path.join(cwd, 'dist/main/attachments-ui-fixture.cjs');
   await require('esbuild').build({ entryPoints: [path.join(cwd, 'src/main/main.ts')], outfile: fixture, bundle: true, platform: 'node', format: 'cjs', packages: 'external', plugins: [{ name: 'hidden-test-window', setup(b) {
-    b.onLoad({ filter: /[/\\]main[/\\]main\.ts$/ }, args => ({ contents: fs.readFileSync(args.path, 'utf8').replace('ensureStartMenuShortcut();', '').replace('width: 1055,', 'show: false, width: 1055,'), loader: 'ts', resolveDir: path.dirname(args.path) }));
+    b.onLoad({ filter: /[/\\]main[/\\]main\.ts$/ }, args => ({ contents: fs.readFileSync(args.path, 'utf8').replace('ensureStartMenuShortcut();', '').replace('  revealWindow(win);', ''), loader: 'ts', resolveDir: path.dirname(args.path) }));
   } }] });
   server = http.createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;

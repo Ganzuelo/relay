@@ -33,11 +33,11 @@ Before vendor execution, the dispatcher removes the selected queue item and inse
 
 This provides **at-most-once automatic dispatch with durable intent recorded across restart**, not exactly-once model/tool execution. A process crash after recording intent can leave a user transcript message without a reply, even if the model never began. Relay never automatically replays that message. A crash before the durable handoff leaves it queued and restart-paused. OS/filesystem hardware failures remain outside this guarantee; there is no distributed vendor transaction.
 
-## Reports and other work
+## Agent messages and other work
 
-User queue pause/edit state never blocks agent reports. Reports and user messages share per-agent dispatch arbitration and cannot overlap. The first report wins when both lanes initially wait, then ready lanes alternate to avoid starvation. A report retains the existing peer sender, depth and reply permissions. Reports remain in memory only; this feature does not make them durable.
+User queue pause/edit state never blocks messages from other agents. Incoming agent messages (`send_message`, delivered through the coordinator's `inbox`), asynchronous handoffs and user messages share per-agent dispatch arbitration and cannot overlap; ready lanes alternate to avoid starvation. Messages that wait in the inbox are delivered together in one turn ([agent-mentions.md](agent-mentions.md)). The inbox delivery list is kept in memory only.
 
-Peer message_agent still refuses busy agents and retains existing approval, depth and caller cancellation rules. Agents cannot add composer queue items through Relay tools. Routines retain busy-skip behavior and do not enqueue work. Project execution remains gated.
+Agents cannot add composer queue items through Relay tools. Routines retain busy-skip behavior and do not enqueue work. Project execution remains gated.
 
 ## IPC and stored fields
 
@@ -53,6 +53,6 @@ Peer message_agent still refuses busy agents and retains existing approval, dept
 ## Deferred details and limits
 
 - Stop and send, actual mid-run steering, Delete/Clear Undo, a row overflow menu and a single-tab-stop composite queue are deferred. All existing row actions remain keyboard accessible through ordinary controls.
-- Report inbox durability is separate work. Reports queued only in memory are lost on quit, as before.
+- Inbox durability is separate work: the list of agent messages waiting for delivery is kept in memory only.
 - Draft storage is local to this Electron profile. Orphaned inline buffers for deleted items are not currently pruned. Local storage failures/quota exhaustion are not specially recovered.
 - No vendor prompts, Josh's running app, deployment or push are needed for these tests.
