@@ -79,7 +79,9 @@
 :root[data-theme="light"] .onboarding__progress li.is-done { background: #20202473; }
 :root[data-theme="light"] .onboarding__option.is-selected { border-color: #20202473; }
 :root[data-theme="light"] :is(.ticket-type.is-bug, .ticket-priority.is-urgent) { color: var(--sand-text-danger-primary); }
-:root[data-theme="light"] :is(.ticket-type.is-story, .changes-row__mark.is-renamed) { color: var(--sand-text-blue-primary); }
+:root[data-theme="light"] .changes-row__mark.is-renamed { color: var(--sand-text-blue-primary); }
+:root[data-theme="light"] .ticket-type.is-spike { color: var(--sand-text-yellow-primary); }
+:root[data-theme="light"] .todo-status.is-review { border-color: var(--sand-text-blue-primary); background: radial-gradient(circle, var(--sand-text-blue-primary) 3px, transparent 3.5px); }
 :root[data-theme="light"] :is(.ticket-priority.is-high, .git-pill.is-warn, .changes-row__mark) { color: var(--sand-text-warn-primary); }
 :root[data-theme="light"] :is(.git-pill.is-current, .changes-row__mark.is-added, .changes-row__mark.is-untracked) { color: var(--sand-text-success-primary); }
 :root[data-theme="light"] .chip--primary { color: #815400; }

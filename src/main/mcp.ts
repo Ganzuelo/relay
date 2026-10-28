@@ -40,7 +40,7 @@ export interface AgentToolHost {
   notifyUser(agentId: string, message: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
   listProjectTodos?(agentId: string, project?: string): string;
-  manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: 'todo' | 'doing' | 'blocked' | 'done'; assignee?: string | null; dispatch?: boolean }): string;
+  manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TicketStatus; assignee?: string | null; dispatch?: boolean }): string;
   listTickets?(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string }): string;
   manageTicket?(agentId: string, p: { action: 'add' | 'update' | 'remove'; id?: string; project?: string | null; title?: string; notes?: string; status?: TicketStatus; type?: TicketType; priority?: TicketPriority; labels?: string[]; assignee?: string | null; dispatch?: boolean }): string;
 }
@@ -187,11 +187,11 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
     if (agents.listTickets && agents.manageTicket) {
       server.registerTool('list_tickets', {
-        description: "List Relay tickets (stories, bugs and tasks with keys like REL-12): key, project, type, title, status, priority, labels, assigned agent and notes. Status inbox means the user hasn't triaged it yet. youManage says whether you keep the tickets.",
+        description: "List Relay tickets (stories, bugs, tasks and spikes with keys like REL-12): key, project, type, title, status, priority, labels, assignee and notes. Status inbox means the user hasn't triaged it yet. youManage says whether you keep the tickets.",
         inputSchema: {
           project: z.string().optional().describe('Project name or id'),
-          status: z.enum(['inbox', 'todo', 'doing', 'blocked', 'done']).optional(),
-          assignee: z.string().optional().describe('Agent name or id'),
+          status: z.enum(['inbox', 'backlog', 'todo', 'doing', 'review', 'blocked', 'done', 'canceled']).optional().describe('inbox (waiting for the user), backlog, todo, doing (in progress), review, blocked, done, or canceled'),
+          assignee: z.string().optional().describe('Agent name or id, or the user\'s name'),
           label: z.string().optional(),
           text: z.string().optional().describe('Words in the key, title or notes'),
         },
@@ -204,12 +204,12 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
           id: z.string().optional().describe('Ticket key (REL-12) or id (update/remove)'),
           project: z.string().nullable().optional().describe('Project name or id. On add, where the ticket goes (none: the Inbox); on update, moves it (new key; null: no project)'),
           title: z.string().optional().describe('Short, outcome-focused title (required to add)'),
-          notes: z.string().optional().describe('Where things stand: progress, blockers, links'),
-          status: z.enum(['todo', 'doing', 'blocked', 'done']).optional(),
-          type: z.enum(['story', 'bug', 'task']).optional(),
+          notes: z.string().optional().describe('Description: where things stand, progress, blockers, links'),
+          status: z.enum(['backlog', 'todo', 'doing', 'review', 'blocked', 'done', 'canceled']).optional().describe('backlog, todo, doing (in progress), review, blocked, done, or canceled'),
+          type: z.enum(['story', 'bug', 'task', 'spike']).optional(),
           priority: z.enum(['urgent', 'high', 'normal', 'low']).optional(),
           labels: z.array(z.string()).optional().describe('Replaces the labels'),
-          assignee: z.string().nullable().optional().describe('Agent name or id; null unassigns'),
+          assignee: z.string().nullable().optional().describe('Agent name or id, or the user\'s name; null unassigns'),
           dispatch: z.boolean().optional().describe('When true and the ticket is assigned and open, immediately queue it for the assignee'),
         },
       }, async p => { try { return text(agents.manageTicket!(agentId, p)); } catch (e) { return fail(e); } });
@@ -227,9 +227,9 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
           action: z.enum(['add', 'update', 'remove']),
           id: z.string().optional().describe('Ticket key (REL-12) or id (update/remove)'),
           title: z.string().optional().describe('Short, outcome-focused title (required to add)'),
-          notes: z.string().optional().describe('Where things stand: progress, blockers, links'),
-          status: z.enum(['todo', 'doing', 'blocked', 'done']).optional(),
-          assignee: z.string().nullable().optional().describe('Agent name or id; null unassigns'),
+          notes: z.string().optional().describe('Description: where things stand, progress, blockers, links'),
+          status: z.enum(['backlog', 'todo', 'doing', 'review', 'blocked', 'done', 'canceled']).optional().describe('backlog, todo, doing (in progress), review, blocked, done, or canceled'),
+          assignee: z.string().nullable().optional().describe('Agent name or id, or the user\'s name; null unassigns'),
           dispatch: z.boolean().optional().describe('When true and the ticket is assigned and open, immediately queue it for the assignee'),
         },
       }, async p => { try { return text(agents.manageProjectTodo!(agentId, p)); } catch (e) { return fail(e); } });

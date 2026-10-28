@@ -2,7 +2,8 @@
 // Planning and assignment only; nothing here starts work (the coordinator messages assignees).
 import { randomUUID } from 'node:crypto';
 import type { AppState, Project, Ticket, TicketInput, TicketLink, TicketStatus } from '../shared/types';
-import { GLOBAL_TICKET_PREFIX, TICKET_PRIORITIES, TICKET_STATUSES, TICKET_TYPES } from '../shared/types';
+import { GLOBAL_TICKET_PREFIX, TICKET_PRIORITIES, TICKET_STATUSES, TICKET_TYPES, ticketClosed } from '../shared/types';
+import { resolveAttachments } from './attachments';
 import type { TicketFile } from './store';
 
 /** Open tickets per project (and without one); done tickets don't count. */
@@ -27,6 +28,7 @@ function withTicketDefaults(t: Ticket): Ticket {
   if (!Array.isArray(t.aliases)) t.aliases = [];
   if (!Array.isArray(t.labels)) t.labels = [];
   if (!Array.isArray(t.links)) t.links = [];
+  t.attachments = Array.isArray(t.attachments) ? t.attachments.filter(a => !!a && typeof a.id === 'string' && typeof a.name === 'string') : [];
   if (!TICKET_TYPES.includes(t.type)) t.type = 'task';
   if (!TICKET_PRIORITIES.includes(t.priority)) t.priority = 'normal';
   if (!TICKET_STATUSES.includes(t.status)) t.status = 'todo';
@@ -143,13 +145,13 @@ export class TicketService {
   add(input: TicketInput, by: string, links: TicketLink[] = []): Ticket {
     const projectId = input.projectId || undefined;
     const project = projectId ? this.project(projectId) : undefined;
-    const open = this.host.state.tickets.filter(t => t.projectId === projectId && t.status !== 'done').length;
-    if (open >= MAX_OPEN) throw new Error(project
+    const open = this.host.state.tickets.filter(t => t.projectId === projectId && !ticketClosed(t.status)).length;
+    if (!(input.status && ticketClosed(input.status)) && open >= MAX_OPEN) throw new Error(project
       ? `${project.name} can hold up to ${MAX_OPEN} open tickets. Finish or remove some first.`
       : `You can have up to ${MAX_OPEN} open tickets without a project. Triage some first.`);
     const now = Date.now();
     const ticket: Ticket = { id: randomUUID().slice(0, 8), key: '', aliases: [], ...(projectId ? { projectId } : {}), type: 'task', title: '', notes: '',
-      status: by === 'user' && project ? 'todo' : 'inbox', priority: 'normal', labels: [], links, createdBy: by, createdAt: now, updatedAt: now, updatedBy: by };
+      status: by === 'user' && project ? 'todo' : 'inbox', priority: 'normal', labels: [], attachments: [], links, createdBy: by, createdAt: now, updatedAt: now, updatedBy: by };
     this.apply(ticket, { ...input, title: input.title ?? '', projectId: undefined });
     ticket.key = this.nextKey(this.prefixOf(project));
     this.host.state.tickets.push(ticket);
@@ -232,9 +234,13 @@ export class TicketService {
       if (labels.length > MAX_LABELS || labels.some(l => l.length > 30)) throw new Error(`Use up to ${MAX_LABELS} labels of 30 characters or fewer.`);
       ticket.labels = labels;
     }
+    if (input.attachments !== undefined) {
+      if (!Array.isArray(input.attachments)) throw new Error('Attachments must be a list of files.');
+      ticket.attachments = resolveAttachments(input.attachments.map(a => (a && typeof a.id === 'string' ? a.id : '')));
+    }
     if (input.assigneeId === null || input.assigneeId === '') delete ticket.assigneeId;
     else if (input.assigneeId !== undefined) {
-      if (!this.host.state.bots.some(b => b.id === input.assigneeId)) throw new Error('That agent no longer exists.');
+      if (input.assigneeId !== 'user' && !this.host.state.bots.some(b => b.id === input.assigneeId)) throw new Error('That agent no longer exists.');
       ticket.assigneeId = input.assigneeId;
     }
     if (input.projectId !== undefined) this.move(ticket, input.projectId ? this.project(input.projectId) : undefined);

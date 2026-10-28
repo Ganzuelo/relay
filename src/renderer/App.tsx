@@ -146,7 +146,7 @@ export function App() {
         selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
       <main className="main">
         {ticketsPage && !creating && !newChat ? (
-          <TicketsPage state={state} onOpenAgent={openBot} onOpenProject={openProject} onCapture={openCapture} />
+          <TicketsPage state={state} onOpenAgent={openBot} onCapture={openCapture} />
         ) : project && !creating && !newChat ? (
           <ProjectPage key={project.id} state={state} project={project} folderMissing={missingFolders.has(project.id)} onOpenTask={openTask} onOpenAgent={openBot} />
         ) : creating ? (

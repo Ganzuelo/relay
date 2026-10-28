@@ -204,7 +204,7 @@ function registerIpc() {
   handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
   handle('removeProject', id => { coordinator.projects.assertRemovable(id); deployments.clear(id); return removeProjectWithConnection(coordinator.projects, coordinator.connections, id); });
   // Tickets
-  handle('addTicket', input => coordinator.addTicket(input));
+  handle('addTicket', (input, session) => coordinator.addTicket(input, session));
   handle('captureTicket', (title, projectId, session) => coordinator.captureTicket(title, projectId, session));
   handle('updateTicket', (id, input) => coordinator.updateTicket(id, input));
   handle('removeTicket', id => coordinator.removeTicket(id));

@@ -67,7 +67,13 @@ check('lookup, validation, labels and moves', () => {
   assert.throws(() => t.add({ title: 'x', status: 'later' }, 'user'), /Status must be/);
   assert.throws(() => t.add({ title: 'x', type: 'epic' }, 'user'), /Type must be/);
   assert.throws(() => t.add({ title: 'x', assigneeId: 'nobody' }, 'user'), /no longer exists/);
+  const spike = t.add({ title: 'Look into auth', type: 'spike', assigneeId: 'user' }, 'user');
+  assert.deepEqual([spike.type, spike.assigneeId], ['spike', 'user']);
   assert.throws(() => t.add({ title: 'x', labels: Array.from({ length: 11 }, (_, i) => `l${i}`) }, 'user'), /up to 10 labels/);
+  assert.equal(t.add({ title: 'Parked', status: 'backlog' }, 'user').status, 'backlog');
+  assert.equal(t.add({ title: 'Ready for a look', status: 'review' }, 'user').status, 'review');
+  assert.equal(t.add({ title: 'Dropped', status: 'canceled' }, 'user').status, 'canceled');
+  assert.throws(() => t.add({ title: 'x', attachments: [{ id: 'nope', name: 'a.txt', size: 1, mime: 'text/plain' }] }, 'user'), /Invalid attachment/);
   assert.throws(() => t.get('NOPE-9'), /no ticket NOPE-9/);
   const moved = t.update(ticket.id, { projectId: 'b' }, 'user');
   assert.deepEqual([moved.key, moved.aliases, moved.projectId], ['SIT-1', ['RLY-1'], 'b']);

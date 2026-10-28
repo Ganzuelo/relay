@@ -6,7 +6,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleDecision, RoleInput, RoleTemplate, RelayNotification, RuntimeKind, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
 import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef } from '../shared/types';
-import { TICKET_PRIORITIES, TICKET_STATUSES } from '../shared/types';
+import { TICKET_PRIORITIES, TICKET_STATUSES, ticketClosed } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
@@ -1701,8 +1701,18 @@ export class Coordinator implements AgentToolHost {
     return ticket;
   }
 
+  /** An agent id, or 'user' when the name is the person using Relay. */
+  private resolveAssignee(target: string): string {
+    const agent = this.findAgent(target);
+    if (agent) return agent.id;
+    const key = target.trim().replace(/^@/, '').toLowerCase();
+    const user = this.state.settings.userName.trim().toLowerCase();
+    if (key === 'user' || (user && key === user)) return 'user';
+    throw new Error(`There's no agent named "${target}". Call list_agents to see your team.`);
+  }
+
   private ticketView(t: Ticket) {
-    const name = (id?: string) => id ? this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent' : undefined;
+    const name = (id?: string) => !id ? undefined : id === 'user' ? (this.state.settings.userName || 'user') : this.state.bots.find(b => b.id === id)?.name ?? 'a removed agent';
     return { key: t.key, id: t.id, project: this.state.projects.find(p => p.id === t.projectId)?.name, type: t.type, title: t.title, status: t.status, priority: t.priority,
       labels: t.labels.length ? t.labels : undefined, assignee: name(t.assigneeId), notes: t.notes || undefined,
       addedBy: t.createdBy === 'user' ? 'user' : name(t.createdBy), updated: new Date(t.updatedAt).toISOString() };
@@ -1711,12 +1721,11 @@ export class Coordinator implements AgentToolHost {
   listTickets(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string } = {}) {
     if (!this.runs.has(agentId)) throw new Error('You can only read tickets while working on a request.');
     const project = f.project ? this.ticketProject(f.project) : undefined;
-    const assignee = f.assignee ? this.findAgent(f.assignee) : undefined;
-    if (f.assignee && !assignee) throw new Error(`There's no agent named "${f.assignee}". Call list_agents to see your team.`);
+    const assignee = f.assignee ? this.resolveAssignee(f.assignee) : undefined;
     const text = f.text?.trim().toLowerCase(), label = f.label?.trim().toLowerCase();
     const order = (t: Ticket) => TICKET_STATUSES.indexOf(t.status) * 10 + TICKET_PRIORITIES.indexOf(t.priority);
     const tickets = this.agentTickets().filter(t => (!project || t.projectId === project.id) && (!f.status || t.status === f.status)
-      && (!assignee || t.assigneeId === assignee.id) && (!label || t.labels.includes(label))
+      && (!assignee || t.assigneeId === assignee) && (!label || t.labels.includes(label))
       && (!text || `${t.key} ${t.title} ${t.notes}`.toLowerCase().includes(text)))
       .sort((a, b) => order(a) - order(b) || b.updatedAt - a.updatedAt);
     return JSON.stringify({ youManage: this.managesTodos(agentId), total: tickets.length, tickets: tickets.slice(0, 200).map(t => this.ticketView(t)) });
@@ -1735,8 +1744,7 @@ export class Coordinator implements AgentToolHost {
     const primary = this.primaryId ? this.bot(this.primaryId).name : '';
     const user = this.state.settings.userName || 'the user';
     const project = p.project ? this.ticketProject(p.project) : undefined;
-    const assigneeId = p.assignee === undefined ? undefined : p.assignee === null || p.assignee === '' ? null : this.findAgent(p.assignee)?.id;
-    if (p.assignee && !assigneeId) throw new Error(`There's no agent named "${p.assignee}". Call list_agents to see your team.`);
+    const assigneeId = p.assignee === undefined ? undefined : p.assignee === null || p.assignee === '' ? null : this.resolveAssignee(p.assignee);
     const fields: TicketInput = { title: p.title, notes: p.notes, status: p.status, type: p.type, priority: p.priority, labels: p.labels, assigneeId };
     const where = (t: Ticket) => this.state.projects.find(x => x.id === t.projectId)?.name ?? 'no project';
     if (p.action === 'add') {
@@ -1778,11 +1786,13 @@ export class Coordinator implements AgentToolHost {
     return this.manageTicket(agentId, { ...p, project: undefined });
   }
 
-  private sendable(t: Ticket) { return !!t.assigneeId && t.status !== 'done' && t.status !== 'inbox' && this.agentTickets().includes(t); }
+  private sendable(t: Ticket) { return !!t.assigneeId && t.assigneeId !== 'user' && !ticketClosed(t.status) && t.status !== 'inbox' && this.agentTickets().includes(t); }
 
   /** User edits. Giving an open ticket to an agent messages them with it. */
-  addTicket(input: TicketInput) {
-    const ticket = this.showTickets(this.tickets.add(input, 'user'));
+  addTicket(input: TicketInput, session?: { botId: string; sessionId: string }) {
+    const bot = session && this.state.bots.find(b => b.id === session.botId);
+    const links = bot?.sessions?.some(s => s.id === session!.sessionId) ? [{ kind: 'session' as const, botId: bot.id, sessionId: session!.sessionId }] : [];
+    const ticket = this.showTickets(this.tickets.add(input, 'user', links));
     if (this.sendable(ticket)) this.sendTicket(ticket.id);
     return ticket;
   }
@@ -1807,8 +1817,8 @@ export class Coordinator implements AgentToolHost {
   /** Queues the ticket for its assignee, behind anything they're already doing. Delivery marks it in progress. */
   sendTicket(id: string) {
     const ticket = this.tickets.get(id);
-    if (!ticket.assigneeId) throw new Error('Assign the ticket to an agent first.');
-    if (ticket.status === 'done') throw new Error('This ticket is done. Reopen it first.');
+    if (!ticket.assigneeId || ticket.assigneeId === 'user') throw new Error('Assign the ticket to an agent first.');
+    if (ticketClosed(ticket.status)) throw new Error(ticket.status === 'canceled' ? 'This ticket is canceled. Reopen it first.' : 'This ticket is done. Reopen it first.');
     if (ticket.status === 'inbox') throw new Error('Accept the ticket from the Inbox first.');
     if (!this.agentTickets().includes(ticket)) throw new Error('This project’s ticket board is private. Share it with agents to send them tickets.');
     const bot = this.bot(ticket.assigneeId);
@@ -1830,7 +1840,7 @@ export class Coordinator implements AgentToolHost {
   /** The assignee has picked the ticket up: move it to in progress unless someone already moved it on. */
   private startedTodo(bot: Bot, ref: TodoRef) {
     const ticket = this.tickets.find(ref.todoId);
-    if (ticket?.status === 'todo' && ticket.assigneeId === bot.id) this.tickets.update(ticket.id, { status: 'doing' }, bot.id);
+    if (ticket && (ticket.status === 'todo' || ticket.status === 'backlog') && ticket.assigneeId === bot.id) this.tickets.update(ticket.id, { status: 'doing' }, bot.id);
   }
 
   listAgents(agentId: string) {
@@ -1880,10 +1890,10 @@ export class Coordinator implements AgentToolHost {
     const tickets = this.agentTickets();
     const projects = this.state.projects.filter(ticketsShared);
     if (!projects.length && !tickets.length) return '';
-    if (!manager) return 'Relay keeps tickets: stories, bugs and tasks with keys like REL-12 (list_tickets). When you start, finish or get blocked on a ticket assigned to you, update its status and notes with manage_ticket.';
+    if (!manager) return 'Relay keeps tickets: stories, bugs, tasks and spikes with keys like REL-12 (list_tickets). When you start, finish or get blocked on a ticket assigned to you, update its status and notes with manage_ticket.';
     const user = this.state.settings.userName || 'the user';
     const overview = projects.slice(0, 20).map(p => {
-      const open = tickets.filter(t => t.projectId === p.id && t.status !== 'done' && t.status !== 'inbox');
+      const open = tickets.filter(t => t.projectId === p.id && !ticketClosed(t.status) && t.status !== 'inbox');
       const unassigned = open.filter(t => !t.assigneeId).length;
       return `- ${p.name} (${p.ticketPrefix ?? 'no tickets yet'}): ${open.length} open${unassigned ? `, ${unassigned} unassigned` : ''}`;
     });
@@ -1891,7 +1901,7 @@ export class Coordinator implements AgentToolHost {
     return [
       `You keep the tickets (${user} reads them on the Tickets page and project pages to see where things stand when switching between work). Projects:`, ...overview,
       ...(inbox ? [`Inbox: ${inbox} ticket${inbox === 1 ? '' : 's'} waiting for ${user} to triage. Leave those to them.`] : []),
-      "When work is planned, add tickets with manage_ticket and assign the best-fitting agent (pass dispatch: true to immediately queue the ticket for them, or hand it over with send_message / handoff_task); mark tickets doing/blocked/done as they move, with a short note on where things stand. Keep titles short and outcome-focused, set type (story, bug, task) and priority when they aren't a normal task; check list_tickets before adding so you don't duplicate.",
+      "When work is planned, add tickets with manage_ticket and assign the best-fitting agent (pass dispatch: true to immediately queue the ticket for them, or hand it over with send_message / handoff_task), or assign the user by name when they should do it themselves; mark tickets backlog, todo, doing, review, blocked, done, or canceled as they move, with a short note on where things stand. Keep titles short and outcome-focused, set type (story, bug, task, or spike) and priority when they aren't a normal task; check list_tickets before adding so you don't duplicate.",
     ].join('\n');
   }
 

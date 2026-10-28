@@ -3,18 +3,24 @@ import { Icon } from '../lib/ui';
 import { Menu } from './Menu';
 
 /** Grok Bot's settings combobox: a compact button that opens a menu of options. */
-/** `leading` (e.g. an avatar) and `sub` (a muted second label) show in the menu only. */
+/** `leading` (e.g. an avatar) and `sub` (a muted second label) show in the menu. `showLeading` also puts the icon on the closed button. */
 export type SelectOption<T extends string = string> = { value: T; label: string; disabled?: boolean; hint?: string; leading?: ReactNode; sub?: string };
 
-export function Select<T extends string>({ value, options, onChange, disabled, ariaLabel, menuClassName }: {
+export function Select<T extends string>({ value, options, onChange, disabled, ariaLabel, menuClassName, placeholder, showLeading }: {
   value: T; options: SelectOption<T>[]; onChange(v: T): void; disabled?: boolean; ariaLabel: string; menuClassName?: string;
+  /** Shown, with no icon, when `value` is not one of the options. */
+  placeholder?: string;
+  showLeading?: boolean;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const current = options.find(o => o.value === value);
   return (
     <>
       <button type="button" className="combo" role="combobox" aria-label={ariaLabel} aria-expanded={!!anchor} disabled={disabled} onClick={e => setAnchor(e.currentTarget)}>
-        <span className="combo__value">{current?.label ?? value}</span>
+        <span className={'combo__value' + (current ? '' : ' is-placeholder')}>
+          {showLeading && current?.leading && <span className="combo__leading">{current.leading}</span>}
+          {current?.label ?? placeholder ?? value}
+        </span>
         <Icon name="chevron-down" size={12} />
       </button>
       {anchor && !disabled && (

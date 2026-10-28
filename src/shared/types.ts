@@ -238,13 +238,15 @@ export interface Project {
 export const LEGACY_PROJECT_TINTS: AvatarColor[] = ['black', 'blue', 'cyan', 'green', 'yellow', 'orange', 'magenta', 'violet'];
 export const isAvatarColor = (c: unknown): c is AvatarColor | HexColor =>
   typeof c === 'string' && ((AVATAR_COLORS as readonly string[]).includes(c) || isHexColor(c));
-export type TicketStatus = 'inbox' | 'todo' | 'doing' | 'blocked' | 'done';
-export const TICKET_STATUSES: TicketStatus[] = ['inbox', 'todo', 'doing', 'blocked', 'done'];
-export type TicketType = 'story' | 'bug' | 'task';
-export const TICKET_TYPES: TicketType[] = ['story', 'bug', 'task'];
+export type TicketStatus = 'inbox' | 'backlog' | 'todo' | 'doing' | 'review' | 'blocked' | 'done' | 'canceled';
+export const TICKET_STATUSES: TicketStatus[] = ['inbox', 'backlog', 'todo', 'doing', 'review', 'blocked', 'done', 'canceled'];
+export type TicketType = 'story' | 'bug' | 'task' | 'spike';
+export const TICKET_TYPES: TicketType[] = ['story', 'bug', 'task', 'spike'];
 export type TicketPriority = 'urgent' | 'high' | 'normal' | 'low';
-/** Highest first. */
+/** Highest first. `normal` is shown as Medium. */
 export const TICKET_PRIORITIES: TicketPriority[] = ['urgent', 'high', 'normal', 'low'];
+/** Done and canceled leave the open-ticket count. */
+export const ticketClosed = (status: TicketStatus) => status === 'done' || status === 'canceled';
 /** Key prefix of tickets without a project. */
 export const GLOBAL_TICKET_PREFIX = 'RLY';
 export type TicketLink =
@@ -252,7 +254,7 @@ export type TicketLink =
   | { kind: 'branch'; name: string }
   | { kind: 'commit'; hash: string; subject: string }
   | { kind: 'ticket'; ticketId: string; relation: 'blocks' | 'related' | 'duplicate' };
-/** A story, bug or task, in a project or not (see docs/tickets.md). Assigning an open one from Relay messages the agent. */
+/** A story, bug, task, or spike, in a project or not (see docs/tickets.md). Assigning an open one to an agent messages them. */
 export interface Ticket {
   /** Stable id; the key changes when a ticket moves to another project. */
   id: string;
@@ -269,7 +271,9 @@ export interface Ticket {
   status: TicketStatus;
   priority: TicketPriority;
   labels: string[];
-  /** The agent who should do it. */
+  /** Files copied into Relay, same as chat attachments. */
+  attachments?: Attachment[];
+  /** An agent id, or 'user' when the person using Relay is doing it. */
   assigneeId?: string;
   links: TicketLink[];
   /** 'user', or the id of the agent who added it. */
@@ -279,7 +283,7 @@ export interface Ticket {
   /** Who last changed it: 'user' or an agent id. */
   updatedBy: string;
 }
-export type TicketInput = Partial<Pick<Ticket, 'title' | 'notes' | 'status' | 'type' | 'priority' | 'labels'>> & {
+export type TicketInput = Partial<Pick<Ticket, 'title' | 'notes' | 'status' | 'type' | 'priority' | 'labels' | 'attachments'>> & {
   assigneeId?: string | null;
   /** null takes it out of its project. Moving gives it a new key and keeps the old one as an alias. */
   projectId?: string | null;
@@ -913,7 +917,7 @@ export interface RelayApi {
   removeProject(id: string): Promise<void>;
   openProjectFolder(id: string): Promise<void>;
   // Tickets, edited by the user (agents use the Relay tools)
-  addTicket(input: TicketInput & { title: string }): Promise<Ticket>;
+  addTicket(input: TicketInput & { title: string }, session?: { botId: string; sessionId: string }): Promise<Ticket>;
   /** Quick capture: always lands in the Inbox. */
   captureTicket(title: string, projectId?: string, session?: { botId: string; sessionId: string }): Promise<Ticket>;
   updateTicket(id: string, input: TicketInput): Promise<Ticket>;

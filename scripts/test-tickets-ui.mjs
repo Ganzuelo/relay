@@ -49,7 +49,7 @@ window.__badges=(ticketCount,notificationCount)=>root.render(<Sidebar
   onChoosePrimary={()=>{}} onOpenProject={()=>{}} onOpenTask={()=>{}} onOpenTickets={()=>{}} onNewTicket={()=>{}}/>);
 
 window.__render=page=>root.render(<div className="app" style={{height:'100vh'}}><main className="main">{
-  page==='work'?<TicketsPage state={state} onOpenAgent={id=>calls.push(['openAgent',id])} onOpenProject={id=>calls.push(['openProject',id])} onCapture={()=>calls.push(['capture'])}/>
+  page==='work'?<TicketsPage state={state} onOpenAgent={id=>calls.push(['openAgent',id])} onCapture={()=>calls.push(['capture'])}/>
   :page==='project'?<section className="project-page"><div className="project-page__content"><ProjectTickets state={state} project={projects.find(p=>p.id===window.__project)} onOpenAgent={()=>{}}/></div></section>
   :page==='capture'?<QuickCapture state={state} projectId="p1" onClose={()=>calls.push(['closed'])}/>
   :<div className="settings-card" style={{margin:40}}><CaptureShortcutSetting settings={state.settings}/></div>}</main></div>);
@@ -79,7 +79,15 @@ app.whenReady().then(async()=>{
 
   await run(${page(`window.__render('work');await wait(()=>text().includes('Up next'));
     for(const s of ['Now','Needs you','Inbox','Up next','Done this week'])if(!text().includes(s))throw Error('Missing section '+s);
-    const sections=[...document.querySelectorAll('.settings-section')].map(s=>[s.querySelector('h2').textContent,[...s.querySelectorAll('.ticket-key')].map(k=>k.textContent)]);
+    const keyOf=row=>row.querySelector('.ticket-key')?.textContent;
+    const sections=[...document.querySelectorAll('.settings-section')].map(s=>[s.querySelector('h2').textContent,[...s.querySelectorAll('.todo-row')].map(keyOf)]);
+    const now=document.querySelector('.todo-row.is-doing');
+    const end=[...now.querySelector('.todo-row__end').children].map(el=>el.tagName);
+    if(now.querySelector('.ticket-title').textContent!=='Count = needs you + inbox. Layout done, wiring the count next.')throw Error('Board should show the description');
+    if(end.join()!=='BUTTON,TIME')throw Error('Avatar then date, got '+end.join());
+    if(now.querySelector('.todo-row__avatar').textContent.trim()!=='')throw Error('Avatar should not include the agent name');
+    const key=now.querySelector('.ticket-key'), status=now.querySelector('.todo-status');
+    if(!(key.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING))throw Error('Ticket number should sit left of the status');
     return sections;`)}).then(sections => assert.deepEqual(sections, [['Now', ['REL-7']], ['Needs you', ['REL-4', 'REL-9']], ['Inbox', ['RLY-3', 'SIT-2']], ['Up next', ['REL-11', 'REL-12', 'SIT-3', 'RLY-1']]]));
   await shot('work');
 
@@ -94,15 +102,23 @@ app.whenReady().then(async()=>{
     const item=[...document.querySelectorAll('.menu [role=menuitem], .menu button')].find(b=>b.textContent.includes('RLY-1'));item.click();await delay();
     first.querySelector('[aria-label="Dismiss RLY-3"]').click();await delay();click('Delete it');await delay();
     click('New ticket');await delay();
-    const edit=button('Edit REL-12: Document tickets in the README');edit.click();await wait(()=>document.querySelector('.todo-row.is-editing'));
+    button('Open REL-12: Document tickets in the README').click();await wait(()=>document.querySelector('.ticket-dialog'));
+    const dialog=document.querySelector('.ticket-dialog');
+    if(dialog.querySelector('input, textarea'))throw Error('Opening a ticket should show it before editing');
+    if(!dialog.textContent.includes('Document tickets in the README')||!dialog.textContent.includes('REL-12'))throw Error('Dialog should show the title and number');
+    if(!document.querySelector('[aria-label="Open REL-12: Document tickets in the README"]'))throw Error('The list row should stay in place');
     return window.__calls;`)});
   assert.deepEqual(calls.find(c=>c[0]==='updateTicket'),['updateTicket','sit-2',{status:'todo',type:'bug',priority:'normal'}],'accepting keeps its project');
   assert.deepEqual(calls.find(c=>c[0]==='mergeTicket'),['mergeTicket','rly-3','rly-1']);
   assert.deepEqual(calls.find(c=>c[0]==='removeTicket'),['removeTicket','rly-3']);
   assert.ok(calls.some(c=>c[0]==='capture'));
+  await shot('ticket');
+  await run(${page(`button('Edit REL-12').click();await wait(()=>document.querySelector('.ticket-dialog [aria-label="Ticket title"]'));
+    const title=document.querySelector('[aria-label="Ticket title"]');
+    if(!title.closest('.ticket-dialog')||title.closest('.todo-row'))throw Error('Editing happens in the modal');`)});
   await shot('work-editing');
 
-  await run(${page(`window.__project='p2';window.__render('project');await wait(()=>text().includes('SIT-3'));
+  await run(${page(`window.__project='p2';window.__render('project');await wait(()=>text().includes('Add a cart'));
     if(document.querySelector('.ticket-prefix__chip')||!text().includes('SIT'))throw Error('A project with tickets shows its prefix, not an editor');`)});
   await shot('project');
   await run(${page(`window.__project='p3';window.__render('project');await wait(()=>document.querySelector('.ticket-prefix__chip'));
@@ -114,20 +130,45 @@ app.whenReady().then(async()=>{
   const captured=await run(${page(`window.__render('capture');await wait(()=>document.querySelector('.quick-capture'));
     const picker=document.querySelector('.quick-capture [aria-label="Project"]');
     if(picker.textContent.trim()!=='Relay')throw Error('Missing default project: '+picker.textContent);
-    const field=document.querySelector('.quick-capture__field');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Call the bank about the card');field.dispatchEvent(new Event('input',{bubbles:true}));await delay();
+    for (const [label, placeholder] of [['Type','Type'],['Status','Status'],['Priority','Priority']]) {
+      const el=document.querySelector('[aria-label="'+label+'"]');
+      if(el.textContent.trim()!==placeholder)throw Error(label+' shows '+el.textContent.trim());
+      if(el.querySelector('.combo__leading'))throw Error(label+' placeholder should not include an icon');
+    }
+    const set=(el,value)=>{Object.getOwnPropertyDescriptor(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))};
+    set(document.querySelector('[aria-label="Ticket title"]'),'Call the bank about the card');
+    set(document.querySelector('[aria-label="Description"]'),'The annual fee posted twice.');
+    await delay();
     return null;`)});
   await shot('capture');
+  const typeColors=await run(${page(`
+    document.querySelector('.quick-capture [aria-label="Type"]').click();await wait(()=>document.querySelector('.menu'));
+    const color=name=>{const item=[...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find(b=>b.textContent.includes(name));return getComputedStyle(item.querySelector('.ticket-type .icon')).color};
+    return {bug:color('Bug'),story:color('Story'),task:color('Task'),spike:color('Spike')};`)});
+  assert.deepEqual(typeColors,{bug:'rgb(255, 105, 97)',story:'rgb(0, 186, 105)',task:'rgb(77, 155, 255)',spike:'rgb(255, 214, 10)'},'type icons are red, green, blue, and yellow');
+  await shot('type-menu');
   const afterCapture=await run(${page(`
+    [...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find(b=>b.textContent.includes('Bug')).click();await delay();
+    const typeBtn=document.querySelector('.quick-capture [aria-label="Type"]');
+    if(typeBtn.textContent.trim()!=='Bug'||!typeBtn.querySelector('.combo__leading'))throw Error('Selected type should show its icon and name');
+    if(getComputedStyle(typeBtn.querySelector('.ticket-type .icon')).color!=='rgb(255, 105, 97)')throw Error('Selected bug icon should stay red');
+    document.querySelector('.quick-capture [aria-label="Assignee"]').click();await wait(()=>document.querySelector('.menu'));
+    const people=[...document.querySelectorAll('.menu [role=menuitem]')].map(b=>b.getAttribute('aria-label'));
+    if(people.join()!=='Unassigned,Josh,Bea,Cy,Dee')throw Error('Assignees: '+people.join());
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    await wait(()=>!document.querySelector('.menu'));
     document.querySelector('.quick-capture [aria-label="Project"]').click();await wait(()=>document.querySelector('.menu'));
     const names=[...document.querySelectorAll('.menu .menu__label')].map(l=>l.textContent);
     if(names.join()!=='No project,Relay,Garden,Site')throw Error('Project choices: '+names.join());
+    const relay=[...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find(b=>b.textContent.includes('Relay'));
+    if(!relay.querySelector('.ticket-project-icon'))throw Error('Project choices should show their icon');
     [...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find(b=>b.textContent.includes('Site')).click();await delay();
-    if(document.querySelector('.quick-capture [aria-label="Project"]').textContent.trim()!=='Site')throw Error('Picked project not shown');
+    const projectBtn=document.querySelector('.quick-capture [aria-label="Project"]');
+    if(projectBtn.textContent.trim()!=='Site'||!projectBtn.querySelector('.ticket-project-icon'))throw Error('Picked project should show its icon and name');
     document.querySelector('.quick-capture form').requestSubmit();await wait(()=>window.__calls.some(c=>c[0]==='closed'));
     return window.__calls;`)});
-  const capture=afterCapture.find(c=>c[0]==='captureTicket');
-  assert.deepEqual(capture.slice(1,3),['Call the bank about the card','p2'],'any existing project can be picked');
+  const added=afterCapture.find(c=>c[0]==='addTicket');
+  assert.deepEqual(added[1],{title:'Call the bank about the card',notes:'The annual fee posted twice.',type:'bug',status:'backlog',priority:'normal',labels:[],projectId:'p2',assigneeId:null,attachments:[]},'the composer saves every field');
 
   const shortcut=await run(${page(`window.__render('settings');await wait(()=>button('Change the quick capture shortcut'));
     const b=button('Change the quick capture shortcut');if(b.textContent!=='Ctrl+Shift+K')throw Error('Shortcut label '+b.textContent);
