@@ -1370,7 +1370,11 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .tickets-page__more { width: 100%; min-height: 36px; justify-content: flex-start; padding-left: 40px; color: var(--sand-text-secondary); font-size: 12px; }
 .tickets-page__more:hover { color: var(--sand-text-primary); background: var(--sand-bg-hover); }
 
-.quick-capture, .ticket-dialog { width: min(680px, calc(100vw - 32px)); align-self: flex-start; margin-top: 12vh; padding: 0; }
+.quick-capture { width: min(680px, calc(100vw - 32px)); align-self: flex-start; margin-top: 12vh; padding: 0; }
+.ticket-dialog {
+  width: min(680px, calc(100vw - 32px)); align-self: flex-start; margin-top: min(12vh, 72px); padding: 0;
+  max-height: calc(100vh - min(12vh, 72px) - 24px); overflow-y: auto; overscroll-behavior: contain;
+}
 .ticket-dialog__view { display: flex; flex-direction: column; gap: 12px; padding: 16px 16px 14px; }
 .ticket-dialog__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ticket-dialog__title { margin: 0; font-size: 18px; font-weight: 600; line-height: 24px; }

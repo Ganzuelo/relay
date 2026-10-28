@@ -30,7 +30,7 @@ const tickets=[
   t('RLY-3','Look at Linear-style keyboard shortcuts',{status:'inbox',createdAt:now-20*60e3}),
   t('SIT-2','Pricing page copy is out of date',{projectId:'p2',status:'inbox',type:'bug',createdBy:'b1',links:[{kind:'session',botId:'b1',sessionId:'s1'}]}),
   t('REL-11','Quick capture shortcut setting',{projectId:'p1',labels:['settings']}),
-  t('REL-12','Document tickets in the README',{projectId:'p1',priority:'low'}),
+  t('REL-12','Document tickets in the README',{projectId:'p1',priority:'low',notes:'The statement still shows both charges. '.repeat(200)}),
   t('SIT-3','Add a cart',{projectId:'p2',priority:'high',assigneeId:'b1'}),
   t('RLY-1','Try a standing desk timer',{}),
   t('REL-2','Ticket keys',{projectId:'p1',status:'done',updatedAt:now-26*h,assigneeId:'b2'}),
@@ -106,6 +106,9 @@ app.whenReady().then(async()=>{
     const dialog=document.querySelector('.ticket-dialog');
     if(dialog.querySelector('input, textarea'))throw Error('Opening a ticket should show it before editing');
     if(!dialog.textContent.includes('Document tickets in the README')||!dialog.textContent.includes('REL-12'))throw Error('Dialog should show the title and number');
+    const box=dialog.getBoundingClientRect();
+    if(box.bottom>window.innerHeight-8)throw Error('Ticket dialog extends past the window');
+    if(dialog.scrollHeight<=dialog.clientHeight)throw Error('A long story should scroll inside the dialog');
     if(!document.querySelector('[aria-label="Open REL-12: Document tickets in the README"]'))throw Error('The list row should stay in place');
     return window.__calls;`)});
   assert.deepEqual(calls.find(c=>c[0]==='updateTicket'),['updateTicket','sit-2',{status:'todo',type:'bug',priority:'normal'}],'accepting keeps its project');
