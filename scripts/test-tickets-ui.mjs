@@ -105,10 +105,13 @@ app.whenReady().then(async()=>{
     button('Open REL-12: Document tickets in the README').click();await wait(()=>document.querySelector('.ticket-dialog'));
     const dialog=document.querySelector('.ticket-dialog');
     if(dialog.querySelector('input, textarea'))throw Error('Opening a ticket should show it before editing');
-    if(!dialog.textContent.includes('Document tickets in the README')||!dialog.textContent.includes('REL-12'))throw Error('Dialog should show the title and number');
+    const head=dialog.querySelector('.ticket-dialog__head'), body=dialog.querySelector('.ticket-dialog__body'), foot=dialog.querySelector('.ticket-dialog__foot');
+    if(!head.textContent.includes('Document tickets in the README')||!head.textContent.includes('Todo')||!head.textContent.includes('Low')||!head.textContent.includes('Unassigned'))throw Error('Header should be the title, then status, urgency, and assignee');
+    if(head.querySelector('.ticket-key')||head.textContent.includes('REL-12'))throw Error('The key and type breadcrumb should be gone');
+    if(foot.closest('.ticket-dialog__body')||head.closest('.ticket-dialog__body'))throw Error('Header and footer should stay outside the scrolling body');
     const box=dialog.getBoundingClientRect();
     if(box.bottom>window.innerHeight-8)throw Error('Ticket dialog extends past the window');
-    if(dialog.scrollHeight<=dialog.clientHeight)throw Error('A long story should scroll inside the dialog');
+    if(body.scrollHeight<=body.clientHeight)throw Error('A long story should scroll inside the body');
     if(!document.querySelector('[aria-label="Open REL-12: Document tickets in the README"]'))throw Error('The list row should stay in place');
     return window.__calls;`)});
   assert.deepEqual(calls.find(c=>c[0]==='updateTicket'),['updateTicket','sit-2',{status:'todo',type:'bug',priority:'normal'}],'accepting keeps its project');
@@ -118,7 +121,9 @@ app.whenReady().then(async()=>{
   await shot('ticket');
   await run(${page(`button('Edit REL-12').click();await wait(()=>document.querySelector('.ticket-dialog [aria-label="Ticket title"]'));
     const title=document.querySelector('[aria-label="Ticket title"]');
-    if(!title.closest('.ticket-dialog')||title.closest('.todo-row'))throw Error('Editing happens in the modal');`)});
+    if(!title.closest('.ticket-dialog__head')||title.closest('.ticket-dialog__body'))throw Error('The title stays in the header');
+    const save=[...document.querySelectorAll('.ticket-dialog button')].find(b=>b.textContent.trim()==='Save');
+    if(!save||save.closest('.ticket-dialog__body'))throw Error('Save stays in the footer');`)});
   await shot('work-editing');
 
   await run(${page(`window.__project='p2';window.__render('project');await wait(()=>text().includes('Add a cart'));

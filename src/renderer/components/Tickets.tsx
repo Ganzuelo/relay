@@ -260,31 +260,33 @@ function TicketView({ state, ticket, onEdit }: { state: AppState; ticket: Ticket
   return (
     <div className="ticket-dialog__view">
       <div className="ticket-dialog__head">
-        <span className={'ticket-type is-' + ticket.type} aria-hidden><Icon name={TYPE_ICON[ticket.type]} size={14} /></span>
-        <span className="ticket-key">{ticket.key}</span>
-        <span className="text-tertiary">{TYPE_TEXT[ticket.type]}</span>
-        {ticket.aliases.length > 0 && <span className="text-tertiary">was {ticket.aliases.join(', ')}</span>}
-        <span className="todo-row__spacer" />
-        <button type="button" className="pill-button pill-button--small pill-button--primary" aria-label={`Edit ${ticket.key}`} onClick={onEdit}>
-          <Icon name="pencil" size={13} />Edit
-        </button>
+        <div className="ticket-dialog__title-row">
+          <h2 className="ticket-dialog__title">{ticket.title}</h2>
+          <button type="button" className="pill-button pill-button--small pill-button--primary" aria-label={`Edit ${ticket.key}`} onClick={onEdit}>
+            <Icon name="pencil" size={13} />Edit
+          </button>
+        </div>
+        <div className="ticket-dialog__props">
+          <span className="ticket-dialog__prop"><StatusMark status={ticket.status} />{TICKET_STATUS_TEXT[ticket.status]}</span>
+          <span className="ticket-dialog__prop"><PriorityMark priority={ticket.priority} />{PRIORITY_TEXT[ticket.priority]}</span>
+          {!solo && (
+            <span className="ticket-dialog__prop">
+              {bot ? <BotAvatar bot={bot} messages={state.messages[bot.id]} size={16} /> : assignedUser ? <UserAvatar settings={state.settings} size={16} /> : <span className="todo-row__nobody" aria-hidden><Icon name="person-add" size={12} /></span>}
+              {assigneeName}
+            </span>
+          )}
+        </div>
       </div>
-      <h2 className="ticket-dialog__title">{ticket.title}</h2>
-      {ticket.notes.trim() && <p className="ticket-dialog__notes">{ticket.notes}</p>}
-      <div className="ticket-dialog__props">
-        <span className="ticket-dialog__prop"><StatusMark status={ticket.status} />{TICKET_STATUS_TEXT[ticket.status]}</span>
-        <span className="ticket-dialog__prop"><PriorityMark priority={ticket.priority} />{PRIORITY_TEXT[ticket.priority]}</span>
-        <span className="ticket-dialog__prop">{project ? <><ProjectMark project={project} />{project.name}</> : 'No project'}</span>
-        {!solo && (
-          <span className="ticket-dialog__prop">
-            {bot ? <BotAvatar bot={bot} messages={state.messages[bot.id]} size={16} /> : assignedUser ? <UserAvatar settings={state.settings} size={16} /> : <span className="todo-row__nobody" aria-hidden><Icon name="person-add" size={12} /></span>}
-            {assigneeName}
-          </span>
-        )}
-        {ticket.labels.map(label => <span key={label} className="chip">#{label}</span>)}
+      <div className="ticket-dialog__body">
+        {ticket.notes.trim() && <p className="ticket-dialog__notes">{ticket.notes}</p>}
+        <div className="ticket-dialog__props">
+          <span className="ticket-dialog__prop">{project ? <><ProjectMark project={project} />{project.name}</> : 'No project'}</span>
+          {ticket.labels.map(label => <span key={label} className="chip">#{label}</span>)}
+        </div>
+        {!!ticket.attachments?.length && <Attachments files={ticket.attachments} />}
+        {ticket.aliases.length > 0 && <p className="ticket-dialog__meta">Was {ticket.aliases.join(', ')}</p>}
       </div>
-      {!!ticket.attachments?.length && <Attachments files={ticket.attachments} />}
-      <p className="ticket-dialog__meta">{ticket.createdAt === ticket.updatedAt ? 'Added' : 'Updated'} {ago(ticket.updatedAt)} by {who(state, ticket.updatedBy)}</p>
+      <p className="ticket-dialog__foot">{ticket.createdAt === ticket.updatedAt ? 'Added' : 'Updated'} {ago(ticket.updatedAt)} by {who(state, ticket.updatedBy)}</p>
     </div>
   );
 }
@@ -315,23 +317,24 @@ function TicketEditor({ state, ticket, agentOptions, onDone, onError }: { state:
   };
   return (
     <form className="ticket-compose" onSubmit={save} onKeyDown={e => { if (e.key === 'Escape' && !document.querySelector('.menu')) { e.preventDefault(); onDone(); } }}>
-      <div className="ticket-compose__title">
-        <span className="ticket-edit__head"><span className="ticket-key">{ticket.key}</span>{ticket.aliases.length > 0 && <span className="text-tertiary">was {ticket.aliases.join(', ')}</span>}</span>
-        <input className="quick-capture__field" autoFocus value={title} maxLength={200} aria-label="Ticket title" onChange={e => setTitle(e.target.value)} />
+      <div className="ticket-dialog__head">
+        <input className="quick-capture__field ticket-dialog__title" autoFocus value={title} maxLength={200} aria-label="Ticket title" onChange={e => setTitle(e.target.value)} />
+        <div className="ticket-dialog__props">
+          <Select<TicketStatus> ariaLabel="Status" value={status} options={statusOptions} showLeading onChange={setStatus} />
+          <Select<TicketPriority> ariaLabel="Priority" value={priority} options={PRIORITY_OPTIONS} showLeading onChange={setPriority} />
+          {!solo && <Select ariaLabel="Assignee" value={assignee} options={agentOptions} onChange={setAssignee} menuClassName="assignee-menu" />}
+        </div>
       </div>
-      <div className="ticket-compose__notes">
-        <textarea value={notes} maxLength={4000} rows={4} placeholder="Add a description…" aria-label="Description" onChange={e => setNotes(e.target.value)} />
+      <div className="ticket-dialog__body">
+        <textarea value={notes} maxLength={4000} rows={8} placeholder="Add a description…" aria-label="Description" onChange={e => setNotes(e.target.value)} />
+        <div className="ticket-compose__props">
+          <Select<TicketType> ariaLabel="Type" value={type} options={TYPE_OPTIONS} showLeading onChange={setType} />
+          <Select ariaLabel="Project" value={projectId} options={projectOptions(state)} showLeading onChange={setProjectId} menuClassName="assignee-menu" />
+          <LabelField labels={labels} draft={labelDraft} onDraft={setLabelDraft} onChange={setLabels} />
+          <TicketFiles files={files} onChange={setFiles} onError={message => { setError(message); onError(message); }} />
+        </div>
+        {projectId !== (ticket.projectId ?? NO_PROJECT) && <span className="text-tertiary ticket-edit__hint">Moving it gives it a new key; {ticket.key} keeps working.</span>}
       </div>
-      <div className="ticket-compose__props">
-        <Select<TicketType> ariaLabel="Type" value={type} options={TYPE_OPTIONS} showLeading onChange={setType} />
-        <Select<TicketStatus> ariaLabel="Status" value={status} options={statusOptions} showLeading onChange={setStatus} />
-        <Select<TicketPriority> ariaLabel="Priority" value={priority} options={PRIORITY_OPTIONS} showLeading onChange={setPriority} />
-        <Select ariaLabel="Project" value={projectId} options={projectOptions(state)} showLeading onChange={setProjectId} menuClassName="assignee-menu" />
-        {!solo && <Select ariaLabel="Assignee" value={assignee} options={agentOptions} onChange={setAssignee} menuClassName="assignee-menu" />}
-        <LabelField labels={labels} draft={labelDraft} onDraft={setLabelDraft} onChange={setLabels} />
-        <TicketFiles files={files} onChange={setFiles} onError={message => { setError(message); onError(message); }} />
-      </div>
-      {projectId !== (ticket.projectId ?? NO_PROJECT) && <span className="text-tertiary ticket-edit__hint">Moving it gives it a new key; {ticket.key} keeps working.</span>}
       <div className="ticket-compose__foot">
         <button type="button" className="pill-button pill-button--small pill-button--danger" onClick={() => api().removeTicket(ticket.id).catch(e => { const message = cleanError(e); setError(message); onError(message); })}>Delete</button>
         {error && <div className="confirm-dialog__error" role="alert">{error}</div>}
@@ -501,7 +504,6 @@ export function TicketsPage({ state, onOpenAgent, onCapture }: { state: AppState
           <span className="tickets-page__icon" aria-hidden><Icon name="board" size={24} /></span>
           <div className="project-page__title">
             <h1 className="project-page__name">Tickets</h1>
-            <span className="text-secondary">What's moving, what needs you, and what's next, across every project.</span>
           </div>
           <div className="project-page__actions">
             <button className="pill-button pill-button--small" onClick={onCapture} title={`New ticket (${shortcutLabel(state.settings.captureShortcut || 'CommandOrControl+Shift+K')})`}>

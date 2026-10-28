@@ -1373,17 +1373,27 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .quick-capture { width: min(680px, calc(100vw - 32px)); align-self: flex-start; margin-top: 12vh; padding: 0; }
 .ticket-dialog {
   width: min(680px, calc(100vw - 32px)); align-self: flex-start; margin-top: min(12vh, 72px); padding: 0;
-  max-height: calc(100vh - min(12vh, 72px) - 24px); overflow-y: auto; overscroll-behavior: contain;
+  max-height: calc(100vh - min(12vh, 72px) - 24px); display: flex; flex-direction: column; overflow: hidden;
 }
-.ticket-dialog__view { display: flex; flex-direction: column; gap: 12px; padding: 16px 16px 14px; }
-.ticket-dialog__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ticket-dialog__title { margin: 0; font-size: 18px; font-weight: 600; line-height: 24px; }
+.ticket-dialog__view, .ticket-dialog .ticket-compose { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: hidden; }
+.ticket-dialog__head { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 16px 16px 12px; border-bottom: 0.5px solid var(--hairline); }
+.ticket-dialog__title-row { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.ticket-dialog__title { flex: 1; min-width: 0; margin: 0; font-size: 18px; font-weight: 600; line-height: 24px; }
+.ticket-dialog__head .quick-capture__field { font-size: 18px; font-weight: 600; line-height: 24px; }
+.ticket-dialog__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 16px; }
+.ticket-dialog__body textarea { width: 100%; min-height: 160px; resize: vertical; background: transparent; border: none; outline: none; font: inherit; font-size: 14px; line-height: 20px; color: var(--sand-text-primary); }
+.ticket-dialog__body textarea::placeholder { color: var(--sand-text-quaternary); }
 .ticket-dialog__notes { margin: 0; font-size: 14px; line-height: 20px; white-space: pre-wrap; }
-.ticket-dialog__props { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 12px; border-top: 0.5px solid var(--hairline); }
+.ticket-dialog__props { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ticket-dialog__body .ticket-dialog__props { padding-top: 12px; border-top: 0.5px solid var(--hairline); }
 .ticket-dialog__prop { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; border: 0.909px solid var(--hairline); font-size: 13px; line-height: 18px; }
 .ticket-dialog__prop .todo-row__nobody { width: 16px; height: 16px; }
-.ticket-dialog__meta { margin: 0; font-size: 12px; line-height: 16px; color: var(--sand-text-tertiary); }
+.ticket-dialog__meta, .ticket-dialog__foot { margin: 0; font-size: 12px; line-height: 16px; color: var(--sand-text-tertiary); }
+.ticket-dialog__foot, .ticket-dialog .ticket-compose__foot { flex: none; border-top: 0.5px solid var(--hairline); }
+.ticket-dialog__foot { padding: 10px 16px 14px; }
+.ticket-dialog .ticket-compose__props { border-top: 0; padding: 0; }
 .ticket-compose .ticket-edit__hint { display: block; padding: 0 16px 8px; }
+.ticket-dialog .ticket-edit__hint { padding: 0; }
 .quick-capture__field { width: 100%; min-width: 0; background: transparent; border: none; outline: none; font-size: 16px; line-height: 22px; color: var(--sand-text-primary); }
 .ticket-compose__title { padding: 16px 16px 0; }
 .ticket-compose__title .quick-capture__field { font-size: 18px; font-weight: 600; line-height: 24px; }
