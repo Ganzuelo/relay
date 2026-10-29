@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  SANDBOX_ENGINES, SANDBOX_LINUX_MODES, SANDBOX_MAC_ENGINES,
+  SANDBOX_ENGINES, SANDBOX_LINUX_MODES, SANDBOX_MAC_ENGINES, sandboxInstallBlockers,
   type SandboxActionId, type SandboxChecklist, type SandboxCommandPreview, type SandboxEngine, type SandboxInstallEvent, type SandboxInstallOptions,
   type SandboxInstallStart, type SandboxPreferences, type SandboxResumeResult, type SandboxSetupSaved, type SandboxStartVmResult, type SandboxStepStatus,
   type SandboxTestResult,
+  type SandboxSetupProgress,
 } from '../../shared/sandbox';
 import { detectSandbox, failure, toPlatform, type Detection } from './detect';
 import { boxEngine } from './engines';
@@ -59,6 +60,9 @@ export class SandboxService {
   private store?: RunStore;
   private listeners = new Set<(e: SandboxInstallEvent) => void>();
   private active?: { runId: string; controller: AbortController };
+  private installCompletion?: Promise<InstallOutcome>;
+  private setup?: { runId: string; controller: AbortController };
+  private setupProgress: SandboxSetupProgress | null = null;
   private keepalive?: ChildLike;
   private now: () => number;
   private bootTime: () => number;
@@ -183,12 +187,14 @@ export class SandboxService {
     this.keepalive?.kill();
     this.keepalive = undefined;
     this.active?.controller.abort();
+    this.setup?.controller.abort();
   }
 
   // ---- Installs ----
 
   /** Starts an install action and returns at once; progress arrives as events. One at a time, since each may prompt. */
-  async install(actionId: SandboxActionId, options: SandboxInstallOptions = {}): Promise<SandboxInstallStart> {
+  async install(actionId: SandboxActionId, options: SandboxInstallOptions = {}, setupRunId?: string): Promise<SandboxInstallStart> {
+    if (this.setup && setupRunId !== this.setup.runId) throw new Error('Sandbox setup is already running.');
     if (this.active) throw new Error('Another install is still running.');
     const runId = randomUUID();
     const controller = new AbortController();
@@ -198,6 +204,18 @@ export class SandboxService {
       const plan = installPlan(actionId, context);
       const current = checklist.steps.find(s => s.id === actionId);
       if (current?.status === 'unsupported') throw new Error(`UNSUPPORTED: ${current.details}`);
+      if (this.mode === 'live') {
+        const blockers = sandboxInstallBlockers(checklist.steps, actionId);
+        if (blockers.length) throw new Error(`Finish these prerequisites first: ${blockers.map(s => `${s.label} (${s.status})`).join(', ')}. Check the sandbox runtime again after setup or a restart.`);
+        const saved = await this.getState();
+        if (saved?.phase === 'awaiting-reboot' || saved?.phase === 'awaiting-relogin') {
+          throw new Error(saved.phase === 'awaiting-reboot' ? 'Restart your computer before continuing sandbox setup.' : 'Sign out and back in before continuing sandbox setup.');
+        }
+        if (context.platform === 'win32' && actionId === 'relay-vm' && context.wslDistroExists === undefined) throw new Error(current?.details ?? 'Could not check WSL distributions.');
+        if (context.platform === 'win32' && actionId === 'relay-vm' && context.wslDistroExists && !current?.version && !saved?.steps['relay-vm']) {
+          throw new Error('A distribution named relay-sandbox already exists, but it has no Relay version marker. Relay will not change it. Rename or back up that distribution before retrying.');
+        }
+      }
       if (plan.consent && !options.consent?.includes(plan.consent)) {
         throw new Error(`This step needs your explicit consent first (${plan.consent}).`);
       }
@@ -214,7 +232,7 @@ export class SandboxService {
         this.saveRun(saved);
       }
       const log = (line: string) => this.emit({ runId, actionId, at: this.now(), kind: 'log', stream: 'info', line });
-      void executePlan(plan, {
+      this.installCompletion = executePlan(plan, {
         runId, dryRun, platform: context.platform, spawn: this.opts.spawn ?? realSpawn, freeGb: checklist.system.freeGb,
         emit: e => this.emit(e), scratchDir: this.opts.scratchDir ?? path.join(this.rp.stateDir, 'tmp'), dryRunDelayMs: this.opts.dryRunDelayMs ?? 250,
         signal: controller.signal, now: this.now, fetch: this.opts.fetch, lockDown: this.opts.lockDown,
@@ -228,7 +246,82 @@ export class SandboxService {
   }
 
   cancel(runId: string): void {
+    if (this.setup?.runId === runId) { this.setup.controller.abort(); this.active?.controller.abort(); }
     if (this.active?.runId === runId) this.active.controller.abort();
+  }
+
+  getSetupProgress(): SandboxSetupProgress | null { return this.setupProgress; }
+
+  /** One user action drives the required steps; optional runtimes remain opt-in. */
+  async startSetup(options: SandboxInstallOptions = {}): Promise<SandboxSetupProgress> {
+    if (this.setup || this.active) throw new Error('Sandbox setup is already running.');
+    const job = { runId: randomUUID(), controller: new AbortController() };
+    this.setup = job;
+    const update = (patch: Partial<SandboxSetupProgress>) => {
+      this.setupProgress = { runId: job.runId, phase: 'running', title: 'Checking your computer', completed: 0, total: 1, ...this.setupProgress, ...patch };
+      this.setupProgress.runId = job.runId;
+      this.emit({ kind: 'setup', runId: job.runId, actionId: 'relay-vm', at: this.now(), progress: this.setupProgress });
+    };
+    update({ phase: 'running', title: 'Checking your computer', completed: 0, total: 1, fraction: undefined, bytesReceived: undefined, totalBytes: undefined });
+    const initial = this.setupProgress!;
+    void (async () => {
+      try {
+        let { checklist } = await this.detect();
+        if (this.store?.load()) {
+          const resumed = await this.resume();
+          checklist = resumed.checklist;
+          if (resumed.state.phase === 'awaiting-reboot' || resumed.state.phase === 'awaiting-relogin') {
+            update({ phase: 'paused', title: resumed.state.phase === 'awaiting-reboot' ? 'Restart your computer, then resume setup' : 'Sign out and back in, then resume setup' });
+            return;
+          }
+        }
+        const required = checklist.installOrder.filter(id => checklist.steps.find(s => s.id === id)?.required);
+        update({ total: required.length });
+        for (const [index, id] of required.entries()) {
+          if (job.controller.signal.aborted) throw new Error('Setup cancelled.');
+          // Windows detection only inspects a running guest. Boot an existing stopped guest before deciding what to install.
+          if (checklist.platform === 'win32' && id === 'relay-vm' && ['ok', 'not-checked'].includes(checklist.steps.find(s => s.id === id)?.status ?? '')) {
+            update({ title: 'Starting Relay\'s Linux' });
+            const started = await this.startVm();
+            if (!started.ok) throw new Error(started.message);
+            checklist = started.checklist;
+          }
+          const step = checklist.steps.find(s => s.id === id)!;
+          update({ completed: index, title: step.label, fraction: undefined, bytesReceived: undefined, totalBytes: undefined });
+          if (step.status === 'ok' || step.status === 'not-applicable') { update({ completed: index + 1 }); continue; }
+          if (step.status === 'unsupported' || id === 'os') throw new Error(step.details);
+          const unsubscribe = this.onEvent(e => {
+            if (e.kind === 'start') update({ title: e.title });
+            if (e.kind === 'progress') update({ title: e.label, fraction: e.fraction, bytesReceived: e.bytesReceived, totalBytes: e.totalBytes });
+          });
+          let outcome: InstallOutcome;
+          try {
+            if (job.controller.signal.aborted) throw new Error('Setup cancelled.');
+            await this.install(id, options, job.runId);
+            outcome = await this.installCompletion!;
+          } finally { unsubscribe(); }
+          if (!outcome.ok) throw new Error(outcome.message);
+          update({ completed: index + 1, fraction: undefined, bytesReceived: undefined, totalBytes: undefined });
+          if (outcome.restart !== 'none' && this.mode === 'live') {
+            update({ phase: 'paused', title: outcome.restart === 'reboot' ? 'Restart your computer, then resume setup' : 'Sign out and back in, then resume setup' });
+            return;
+          }
+          if (this.mode === 'live') {
+            if (checklist.platform === 'win32' && id === 'relay-vm') {
+              const started = await this.startVm();
+              if (!started.ok) throw new Error(started.message);
+              checklist = started.checklist;
+            } else checklist = (await this.detect()).checklist;
+            if (checklist.steps.find(s => s.id === id)?.status !== 'ok') throw new Error(`${step.label} finished, but its check did not pass. ${checklist.steps.find(s => s.id === id)?.details}`);
+          }
+        }
+        if (this.mode === 'live' && !checklist.ready) throw new Error('Setup finished, but a required runtime check did not pass. Open Details to review it.');
+        update({ phase: this.mode === 'live' ? 'ready' : 'preview', title: this.mode === 'live' ? 'Sandbox runtime installed and checked' : 'Preview finished; nothing was installed', completed: required.length, fraction: undefined });
+      } catch (e) {
+        update({ phase: job.controller.signal.aborted ? 'cancelled' : 'error', title: e instanceof Error ? e.message : String(e), fraction: undefined });
+      } finally { if (this.setup === job) this.setup = undefined; }
+    })();
+    return initial;
   }
 
   /** The exact commands for the consent card, after elevation wrapping, with the user's name filled in. */
@@ -240,6 +333,7 @@ export class SandboxService {
     if (plan.consent) preview.consent = plan.consent;
     for (const c of plan.commands) {
       if (c.kind === 'manual') preview.manual.push(...c.lines);
+      else if (c.kind === 'mkdir') preview.lines.push({ label: c.label, elevated: false, command: `# create directory ${c.dir}` });
       else if (c.kind === 'json-merge') preview.lines.push({ label: c.label, elevated: false, command: `# merge into ${c.file}: ${JSON.stringify(c.merge)}` });
       else if (c.kind === 'download') preview.lines.push({ label: c.label, elevated: false, command: `# download ${c.pin.url} to ${c.file} (SHA-256 ${c.pin.sha256})` });
       else preview.lines.push({
@@ -378,8 +472,8 @@ export class SandboxService {
     }
     saved.queue = this.queueFor(checklist, saved);
     this.saveRun(saved);
-    const failed = saved.queue.find(id => saved.steps[id]?.status === 'failed');
-    const next = waiting ? undefined : failed ?? saved.queue[0];
+    // Always repair prerequisites first, even if a later step failed in an older build.
+    const next = waiting ? undefined : saved.queue[0];
     return { state: saved, checklist, ...(next ? { next } : {}) };
   }
 

@@ -77,7 +77,7 @@ export async function executePlan(plan: InstallPlan, o: ExecuteOptions): Promise
     for (const [i, cmd] of plan.commands.entries()) {
       if (o.signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
       send({ kind: 'progress', fraction: i / total, label: cmd.label });
-      await runOne(cmd, o, send, elevation);
+      await runOne(cmd, o, send, elevation, (fraction, bytesReceived, totalBytes) => send({ kind: 'progress', fraction: (i + fraction) / total, label: cmd.label, bytesReceived, totalBytes }));
       if (o.signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
     }
     send({ kind: 'progress', fraction: 1, label: 'Finished' });
@@ -90,8 +90,12 @@ export async function executePlan(plan: InstallPlan, o: ExecuteOptions): Promise
   return outcome;
 }
 
-async function runOne(cmd: InstallCommand, o: ExecuteOptions, send: (b: EventBody) => void, elevation: string | null) {
+async function runOne(cmd: InstallCommand, o: ExecuteOptions, send: (b: EventBody) => void, elevation: string | null, progress: (fraction: number, received: number, total?: number) => void) {
   switch (cmd.kind) {
+    case 'mkdir':
+      if (o.dryRun) send({ kind: 'log', stream: 'info', line: `[dry run] would create ${cmd.dir}` });
+      else fs.mkdirSync(cmd.dir, { recursive: true });
+      return;
     case 'manual':
       for (const line of cmd.lines) send({ kind: 'log', stream: 'info', line });
       return;
@@ -105,7 +109,7 @@ async function runOne(cmd: InstallCommand, o: ExecuteOptions, send: (b: EventBod
         send({ kind: 'log', stream: 'info', line: `[dry run] would download ${cmd.pin.url} to ${cmd.file} and check SHA-256 ${cmd.pin.sha256}` });
         return;
       }
-      send({ kind: 'log', stream: 'info', line: (await downloadVerified(cmd.pin, cmd.file, o.fetch ?? fetch, o.signal)) === 'cached'
+      send({ kind: 'log', stream: 'info', line: (await downloadVerified(cmd.pin, cmd.file, o.fetch ?? fetch, o.signal, progress)) === 'cached'
         ? `Already downloaded; SHA-256 matches (${path.basename(cmd.file)}).` : `Downloaded ${path.basename(cmd.file)}; SHA-256 verified.` });
       return;
     case 'run': {
@@ -168,7 +172,7 @@ export async function sha256File(file: string): Promise<string> {
  * Downloads a pinned file over HTTPS into `file`, checking its SHA-256 before it's moved into place, so nothing later
  * can use an unverified file. A file already there with the right hash is reused.
  */
-export async function downloadVerified(pin: PinnedFile, file: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<'cached' | 'downloaded'> {
+export async function downloadVerified(pin: PinnedFile, file: string, fetchImpl: typeof fetch, signal?: AbortSignal, progress?: (fraction: number, received: number, total?: number) => void): Promise<'cached' | 'downloaded'> {
   if (!/^[0-9a-f]{64}$/.test(pin.sha256)) throw new SandboxInstallError('CHECKSUM', `No valid SHA-256 is pinned for ${pin.url}.`);
   if (!pin.url.startsWith('https://')) throw new SandboxInstallError('NETWORK', `Relay only downloads over HTTPS (${pin.url}).`);
   if (fs.existsSync(file) && await sha256File(file) === pin.sha256) return 'cached';
@@ -182,14 +186,26 @@ export async function downloadVerified(pin: PinnedFile, file: string, fetchImpl:
       throw new SandboxInstallError('NETWORK', `Couldn't download ${pin.url} (${e instanceof Error ? e.message : String(e)}).`);
     }
     if (!res.ok || !res.body) throw new SandboxInstallError('NETWORK', `Couldn't download ${pin.url} (HTTP ${res.status}).`);
+    const length = Number(res.headers.get('content-length'));
+    const total = Number.isFinite(length) && length > 0 ? length : undefined;
+    let received = 0, lastProgress = 0;
     const fd = fs.openSync(partial, 'wx', 0o600);
     try {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) { hash.update(chunk); fs.writeSync(fd, chunk); }
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        if (signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
+        hash.update(chunk); fs.writeSync(fd, chunk); received += chunk.length;
+        if (Date.now() - lastProgress > 150) { progress?.(total ? Math.min(received / total, 0.99) : 0, received, total); lastProgress = Date.now(); }
+      }
     } finally { fs.closeSync(fd); }
     const actual = hash.digest('hex');
     if (actual !== pin.sha256) throw new SandboxInstallError('CHECKSUM', `The download was damaged or changed: ${path.basename(file)} has SHA-256 ${actual}, expected ${pin.sha256}. Nothing was installed.`);
     fs.renameSync(partial, file);
+    progress?.(1, received, total);
     return 'downloaded';
+  } catch (e) {
+    if (signal?.aborted) throw new SandboxInstallError('INTERRUPTED', 'Cancelled.');
+    if (e instanceof SandboxInstallError) throw e;
+    throw new SandboxInstallError('NETWORK', `The download stopped before it finished (${e instanceof Error ? e.message : String(e)}). Retry setup to download it again.`);
   } finally {
     fs.rmSync(partial, { force: true });
   }

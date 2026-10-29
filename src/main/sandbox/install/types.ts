@@ -9,7 +9,8 @@ export type InstallCommand =
   /** Merges keys into a JSON file the user owns (e.g. the rootless Docker daemon.json), keeping what's already there. */
   | { kind: 'json-merge'; label: string; file: string; merge: Record<string, unknown> }
   /** Relay downloads `pin` to `file` itself and checks its SHA-256 before any later command can use it. */
-  | { kind: 'download'; label: string; pin: PinnedFile; file: string };
+  | { kind: 'download'; label: string; pin: PinnedFile; file: string }
+  | { kind: 'mkdir'; label: string; dir: string };
 
 export interface InstallPlan {
   actionId: SandboxActionId;
@@ -53,6 +54,8 @@ export interface PlanContext {
   linuxPrereqs?: LinuxPrereqs;
   /** Linux rootful: already in the docker group (no group change, no sign-out). */
   inDockerGroup?: boolean;
+  /** Windows: import only when Relay's dedicated distribution does not exist. */
+  wslDistroExists?: boolean;
 }
 
 export const run = (label: string, argv: string[], opts: { elevate?: boolean; env?: Record<string, string> } = {}): InstallCommand =>

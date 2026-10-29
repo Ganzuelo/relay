@@ -1,12 +1,11 @@
-// Windows plans. Every Linux-side step runs inside Relay's own WSL distro `relay-sandbox` (imported from Relay's rootfs,
+// Windows plans. Every Linux-side step runs inside Relay's own WSL distro `relay-sandbox` (imported from an official Ubuntu download,
 // systemd on, no interactive user), as root inside that VM: no UAC, no docker group, and the user's default distro is
-// never touched. ⚠️ The rootfs isn't built yet; ideally it ships with Docker and Sysbox preinstalled, so steps after
-// relay-vm become checks only (spec §13 Q8).
+// never touched. Setup verifies the download, imports it, and configures systemd before installing Docker.
 import type { SandboxActionId } from '../../../shared/sandbox';
-import { RELAY_VM_NAME } from '../paths';
+import { RELAY_SANDBOX_IMAGE_VERSION, RELAY_VM_NAME } from '../paths';
 import { manual, run, type InstallPlan, type PlanContext } from './types';
 import { ROOTFUL_GVISOR_DIR } from './linux';
-import { cpuArch, fetchVerifiedSh, GVISOR_TARBALL, GVISOR_VERSION, SYSBOX_DEB, SYSBOX_VERSION } from './pins';
+import { cpuArch, fetchVerifiedSh, GVISOR_TARBALL, GVISOR_VERSION, SYSBOX_DEB, SYSBOX_VERSION, UBUNTU_WSL } from './pins';
 
 export const MIN_FREE_GB_VM = 6;
 const inVm = (label: string, script: string) => run(label, ['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', '/bin/sh', '-c', script]);
@@ -27,12 +26,19 @@ export function windowsPlan(actionId: SandboxActionId, ctx: PlanContext): Instal
         run('Update WSL', ['wsl.exe', '--update'], { elevate: true }),
       ], { restart: 'reboot' });
     case 'relay-vm':
+      if (!arch) return undefined;
       return plan('Set up Relay\'s Linux system', [
-        run(`Import ${RELAY_VM_NAME}`, ['wsl.exe', '--import', RELAY_VM_NAME, ctx.paths.wslDir, ctx.paths.wslRootfs, '--version', '2']),
-        run('First start', ['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', '/usr/local/bin/relay-sandbox-init']),
+        ...(!ctx.wslDistroExists ? [
+          { kind: 'download' as const, label: 'Download Ubuntu from Canonical', pin: UBUNTU_WSL[arch], file: ctx.paths.wslRootfs },
+          { kind: 'mkdir' as const, label: 'Prepare Relay\'s Linux folder', dir: ctx.paths.wslDir },
+          run('Create Relay\'s Linux environment', ['wsl.exe', '--import', RELAY_VM_NAME, ctx.paths.wslDir, ctx.paths.wslRootfs, '--version', '2']),
+        ] : []),
+        inVm('Configure Relay\'s Linux', `set -eu; printf '[boot]\\nsystemd=true\\n[user]\\ndefault=root\\n' > /etc/wsl.conf; printf '${RELAY_SANDBOX_IMAGE_VERSION}\\n' > /etc/relay-sandbox-version`),
+        run('Restart Relay\'s Linux to enable systemd', ['wsl.exe', '--terminate', RELAY_VM_NAME]),
+        run('Start Relay\'s Linux', ['wsl.exe', '--distribution', RELAY_VM_NAME, '--user', 'root', '--exec', '/bin/true']),
       ], { minFreeGb: MIN_FREE_GB_VM });
     case 'docker':
-      return plan('Install Docker Engine in Relay\'s Linux', [inVm(`Install Docker Engine in ${RELAY_VM_NAME}`, 'apt-get update && apt-get install -y docker.io')]);
+      return plan('Install Docker Engine in Relay\'s Linux', [inVm(`Install Docker Engine in ${RELAY_VM_NAME}`, 'set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y docker.io')]);
     case 'docker-daemon':
       return plan('Start Docker in Relay\'s Linux', [inVm(`Start Docker in ${RELAY_VM_NAME}`, 'systemctl enable --now docker')]);
     case 'sysbox': {

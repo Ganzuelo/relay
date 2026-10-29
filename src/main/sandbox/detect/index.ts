@@ -48,6 +48,7 @@ export async function detectSandbox(host: ProbeHost, sandboxPaths: SandboxPaths,
   let rebootPending: boolean | undefined;
   let prereqs: LinuxPrereqs | undefined;
   let inDockerGroup: boolean | undefined;
+  let wslDistroExists: boolean | undefined;
 
   switch (platform) {
     case 'linux': {
@@ -61,6 +62,7 @@ export async function detectSandbox(host: ProbeHost, sandboxPaths: SandboxPaths,
       const [virt, wsl, dd] = await Promise.all([windowsVirt(host), windowsWsl(host), windowsDockerDesktop(host)]);
       const guest = await windowsGuest(host, wsl.vm.status);
       put(windowsOs(host), virt, wsl.wsl, wsl.vm, ...guest.steps);
+      wslDistroExists = wsl.distro ? true : wsl.vm.status === 'missing' ? false : undefined;
       docker = guest.docker; desktop = dd; rebootPending = wsl.rebootPending;
       break;
     }
@@ -103,6 +105,7 @@ export async function detectSandbox(host: ProbeHost, sandboxPaths: SandboxPaths,
 
   const context: PlanContext = {
     platform, arch: host.arch, user: host.user, home: host.home, prefs, paths: p,
+    ...(platform === 'win32' ? { wslDistroExists } : {}),
     ...(platform === 'linux' ? { linuxPackageManager: packageManager(host.readFile('/etc/os-release') ?? ''), linuxPrereqs: prereqs, inDockerGroup } : {}),
   };
   const graph = stepGraph(platform, prefs);

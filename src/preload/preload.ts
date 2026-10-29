@@ -134,6 +134,9 @@ const api: RelayApi = {
   sandboxStartVm: call('sandboxStartVm') as RelayApi['sandboxStartVm'],
   sandboxGetCommands: call('sandboxGetCommands') as RelayApi['sandboxGetCommands'],
   sandboxRunTest: call('sandboxRunTest') as RelayApi['sandboxRunTest'],
+  sandboxSetup: call('sandboxSetup') as RelayApi['sandboxSetup'],
+  sandboxSetupStatus: call('sandboxSetupStatus') as RelayApi['sandboxSetupStatus'],
+  sandboxAvailable: call('sandboxAvailable') as RelayApi['sandboxAvailable'],
   onEvent(listener) {
     const fn = (_e: unknown, event: AppEvent) => listener(event);
     ipcRenderer.on('event', fn);

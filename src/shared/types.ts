@@ -1,7 +1,7 @@
 // Types shared by the main process (coordinator, adapters, store) and the renderer.
 import type {
   SandboxActionId, SandboxChecklist, SandboxCommandPreview, SandboxEngine, SandboxInstallEvent, SandboxInstallOptions, SandboxInstallStart,
-  SandboxPreferences, SandboxResumeResult, SandboxSetupSaved, SandboxStartVmResult, SandboxTestResult,
+  SandboxPreferences, SandboxResumeResult, SandboxSetupSaved, SandboxStartVmResult, SandboxTestResult, SandboxSetupProgress,
 } from './sandbox';
 
 export const AVATAR_SHAPES = ['circle', 'square', 'triangle', 'rectangle', 'diamond', 'heart', 'cloud'] as const;
@@ -1119,6 +1119,9 @@ export interface RelayApi {
   sandboxGetCommands(actionId: SandboxActionId): Promise<SandboxCommandPreview>;
   /** The final probe-box test. Only describes the commands unless installs are live. */
   sandboxRunTest(): Promise<SandboxTestResult>;
+  sandboxSetup(options?: SandboxInstallOptions): Promise<SandboxSetupProgress>;
+  sandboxSetupStatus(): Promise<SandboxSetupProgress | null>;
+  sandboxAvailable(): Promise<boolean>;
   onEvent(listener: (event: AppEvent) => void): () => void;
 }
 

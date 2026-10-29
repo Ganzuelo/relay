@@ -90,7 +90,11 @@ for (const platform of PLATFORMS) for (const linuxMode of sb.SANDBOX_LINUX_MODES
   assert.equal(wsl.restart, 'reboot'); assert.ok(runs(wsl).every(c => c.elevate));
   assert.deepEqual(runs(wsl).map(c => c.argv.join(' ')), ['wsl.exe --install --no-distribution', 'wsl.exe --update']);
   const vm = sb.installPlan('relay-vm', ctx('win32', { paths: { userData: 'C:\\Users\\josh\\AppData\\Roaming\\Relay', resources: 'C:\\Program Files\\Relay\\resources' } }));
-  assert.deepEqual(runs(vm)[0].argv, ['wsl.exe', '--import', 'relay-sandbox', 'C:\\Users\\josh\\AppData\\Local\\Relay\\wsl\\relay-sandbox', 'C:\\Program Files\\Relay\\resources\\wsl\\relay-sandbox-rootfs.tar', '--version', '2']);
+  assert.deepEqual(runs(vm)[0].argv, ['wsl.exe', '--import', 'relay-sandbox', 'C:\\Users\\josh\\AppData\\Local\\Relay\\wsl\\relay-sandbox', 'C:\\Users\\josh\\AppData\\Roaming\\Relay\\sandbox\\cache\\ubuntu-24.04.4.wsl', '--version', '2']);
+  assert.equal(vm.commands[0].kind, 'download'); assert.equal(vm.commands[0].pin, sb.UBUNTU_WSL.x86_64);
+  assert.doesNotMatch(text(vm), /relay-sandbox-init|resources.*rootfs/);
+  const repair = sb.installPlan('relay-vm', { ...ctx('win32'), wslDistroExists: true });
+  assert.ok(!repair.commands.some(c => c.kind === 'download' || c.argv?.includes('--import')), 'retry configures an existing import instead of importing again');
   assert.equal(runs(vm).some(c => c.elevate), false); assert.equal(vm.minFreeGb, 6);
   const docker = sb.installPlan('docker', ctx('win32'));
   assert.doesNotMatch(text(docker), /usermod/, 'Relay talks to Docker as root in the VM; no group');
@@ -260,7 +264,10 @@ const plan = (commands, extra = {}) => ({ actionId: 'docker', title: 'T', comman
   const fetches = [];
   const fakeFetch = bytes => async url => { fetches.push(url); return new Response(bytes, { status: 200 }); };
   const file = path.join(dir, 'cache', 'x.tgz');
-  assert.equal(await sb.downloadVerified(goodPin, file, fakeFetch(body)), 'downloaded');
+  const progress = [];
+  assert.equal(await sb.downloadVerified(goodPin, file, async () => new Response(body, { headers: { 'content-length': String(body.length) } }), undefined, (...args) => progress.push(args)), 'downloaded');
+  assert.deepEqual(progress.at(-1), [1, body.length, body.length], 'download progress reports real bytes');
+  fetches.push(goodPin.url);
   assert.deepEqual(fs.readFileSync(file), body);
   assert.equal(await sb.downloadVerified(goodPin, file, fakeFetch(body)), 'cached'); assert.equal(fetches.length, 1, 'a verified cached file is reused');
   fs.writeFileSync(file, 'tampered');
@@ -280,7 +287,7 @@ const plan = (commands, extra = {}) => ({ actionId: 'docker', title: 'T', comman
     { fetch: fakeFetch(Buffer.from('evil')), spawn: argv => { spawned.push(argv); return fakeChild(c => c.emit('close', 0)); } });
   assert.equal(r.events.at(-1).code, 'CHECKSUM'); assert.equal(spawned.length, 0, 'nothing installs after a failed check');
 }
-{ // The shell-side checks really stop the script (run with sh on a temp file; no download, no root).
+if (process.platform !== 'win32') { // POSIX shell checks use /bin/sh and Unix file paths.
   const f = path.join(dir, 'shell-check.bin');
   fs.writeFileSync(f, 'payload');
   const pin = { url: `file://${f}`, sha256: createHash('sha256').update('payload').digest('hex'), source: 'test' };
@@ -299,14 +306,14 @@ const plan = (commands, extra = {}) => ({ actionId: 'docker', title: 'T', comman
   }
 }
 { // The pins themselves: exact versions, HTTPS, real-looking SHA-256s, a documented source, no "latest".
-  assert.equal(sb.ALL_PINS.length, 8);
+  assert.equal(sb.ALL_PINS.length, 10);
   for (const p of sb.ALL_PINS) {
-    assert.match(p.url, /^https:\/\/(download\.docker\.com|github\.com\/(nestybox\/sysbox|google\/gvisor)\/releases\/download)\//);
+    assert.match(p.url, /^https:\/\/(download\.docker\.com|releases\.ubuntu\.com|cdimage\.ubuntu\.com|github\.com\/(nestybox\/sysbox|google\/gvisor)\/releases\/download)\//);
     assert.doesNotMatch(p.url, /latest/i);
     assert.match(p.sha256, /^[0-9a-f]{64}$/);
     assert.ok(p.source.length > 20);
   }
-  assert.equal(new Set(sb.ALL_PINS.map(p => p.sha256)).size, 8, 'no copy-pasted checksums');
+  assert.equal(new Set(sb.ALL_PINS.map(p => p.sha256)).size, 10, 'no copy-pasted checksums');
   assert.match(sb.DOCKER_STATIC.x86_64.docker.url, new RegExp(`/x86_64/docker-${sb.DOCKER_STATIC_VERSION.replace(/\./g, '\\.')}\\.tgz$`));
   assert.match(sb.DOCKER_STATIC.aarch64.rootlessExtras.url, /\/aarch64\/docker-rootless-extras-29\.9\.2\.tgz$/);
   assert.match(sb.SYSBOX_DEB.x86_64.url, /\/v0\.7\.1\/sysbox-ce_0\.7\.1\.linux_amd64\.deb$/);
@@ -353,6 +360,113 @@ const service = (o = {}) => {
 };
 const settle = async (svc, events) => { for (let i = 0; i < 100 && !events.some(e => e.kind === 'done' || e.kind === 'error'); i++) await new Promise(r => setTimeout(r, 5)); };
 const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); return events; };
+const settleSetup = async svc => {
+  for (let i = 0; i < 300 && svc.getSetupProgress()?.phase === 'running'; i++) await new Promise(r => setTimeout(r, 5));
+  assert.notEqual(svc.getSetupProgress()?.phase, 'running', 'setup finishes within the fake-run budget');
+  return svc.getSetupProgress();
+};
+{ // One-click preview drives all required Windows steps, but downloads and installs nothing.
+  const host = fakeHost({ platform: 'win32', release: '10.0.22631', commands: {
+    [`${PS_KEY}*`]: HYPERVISOR, 'wsl.exe --version': ok(WSL_VERSION), 'wsl.exe --list --verbose': ok(WSL_LIST('')),
+  } });
+  const { svc } = service({ host });
+  const events = watch(svc);
+  await svc.startSetup();
+  await assert.rejects(svc.startSetup(), /already running/);
+  await assert.rejects(svc.install('docker'), /already running/);
+  assert.equal((await settleSetup(svc)).phase, 'preview');
+  assert.deepEqual(events.filter(e => e.kind === 'start').map(e => e.actionId), ['relay-vm', 'docker', 'docker-daemon']);
+  assert.equal(await svc.getState(), null);
+  assert.ok(events.some(e => e.kind === 'setup' && e.progress.title === 'Download Ubuntu from Canonical'));
+}
+{ // Existing Relay guest: sequential live setup installs Docker, starts it, and checks the result.
+  let installed = false, running = false;
+  const spawned = [];
+  const host = fakeHost({ platform: 'win32', release: '10.0.22631', commands: {
+    [`${PS_KEY}*`]: HYPERVISOR, 'wsl.exe --version': ok(WSL_VERSION),
+    'wsl.exe --list --verbose': ok(WSL_LIST('  relay-sandbox Running 2')),
+    [IN_VM('cat /etc/relay-sandbox-version')]: ok('0.1.0'), [IN_VM('/bin/true')]: ok(''),
+    [IN_VM('docker --version')]: () => installed ? ok('Docker version 27.3.1') : { kind: 'not-found' },
+    [IN_VM('docker info --format {{json .}}')]: () => running ? ok(DOCKER_INFO()) : failed('', 'Cannot connect to the Docker daemon'),
+  } });
+  const { svc } = service({ host, opts: { mode: 'live', spawn: argv => {
+    spawned.push(argv.join(' '));
+    return fakeChild(c => { if (argv.includes('infinity')) return;
+      if (argv.some(x => x.includes('apt-get install'))) installed = true;
+      if (argv.some(x => x.includes('systemctl enable --now docker'))) running = true;
+      c.emit('close', 0);
+    });
+  } } });
+  await svc.startSetup();
+  assert.equal((await settleSetup(svc)).phase, 'ready');
+  assert.equal((await svc.checklist()).ready, true);
+  assert.equal(spawned.filter(x => x.includes('apt-get install')).length, 1);
+  assert.ok(spawned.findIndex(x => x.includes('apt-get install')) < spawned.findIndex(x => x.includes('systemctl enable --now docker')));
+  svc.dispose();
+}
+{ // Unsupported firmware is explained without trying commands.
+  const host = fakeHost({ platform: 'win32', release: '10.0.22631', commands: {
+    [`${PS_KEY}*`]: ok(JSON.stringify({ VirtualizationFirmwareEnabled: false, VMMonitorModeExtensions: false, HypervisorPresent: false })),
+    'wsl.exe --version': ok(WSL_VERSION), 'wsl.exe --list --verbose': ok(WSL_LIST('')),
+  } });
+  const { svc } = service({ host, opts: { mode: 'live', spawn: noSpawn } });
+  await svc.startSetup();
+  assert.equal((await settleSetup(svc)).phase, 'error', 'unsupported firmware is explained without trying commands');
+}
+{ // A Windows feature install pauses for reboot; another click cannot bypass that pause.
+  let spawned = 0;
+  const host = fakeHost({ platform: 'win32', release: '10.0.22631', commands: {
+    [`${PS_KEY}*`]: failed('', 'Cannot read virtualization'), 'wsl.exe --version': ok(WSL_VERSION),
+    'wsl.exe --list --verbose': ok(WSL_LIST('')), 'reg.exe add*': ok(''),
+  } });
+  const { svc } = service({ host, opts: { mode: 'live', lockDown: async () => {}, spawn: () => {
+    spawned++; return fakeChild(c => c.emit('close', 3010));
+  } } });
+  await svc.startSetup();
+  assert.equal((await settleSetup(svc)).phase, 'paused');
+  assert.match(svc.getSetupProgress().title, /Restart your computer/);
+  assert.equal((await svc.getState()).phase, 'awaiting-reboot');
+  await svc.startSetup();
+  assert.equal((await settleSetup(svc)).phase, 'paused');
+  assert.equal(spawned, 1, 'no install is repeated until the computer restarts');
+}
+{ // A damaged Linux download fails before import, with recoverable saved progress.
+  const host = fakeHost({ platform: 'win32', release: '10.0.22631', commands: {
+    [`${PS_KEY}*`]: HYPERVISOR, 'wsl.exe --version': ok(WSL_VERSION), 'wsl.exe --list --verbose': ok(WSL_LIST('')),
+  } });
+  const { svc } = service({ host, opts: { mode: 'live', spawn: noSpawn, fetch: async () => new Response('corrupted') } });
+  await svc.startSetup();
+  assert.equal((await settleSetup(svc)).phase, 'error');
+  assert.match(svc.getSetupProgress().title, /download was damaged/);
+  assert.equal((await svc.getState()).steps['relay-vm'].status, 'failed');
+  assert.equal((await svc.resume()).next, 'relay-vm');
+}
+{ // Cancelling a one-click preview stops the sequence; it never reports ready.
+  const { svc } = service({ opts: { dryRunDelayMs: 100 } });
+  const started = await svc.startSetup();
+  svc.cancel(started.runId);
+  assert.equal((await settleSetup(svc)).phase, 'cancelled');
+}
+{ // Windows: missing distro blocks guest installs before spawning or changing the saved run.
+  const host = fakeHost({ platform: 'win32', release: '10.0.22631', commands: {
+    [`${PS_KEY}*`]: HYPERVISOR, 'wsl.exe --version': ok(WSL_VERSION), 'wsl.exe --list --verbose': ok(WSL_LIST('')),
+  } });
+  const { svc, paths } = service({ host, opts: { mode: 'live', spawn: noSpawn } });
+  const checklist = await svc.checklist();
+  assert.match(checklist.steps.find(s => s.id === 'relay-vm').details, /downloads Ubuntu from Canonical/);
+  assert.deepEqual(sb.sandboxInstallBlockers(checklist.steps, 'docker').map(s => s.id), ['relay-vm']);
+  await assert.rejects(svc.install('docker'), /prerequisites first/);
+  await assert.rejects(svc.install('docker-daemon'), /prerequisites first/);
+  assert.match(JSON.stringify(await svc.getCommands('relay-vm')), /download.*releases.ubuntu.com/);
+  assert.equal(await svc.getState(), null, 'blocked installs save no run and spawn no commands');
+  const file = path.join(paths.userData, 'sandbox', 'setup-state.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ schema: 1, runId: 'old', createdAt: 1, updatedAt: 1,
+    appVersion: '0.1.0', platform: 'win32', engine: 'relay', phase: 'error', queue: ['relay-vm', 'docker'],
+    optionalChosen: [], optionalSkipped: [], steps: { docker: { status: 'failed', attempts: 1 } } }));
+  const resumed = await svc.resume();
+  assert.equal(resumed.next, 'relay-vm', 'resume repairs the missing distro before retrying Docker');
+}
 { // Defaults (Q4 rootless, Q5 Lima, Relay's engine), switching, validation, persistence.
   const { svc, paths } = service();
   assert.equal(svc.mode, 'dry-run');
@@ -390,7 +504,8 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   assert.deepEqual([ev.at(-1).kind, ev.at(-1).code, ev.at(-1).message], ['error', 'INTERRUPTED', 'Cancelled.']);
 }
 { // Saved run (live, fake spawn): written atomically with 0600, steps tracked, queue in install order.
-  const { svc, paths } = service({ opts: { mode: 'live', spawn: () => fakeChild(c => c.emit('close', 0)) } });
+  const host = linuxHost({ existing: [`${RL}/docker/bin/dockerd-rootless.sh`], commands: { 'docker --version': ok('Docker version 29.9.2') } });
+  const { svc, paths } = service({ host, opts: { mode: 'live', spawn: () => fakeChild(c => c.emit('close', 0)) } });
   const events = watch(svc);
   await svc.install('docker-daemon');
   await settle(svc, events);
@@ -399,7 +514,7 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   const saved = await svc.getState();
   assert.equal(saved.schema, 1); assert.equal(saved.platform, 'linux'); assert.equal(saved.linuxMode, 'rootless'); assert.equal(saved.engine, 'relay');
   assert.equal(saved.steps['docker-daemon'].status, 'done'); assert.equal(saved.steps['docker-daemon'].attempts, 1); assert.equal(saved.phase, 'installing');
-  assert.deepEqual(saved.queue, ['docker'], 'docker-daemon done; gVisor and KVM are optional and not chosen');
+  assert.deepEqual(saved.queue, [], 'Docker is installed and docker-daemon completed; optional steps are not chosen');
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /password|token|PATH=/i);
   await svc.discardRun();
   assert.equal(fs.existsSync(file), false); assert.equal(await svc.getState(), null);
@@ -416,8 +531,15 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   assert.equal(fs.existsSync(path.join(paths.userData, 'sandbox', 'setup-state.json')), false, 'a dry run writes no setup state');
   const live = new sb.SandboxService({ host, paths, mode: 'live', dryRunDelayMs: 0, scratchDir: dir, spawn: () => fakeChild(c => c.emit('close', 0)) });
   ev = watch(live);
+  await assert.rejects(live.install('docker-daemon'), /prerequisites first/);
+  // Simulate Docker present at install time, then removed before resume.
+  const originalExists = host.exists;
+  const originalRun = host.run;
+  host.exists = p => p === `${RL}/docker/bin/dockerd-rootless.sh` || originalExists(p);
+  host.run = (cmd, args, opts) => cmd === 'docker' && args[0] === '--version' ? Promise.resolve(ok('Docker version 29.9.2')) : originalRun(cmd, args, opts);
   await live.install('docker-daemon');
   await settle(live, ev);
+  host.exists = originalExists; host.run = originalRun;
   let r = await live.resume();
   assert.equal(r.checklist.steps.find(s => s.id === 'docker').status, 'missing');
   assert.equal(r.next, 'docker', 'resume goes to Docker, which detection says is missing');
@@ -470,7 +592,7 @@ const watch = svc => { const events = []; svc.onEvent(e => events.push(e)); retu
   const events = watch(svc);
   await svc.install('docker', { consent: ['docker-group'] });
   await settle(svc, events);
-  const autostart = path.join(host.env.XDG_CONFIG_HOME, 'autostart', 'relay-sandbox-resume.desktop');
+  const autostart = path.posix.join(host.env.XDG_CONFIG_HOME, 'autostart', 'relay-sandbox-resume.desktop');
   assert.ok(fs.existsSync(autostart));
   assert.match(fs.readFileSync(autostart, 'utf8'), /^\[Desktop Entry\][\s\S]*Exec=\/opt\/relay\/relay --resume-sandbox-setup/);
   let saved = await svc.getState();

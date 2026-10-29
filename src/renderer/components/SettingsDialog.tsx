@@ -233,6 +233,12 @@ function Appearance({ state }: { state: AppState }) {
 
 function Computer({ state }: { state: AppState }) {
   const [checking, setChecking] = useState(false);
+  const [sandboxAvailable, setSandboxAvailable] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void api().sandboxAvailable().then(available => { if (mounted) setSandboxAvailable(available); }).catch(() => {});
+    return () => { mounted = false; };
+  }, []);
   const recheck = async () => { setChecking(true); try { await api().detectRuntimes(); } finally { setChecking(false); } };
   const rows = [
     { name: 'Claude Code', r: state.runtimes.claudeCode, help: 'Install Claude Code and sign in with `claude`.' },
@@ -256,7 +262,7 @@ function Computer({ state }: { state: AppState }) {
         <p className="settings-section__note">Agents run on this computer with your own sign-in. Agents ask you before running commands or editing files.</p>
       </section>
       <div><button className="pill-button" disabled={checking} onClick={recheck}><Icon name="refresh-cw" size={14} /> {checking ? 'Checking…' : 'Check again'}</button></div>
-      {import.meta.env.DEV && <SandboxDebug />}
+      {sandboxAvailable && <SandboxDebug />}
     </div>
   );
 }

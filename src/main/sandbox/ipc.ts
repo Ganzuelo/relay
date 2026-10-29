@@ -7,6 +7,7 @@ export const SANDBOX_CHANNELS = [
   'getSandboxChecklist', 'runSandboxInstall', 'cancelSandboxInstall',
   'sandboxGetState', 'sandboxResume', 'sandboxDiscardRun', 'sandboxChooseEngine', 'sandboxSetPreferences',
   'sandboxStartVm', 'sandboxGetCommands', 'sandboxRunTest',
+  'sandboxSetup', 'sandboxSetupStatus',
 ] as const;
 
 /**
@@ -52,5 +53,10 @@ export function registerSandboxIpc(handle: Handle, service: SandboxService, send
   handle('sandboxStartVm', () => service.startVm());
   handle('sandboxGetCommands', id => service.getCommands(actionId(id)));
   handle('sandboxRunTest', () => service.runTest());
+  handle('sandboxSetup', options => {
+    const consent = obj(options).consent;
+    return service.startSetup({ consent: Array.isArray(consent) ? consent.filter((c): c is SandboxConsent => SANDBOX_CONSENTS.includes(c as SandboxConsent)) : [] });
+  });
+  handle('sandboxSetupStatus', () => service.getSetupProgress());
   return service.onEvent(event => send({ type: 'sandbox-install', event }));
 }

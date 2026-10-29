@@ -255,7 +255,7 @@ const assertOnlyRelayDistro = host => {
   assert.ok(!keys(host).some(k => k.includes('--distribution')), 'a normal check never starts a WSL VM');
   host = winHost(winCommands({ 'wsl.exe --list --verbose': ok(WSL_LIST('* Ubuntu-24.04      Running         2')) }));
   s = byId(await detect(host, PREFS(), WIN_PATHS));
-  assert.equal(s['relay-vm'].status, 'missing'); assert.match(s['relay-vm'].details, /no admin rights needed/);
+  assert.equal(s['relay-vm'].status, 'missing'); assert.match(s['relay-vm'].details, /downloads Ubuntu from Canonical/);
   assert.equal(s.docker.status, 'missing'); assert.match(s.docker.details, /Waits for Relay's Linux/);
   assertOnlyRelayDistro(host);
   s = byId(await detect(winHost(winCommands({ 'wsl.exe --list --verbose': ok(WSL_LIST('  relay-sandbox     Running         1')) })), PREFS(), WIN_PATHS));

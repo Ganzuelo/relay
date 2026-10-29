@@ -12,6 +12,12 @@ export interface PinnedFile {
 export type CpuArch = 'x86_64' | 'aarch64';
 export const cpuArch = (nodeArch: string): CpuArch | undefined => nodeArch === 'x64' ? 'x86_64' : nodeArch === 'arm64' ? 'aarch64' : undefined;
 
+/** Official Ubuntu 24.04.4 WSL rootfs archives; .wsl files are importable tar archives. */
+export const UBUNTU_WSL: Record<CpuArch, PinnedFile> = {
+  x86_64: { url: 'https://releases.ubuntu.com/24.04.4/ubuntu-24.04.4-wsl-amd64.wsl', sha256: '9b2f7730dc68227dd04a9f3e5eab86ad85caf556b8606ad94f1f29ff5c4fd3f5', source: 'Official: https://releases.ubuntu.com/24.04.4/SHA256SUMS' },
+  aarch64: { url: 'https://cdimage.ubuntu.com/releases/24.04.4/release/ubuntu-24.04.4-wsl-arm64.wsl', sha256: '6b244d89f412a68f51e58f396fab65bed3b5896a25c045a99bef9c78a07df507', source: 'Official: https://cdimage.ubuntu.com/releases/24.04.4/release/SHA256SUMS' },
+};
+
 // Docker doesn't publish checksums for its static tarballs (no .sha256 next to them on download.docker.com, and the
 // moby GitHub release has no assets). These hashes were computed from HTTPS downloads of download.docker.com on
 // Oct 24, 2026, so they pin the exact bytes but aren't an official checksum.
@@ -44,6 +50,7 @@ export const GVISOR_TARBALL: Record<CpuArch, PinnedFile> = {
 };
 
 export const ALL_PINS: PinnedFile[] = [
+  ...Object.values(UBUNTU_WSL),
   ...Object.values(DOCKER_STATIC).flatMap(d => [d.docker, d.rootlessExtras]),
   ...Object.values(SYSBOX_DEB),
   ...Object.values(GVISOR_TARBALL),

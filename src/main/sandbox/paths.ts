@@ -13,7 +13,7 @@ export interface SandboxPaths {
 
 /** The WSL distribution and macOS VM Relay imports and owns. */
 export const RELAY_VM_NAME = 'relay-sandbox';
-/** ⚠️ Placeholder: the bundled VM image version, written to /etc/relay-sandbox-version inside it. */
+/** Relay's configuration version, written after initializing its downloaded Linux distribution. */
 export const RELAY_SANDBOX_IMAGE_VERSION = '0.1.0';
 export const RESUME_FLAG = '--resume-sandbox-setup';
 
@@ -37,7 +37,7 @@ export function relayPaths(host: Pick<ProbeHost, 'platform' | 'home' | 'env' | '
     msb: j(p.resources, 'microsandbox', 'bin', `msb${exe}`),
     // Windows: Relay's own WSL distro.
     wslDir: j(host.env.LOCALAPPDATA || host.home, 'Relay', 'wsl', RELAY_VM_NAME),
-    wslRootfs: j(p.resources, 'wsl', 'relay-sandbox-rootfs.tar'),
+    wslRootfs: j(p.userData, 'sandbox', 'cache', 'ubuntu-24.04.4.wsl'),
     // Linux rootless: everything per user, no system files.
     linuxDockerDir: j(share, 'docker'),
     linuxGvisorDir: j(share, 'gvisor'),

@@ -7,7 +7,13 @@ This is the backend for the sandbox setup wizard (Bingo's wizard spec, rev 2). I
 - saves the run, so setup resumes after a restart, a sign-out or a failure
 - finishes with a probe-box test
 
-The wizard screens (`SandboxSetup.tsx`) are built separately. Until they land, a dev-only view in **Settings › Computer** (`npm run dev` only) drives the whole backend.
+The wizard screens (`SandboxSetup.tsx`) are built separately. Until they land, a dev-only view in **Settings › Computer** (`npm start` or `npm run dev`) drives the whole backend. Both commands enable live sandbox support by default, without flags.
+
+**Settings › Computer › Agent sandbox › Download and install** runs the required setup steps in order. The panel shows overall progress, the current operation, and real download bytes. Installation commands with unknown durations use an indeterminate bar. Errors offer Resume setup, verified cached downloads are reused, and a required reboot or sign-out pauses setup until the user returns. Technical checks and logs are under Details and advanced setup. Optional runtimes are not installed automatically.
+
+On Windows, Relay downloads Ubuntu 24.04.4 from Canonical's official release servers, verifies a pinned SHA-256, caches the archive in its profile, and imports it as `relay-sandbox`. It configures systemd and the Relay version marker, restarts only that distribution, then installs and starts Docker. Linux images are not bundled in the app. Both x64 and ARM64 images are pinned in `install/pins.ts`; their sources are the official release checksum files. A retry reuses an existing Relay import. An unrecognized existing distribution named `relay-sandbox` is not modified automatically. Resume returns to the earliest outstanding prerequisite.
+
+The primary flow checks that required runtime dependencies are ready. The separate container isolation probe remains an advanced check; it is not implied by the runtime-installed message. Agent execution on Windows still needs the Windows environment integration described below.
 
 Code lives in `src/main/sandbox/` (main process) and `src/shared/sandbox.ts` (types shared with the renderer):
 

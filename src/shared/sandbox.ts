@@ -46,6 +46,12 @@ export interface SandboxStep {
   consent?: SandboxConsent;
 }
 
+/** Missing or unverified prerequisites must be resolved before an install can run. */
+export function sandboxInstallBlockers(steps: SandboxStep[], actionId: SandboxActionId): SandboxStep[] {
+  const step = steps.find(s => s.id === actionId);
+  return steps.filter(s => step?.dependsOn.includes(s.id) && s.status !== 'ok' && s.status !== 'not-applicable');
+}
+
 export type SandboxPlatform = 'linux' | 'win32' | 'darwin' | 'other';
 
 // Product decisions, switchable until they're made. Q4 and Q5 in the wizard spec are open pending Josh.
@@ -101,10 +107,21 @@ export const SANDBOX_ERROR_CODES = [
 export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];
 
 interface InstallEventBase { runId: string; actionId: SandboxActionId; at: number }
+export interface SandboxSetupProgress {
+  runId: string;
+  phase: 'running' | 'paused' | 'error' | 'ready' | 'cancelled' | 'preview';
+  title: string;
+  completed: number;
+  total: number;
+  fraction?: number;
+  bytesReceived?: number;
+  totalBytes?: number;
+}
 export type SandboxInstallEvent = InstallEventBase & (
+  | { kind: 'setup'; progress: SandboxSetupProgress }
   | { kind: 'start'; title: string; dryRun: boolean; /** How elevation is requested, if any command needs it. */ elevation: SandboxElevation | null }
   | { kind: 'log'; stream: 'stdout' | 'stderr' | 'info'; line: string }
-  | { kind: 'progress'; /** 0..1 */ fraction: number; label: string }
+  | { kind: 'progress'; /** 0..1 */ fraction: number; label: string; bytesReceived?: number; totalBytes?: number }
   | { kind: 'done'; /** The wizard should re-run the checklist. */ recheck: boolean; restart: SandboxRestart }
   | { kind: 'error'; code: SandboxErrorCode; message: string }
 );

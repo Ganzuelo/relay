@@ -61,8 +61,11 @@ export async function windowsWsl(host: ProbeHost): Promise<WindowsWsl> {
   const kernel = parsed.kernel ? ` Kernel ${parsed.kernel}.` : '';
   if (compareVersions(parsed.wsl, MIN_WSL) < 0) return { wsl: step('wsl', 'outdated', true, `WSL ${parsed.wsl} is older than ${MIN_WSL}.${kernel}`, parsed.wsl), vm: waits('Waits for WSL 2.'), rebootPending };
   const wsl = step('wsl', 'ok', true, `WSL ${parsed.wsl} (Store edition).${kernel} Relay uses its own Linux system and never changes your default distribution.`, parsed.wsl);
-  const distro = (listOut.kind === 'ok' || listOut.kind === 'failed' ? parseWslList(listOut.stdout) : []).find(d => d.name === RELAY_VM_NAME);
-  if (!distro) return { wsl, vm: step('relay-vm', 'missing', true, 'Relay\'s small Linux system (relay-sandbox) isn\'t set up yet. Included with Relay; no admin rights needed.'), rebootPending };
+  if (listOut.kind !== 'ok' && !(listOut.kind === 'failed' && /no installed distributions/i.test(output(listOut)))) {
+    return { wsl, vm: step('relay-vm', 'error', true, `Couldn't list WSL distributions. ${failure(listOut)}`), rebootPending };
+  }
+  const distro = parseWslList(listOut.stdout).find(d => d.name === RELAY_VM_NAME);
+  if (!distro) return { wsl, vm: step('relay-vm', 'missing', true, 'Relay\'s Linux system (relay-sandbox) isn\'t set up yet. Setup downloads Ubuntu from Canonical and configures it for Relay; no admin rights needed for the import.'), rebootPending };
   if (distro.version !== 2) return { wsl, vm: step('relay-vm', 'error', true, `${RELAY_VM_NAME} runs on WSL 1. Repair it.`), distro, rebootPending };
   if (!/^running$/i.test(distro.state)) {
     return { wsl, vm: step('relay-vm', 'not-checked', true, `${RELAY_VM_NAME} is set up but stopped. Relay checks inside it after starting it.`), distro, rebootPending };
@@ -73,7 +76,7 @@ export async function windowsWsl(host: ProbeHost): Promise<WindowsWsl> {
   else {
     const v = versionFile.stdout.trim();
     vm = compareVersions(v, RELAY_SANDBOX_IMAGE_VERSION) < 0
-      ? step('relay-vm', 'outdated', true, `Relay's Linux ${v} is older than the bundled ${RELAY_SANDBOX_IMAGE_VERSION}. Repair to upgrade it.`, v)
+      ? step('relay-vm', 'outdated', true, `Relay's Linux configuration ${v} is older than ${RELAY_SANDBOX_IMAGE_VERSION}. Resume setup to update it.`, v)
       : step('relay-vm', 'ok', true, `Relay's Linux ${v} is running.`, v);
   }
   return { wsl, vm, distro, rebootPending };

@@ -293,6 +293,7 @@ function registerIpc() {
     coordinator.setEnvironments(new AgentEnvironments(() => sandbox!.agentEngine()));
     registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
   }
+  handle('sandboxAvailable', () => sandboxConfig.enabled);
   coordinator.onEvent(event => {
     win?.webContents.send('event', event);
     if (event.type === 'notify' && !win?.isFocused()) {

@@ -2,11 +2,12 @@
 // status icons, Install button and copy button (React server rendering, no browser).
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
 import { bundle, cleanup } from './sandbox-fixtures.mjs';
 
 const ui = await bundle([
   "export * from './src/renderer/lib/copyFeedback'",
-  "export { StatusIcon, InstallButton, CopyButton, CopyableBlock, STATUS_ICON, canInstall, copyButtonLabel } from './src/renderer/components/SandboxDebug'",
+  "export { SandboxSetupCard, StatusIcon, InstallButton, CopyButton, CopyableBlock, STATUS_ICON, canInstall, copyButtonLabel } from './src/renderer/components/SandboxDebug'",
   "export { createElement } from 'react'", "export { renderToStaticMarkup } from 'react-dom/server'",
 ].join(';\n'), 'sandbox-ui.cjs', [{ name: 'no-vite-globs', setup(b) {
   // lib/ui loads avatar SVGs with Vite's import.meta.glob, which only exists in the Vite build. These components only
@@ -94,5 +95,29 @@ const noTiles = html => {
   assert.match(block, /^<div class="sandbox-copyable"><pre class="sandbox-log">echo &quot;a &lt;b&gt;&quot;<\/pre><button[^>]*aria-label="Copy commands"/, 'the button sits with the block (top-right via CSS)');
 }
 
+{ // The primary flow: one action, truthful progress, retry and reboot guidance.
+  const props = { progress: null, ready: false, resume: false, disabled: false, needsConsent: false, consented: false, onConsent() {}, onStart() {}, onCancel() {} };
+  const states = {
+    idle: props,
+    download: { ...props, progress: { runId: 'test', phase: 'running', title: 'Download Ubuntu from Canonical', completed: 3, total: 6, fraction: 0.1, bytesReceived: 104857600, totalBytes: 400 * 1048576 } },
+    installing: { ...props, progress: { runId: 'test', phase: 'running', title: 'Installing Docker Engine', completed: 4, total: 6 } },
+    restart: { ...props, progress: { runId: 'test', phase: 'paused', title: 'Restart your computer, then resume setup', completed: 2, total: 6 } },
+    error: { ...props, progress: { runId: 'test', phase: 'error', title: 'The download stopped. Check your connection and resume setup.', completed: 3, total: 6 } },
+    ready: { ...props, ready: true, progress: { runId: 'test', phase: 'ready', title: 'Sandbox runtime installed and checked', completed: 6, total: 6 } },
+  };
+  const output = path.resolve('scratch/captures/sandbox-setup');
+  fs.mkdirSync(output, { recursive: true });
+  const css = ['tokens.css', 'app.css', 'appearance.css'].map(name => fs.readFileSync(path.join('src/renderer/styles', name), 'utf8')).join('\n');
+  for (const [name, state] of Object.entries(states)) {
+    const html = render(h(ui.SandboxSetupCard, state));
+    if (name === 'idle') { assert.match(html, /Download and install/); assert.equal((html.match(/<button/g) ?? []).length, 1); }
+    if (name === 'download') { assert.match(html, /100.0 MB of 400.0 MB/); assert.match(html, /aria-label="Current setup step" max="1" value="0.25"/); assert.match(html, /Cancel setup/); }
+    if (name === 'installing') assert.match(html, /aria-label="Current setup step" max="1"><\/progress>/, 'unmeasurable work stays indeterminate');
+    if (name === 'restart' || name === 'error') assert.match(html, /Resume setup/);
+    if (name === 'ready') assert.match(html, /Check installation/);
+    fs.writeFileSync(path.join(output, `${name}.html`), `<!doctype html><html><head><meta charset="utf-8"><style>${css}\nbody{padding:32px}main{max-width:620px;margin:0 auto}</style></head><body><main><h2>Computer</h2><h3 class="settings-section__title">Agent sandbox</h3>${html}<details class="sandbox-details"><summary>Details and advanced setup</summary></details></main></body></html>`);
+  }
+  assert.match(render(h(ui.SandboxSetupCard, { ...props, needsConsent: true })), /disabled=""/, 'Docker group consent is explicit');
+}
 cleanup();
 console.log('PASS: sandbox panel UI. Copy button: copied → check for 1.5 s → copy, repeated clicks, unmount, rejected/missing/throwing clipboard. Status icons (circle-check, circle-x, circle-alert), Install (download) and Copy (copy/check/circle-alert) render as plain Lucide icons with tooltips and accessible names, no pills or tiles.');
