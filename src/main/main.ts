@@ -175,7 +175,10 @@ function registerIpc() {
   handle('interrupt', id => coordinator.interrupt(id));
   handle('resetSession', id => coordinator.resetSession(id));
   handle('startTask', (...args) => coordinator.startTask(...args as Parameters<Coordinator['startTask']>));
-  handle('setTaskProject', (botId, projectId) => coordinator.setTaskProject(botId, projectId));
+  handle('setTaskProject', (botId, projectId, mode) => coordinator.setTaskProject(botId, projectId, mode));
+  handle('taskWorkspaceChanges', botId => coordinator.taskWorkspaceChanges(botId));
+  handle('mergeTaskWorkspace', botId => coordinator.mergeTaskWorkspace(botId));
+  handle('discardTaskWorkspace', botId => coordinator.discardTaskWorkspace(botId));
   handle('switchTask', (...args) => coordinator.switchTask(...args as Parameters<Coordinator['switchTask']>));
   handle('saveTaskContext', (...args) => coordinator.saveTaskContext(...args as Parameters<Coordinator['saveTaskContext']>));
   handle('handoffTask', (fromBotId, toBotId, input) => coordinator.userHandoffTask(fromBotId, toBotId, input));

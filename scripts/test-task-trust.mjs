@@ -68,14 +68,14 @@ const calls = [
 try {
   // Binding needs valid, user-given trust on a local project.
   const auto = agent('AutoAgent', 'auto');
-  assert.throws(() => c.setTaskProject(auto.id, project.id), /Trust the Trusted folder first/);
+  await assert.rejects(c.setTaskProject(auto.id, project.id), /Trust the Trusted folder first/);
   await c.projectTrust.confirm(project.id);
-  assert.throws(() => c.setTaskProject(auto.id, 'missing'), /Project not found/);
+  await assert.rejects(c.setTaskProject(auto.id, 'missing'), /Project not found/);
 
   // A plain user task gets nothing from trust until the user binds it.
   let ctx = await capture(auto);
   assert.equal(ctx.projectReadAllowed(file), false, 'unbound task does not use project trust');
-  c.setTaskProject(auto.id, project.id);
+  await c.setTaskProject(auto.id, project.id);
   assert.equal(task(auto).trustedProjectId, project.id);
   assert.match(c.state.messages[auto.id].at(-1).text, /works in the trusted Trusted folder/);
   ctx = await capture(auto);
@@ -85,7 +85,7 @@ try {
 
   // Standard: reads are free, edits and commands ask; the instructions no longer tell the agent to ask itself.
   const standard = agent('StandardAgent', 'standard');
-  c.setTaskProject(standard.id, project.id);
+  await c.setTaskProject(standard.id, project.id);
   ctx = await capture(standard);
   assert.doesNotMatch(ctx.bot.instructions, /Ask before/);
   assert.match(ctx.bot.instructions, /Relay asks the user for you/);
@@ -93,7 +93,7 @@ try {
 
   // Read-only stays read-only.
   const reader = agent('Reader', 'read-only');
-  c.setTaskProject(reader.id, project.id);
+  await c.setTaskProject(reader.id, project.id);
   ctx = await capture(reader);
   const ro = await decisions(ctx, calls);
   assert.equal(ro.read, 'allow');
@@ -109,13 +109,13 @@ try {
   c.startTask(auto.id, false);
   assert.equal(task(auto).trustedProjectId, project.id, 'new task keeps the project');
   assert.equal(c.trustedProjectRead(auto, file), true);
-  c.setTaskProject(auto.id, null);
+  await c.setTaskProject(auto.id, null);
   assert.equal(c.trustedProjectRead(auto, file), false, 'clearing the binding ends access');
-  c.setTaskProject(auto.id, project.id);
+  await c.setTaskProject(auto.id, project.id);
 
   // Busy agents cannot be rebound.
   c.runs.set(auto.id, { id: 'busy', taskSessionId: task(auto).id, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map() });
-  assert.throws(() => c.setTaskProject(auto.id, null), /Stop this agent/);
+  await assert.rejects(c.setTaskProject(auto.id, null), /Stop this agent/);
   c.runs.delete(auto.id);
 
   // Revocation stops a running bound task, even with no ticket.
@@ -125,14 +125,14 @@ try {
   assert.equal(run.abort.signal.aborted, true, 'revocation aborts bound runs');
   c.runs.delete(auto.id);
   assert.equal(c.trustedProjectRead(auto, file), false);
-  assert.throws(() => c.setTaskProject(standard.id, project.id), /Trust the Trusted folder first/);
+  await assert.rejects(c.setTaskProject(standard.id, project.id), /Trust the Trusted folder first/);
   await c.projectTrust.confirm(project.id);
   assert.equal(c.trustedProjectRead(auto, file), true, 'renewed trust applies to the still-bound task');
 
   // Peer runs: Auto sender -> Auto receiver keeps Auto; the receiver keeps its private workspace and gets the
   // project only when the sender's folders include it.
   const receiver = agent('Receiver', 'auto');
-  c.setTaskProject(receiver.id, project.id);
+  await c.setTaskProject(receiver.id, project.id);
   const peer = (from, to) => {
     const ceiling = { permissions: c.executionBot(from).permissions, folders: c.writableFolders(from), connections: [] };
     c.runs.set(to.id, { id: 'p', taskSessionId: task(to).id, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(), ceiling });

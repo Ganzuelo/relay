@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message, SkillInfo, WorkContract } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message, SkillInfo, TaskWorkspaceChanges, WorkContract } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
@@ -628,8 +628,12 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
   const busy = bot.status === 'working' || bot.status === 'waiting';
   // Local projects the user trusted; the main process re-validates trust when binding and on every use.
   const trustedProjects = projects.filter(p => !p.location && p.folderTrust);
-  const taskProject = projects.find(p => p.id === bot.sessions?.find(s => s.id === bot.activeSessionId)?.trustedProjectId);
-  const setTaskProject = (projectId: string | null) => { setError(''); api().setTaskProject(bot.id, projectId).catch(e => setError(ipcError(e))); };
+  const taskSession = bot.sessions?.find(s => s.id === bot.activeSessionId);
+  const taskProject = projects.find(p => p.id === taskSession?.trustedProjectId);
+  const worktreeMode = taskSession?.workspaceMode === 'worktree';
+  const worktree = worktreeMode && taskSession?.workspace?.mode === 'git-worktree' ? taskSession.workspace : undefined;
+  const [reviewing, setReviewing] = useState(false);
+  const setTaskProject = (projectId: string | null, mode: 'shared' | 'worktree' = 'shared') => { setError(''); api().setTaskProject(bot.id, projectId, mode).catch(e => setError(ipcError(e))); };
 
   const addFiles = async (incoming: File[]) => {
     if (!incoming.length || importPending.current) return;
@@ -871,7 +875,11 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
       {error && <p role="alert" className="skills-tab__error">{error}</p>}
       {notice && <p role="status" className="attachment-status">{notice}</p>}
       {taskProject && <div className="task-project" role="status">
-        <span className="chip" title={taskProject.folderTrust?.root ?? taskProject.path}><Icon name="folder" size={12} />{taskProject.name}{taskProject.folderTrust ? ' · trusted' : ' · not trusted'}</span>
+        <span className="chip" title={worktree?.worktreePath ?? taskProject.folderTrust?.root ?? taskProject.path}>
+          <Icon name={worktreeMode ? 'git-branch' : 'folder'} size={12} />{taskProject.name}{taskProject.folderTrust ? ' · trusted' : ' · not trusted'}
+          {worktreeMode && (worktree ? ` · worktree ${worktree.branch?.replace('relay/task/', '').slice(0, 7)}` : ' · worktree on next run')}
+        </span>
+        {worktree && <button className="text-button task-project__review" onClick={() => setReviewing(true)}>Review changes</button>}
         <button className="icon-button icon-button--ghost task-project__remove" disabled={busy} aria-label={`Stop working in ${taskProject.name} for this task`} title="Stop working in this project for this task" onClick={() => setTaskProject(null)}><Icon name="close" size={12} /></button>
       </div>}
       {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
@@ -946,15 +954,72 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
         </div>
       </div>
       </div>
+      {reviewing && worktree && <WorktreeDialog bot={bot} busy={busy} onClose={() => setReviewing(false)} />}
       {menu && (
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
           { icon: 'paperclip', label: 'Attach files', disabled: importing, onSelect: () => picker.current?.click() },
           { icon: 'pencil-square', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
-          ...trustedProjects.filter(p => p.id !== taskProject?.id).map(p => ({ icon: 'folder' as const, label: `Work in ${p.name}`, disabled: busy, onSelect: () => setTaskProject(p.id) })),
+          ...trustedProjects.flatMap(p => [
+            ...(p.id !== taskProject?.id || worktreeMode ? [{ icon: 'folder' as const, label: `Work in ${p.name}`, disabled: busy || !!worktree, onSelect: () => setTaskProject(p.id) }] : []),
+            ...(p.id !== taskProject?.id || !worktreeMode ? [{ icon: 'git-branch' as const, label: `Work in a ${p.name} worktree`, disabled: busy || !!worktree, onSelect: () => setTaskProject(p.id, 'worktree') }] : []),
+          ]),
           ...(onStartHandoff ? [{ icon: 'arrow-left-right' as const, label: 'Hand off task to…', onSelect: onStartHandoff }] : []),
         ]} />
       )}
     </div>
+  );
+}
+
+/** A task worktree's changes since its base commit, with merge and discard. Only the user merges. */
+function WorktreeDialog({ bot, busy, onClose }: { bot: Bot; busy: boolean; onClose(): void }) {
+  const [changes, setChanges] = useState<TaskWorkspaceChanges | null>(null);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState<'merge' | 'discard' | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api().taskWorkspaceChanges(bot.id).then(c => { if (live) setChanges(c); }, e => { if (live) setError(ipcError(e)); });
+    return () => { live = false; };
+  }, [bot.id]);
+  const act = async (kind: 'merge' | 'discard') => {
+    setPending(kind); setError('');
+    try { await (kind === 'merge' ? api().mergeTaskWorkspace(bot.id) : api().discardTaskWorkspace(bot.id)); onClose(); }
+    catch (e) { setError(ipcError(e)); setPending(null); setConfirmDiscard(false); }
+  };
+  const total = changes ? changes.files.length + changes.untracked.length : 0;
+  return (
+    <Modal className="role-dialog worktree-dialog" ariaLabel="Review task worktree" onClose={onClose}>
+      <div className="role-dialog__content">
+        <div className="role-dialog__head">
+          <h2>Review {bot.name}’s worktree</h2>
+          <button className="icon-button icon-button--ghost" aria-label="Close worktree review" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        {!changes && !error && <p className="role-dialog__note" role="status">Loading changes…</p>}
+        {changes && <div className="role-editor__scroll">
+          <p className="role-dialog__note">
+            Branch <code>{changes.branch}</code> from <code>{changes.baseCommit.slice(0, 7)}</code>, at <code>{changes.worktreePath}</code>.{' '}
+            {total ? `${total} file${total === 1 ? '' : 's'} changed` : 'No changes yet'}{changes.commits ? `, ${changes.commits} commit${changes.commits === 1 ? '' : 's'}` : ''}.
+            {changes.untracked.length ? ' Merging commits any uncommitted changes first.' : ''}
+          </p>
+          {!!total && <ul className="worktree-files" aria-label="Changed files">
+            {changes.files.map(f => <li key={f.path}><span className="worktree-files__status">{f.status}</span><code>{f.path}</code></li>)}
+            {changes.untracked.map(f => <li key={f}><span className="worktree-files__status">new</span><code>{f}</code></li>)}
+          </ul>}
+          {changes.diff && <pre className="worktree-diff" tabIndex={0} aria-label="Diff">{changes.diff}{changes.diffTruncated ? '\n… diff truncated' : ''}</pre>}
+        </div>}
+        {busy && <p className="role-dialog__note">Stop {bot.name} or wait for it to finish before merging or discarding.</p>}
+        {error && <p className="skills-tab__error" role="alert">{error}</p>}
+        <div className="role-dialog__actions">
+          <button type="button" className={'pill-button' + (confirmDiscard ? ' pill-button--danger' : '')} disabled={busy || !!pending || !changes}
+            onClick={() => confirmDiscard ? void act('discard') : setConfirmDiscard(true)}>
+            {pending === 'discard' ? 'Discarding…' : confirmDiscard ? 'Discard changes for good' : 'Discard'}
+          </button>
+          <button type="button" className="pill-button pill-button--primary" disabled={busy || !!pending || !changes} onClick={() => void act('merge')}>
+            {pending === 'merge' ? 'Merging…' : 'Merge into project'}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

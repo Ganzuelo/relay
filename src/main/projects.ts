@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace } from '../shared/types';
+import type { AppState, GitBranch, GitChange, GitCommit, Project, ProjectDoc, ProjectGit, ProjectInfo, ProjectInput, ProjectPatch, ProjectWorkspace, TaskWorkspaceChanges } from '../shared/types';
 import { isAvatarColor, LEGACY_PROJECT_TINTS } from '../shared/types';
 import { parseRepository, validateRepository } from '../shared/repository';
 import { validateDeploymentLinks } from '../shared/deployments';
@@ -57,12 +57,12 @@ export function foldersOverlap(a: string, b: string): boolean {
   return folderContains(a, b) || folderContains(b, a);
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+async function git(cwd: string, args: string[], maxBuffer = 2 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG)/i.test(key)) delete env[key];
     // Preparing a workspace must not execute repository/global checkout hooks.
-    execFile('git', ['-c', `core.hooksPath=${os.devNull}`, '-C', cwd, ...args], { env, windowsHide: true, timeout: 30000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
+    execFile('git', ['-c', `core.hooksPath=${os.devNull}`, '-C', cwd, ...args], { env, windowsHide: true, timeout: 30000, maxBuffer, encoding: 'utf8' }, (error, stdout, stderr) => {
       if (/detected dubious ownership/i.test(stderr)) { reject(new Error(UNTRUSTED_REPOSITORY)); return; }
       if (error) { reject(Object.assign(new Error(stderr.trim() || error.message), { code: error.code })); return; }
       resolve(stdout.trim());
@@ -71,6 +71,9 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 /** Git refuses repositories another account owns, which includes most on network drives, until the user trusts them. */
+/** The longest diff a worktree review shows; the file list stays complete. */
+const MAX_REVIEW_DIFF = 400_000;
+
 export const UNTRUSTED_REPOSITORY = 'Git doesn’t trust this repository folder because another account owns it, which is usual on a network drive.';
 
 /** Adds the repository at `folder` to the user's global safe.directory list, using the exact entry Git asks for. */
@@ -757,5 +760,68 @@ export class ProjectService {
     try { canonicalFolder(workspace.executionPath); }
     catch { throw new Error(`The selected project subfolder is absent from the committed snapshot. Workspace retained at ${workspace.worktreePath}.`); }
     return workspace;
+  }
+
+  /** A recorded task worktree, re-validated against the project before any review, merge or removal touches it. */
+  private async checkedWorktree(workspace: ProjectWorkspace): Promise<Required<Pick<ProjectWorkspace, 'worktreePath' | 'branch' | 'baseCommit' | 'repositoryRoot'>>> {
+    if (workspace.mode !== 'git-worktree') throw new Error('This task has no worktree.');
+    const checked = await this.prepare(workspace.projectId, `check:${workspace.id}`, false, workspace);
+    return { worktreePath: checked.worktreePath!, branch: checked.branch!, baseCommit: checked.baseCommit!, repositoryRoot: checked.repositoryRoot! };
+  }
+
+  /** What the task changed since its base commit: committed and uncommitted tracked changes, plus new files. */
+  async worktreeChanges(workspace: ProjectWorkspace): Promise<TaskWorkspaceChanges> {
+    const { worktreePath, branch, baseCommit } = await this.checkedWorktree(workspace);
+    const commits = Number(await git(worktreePath, ['rev-list', '--count', `${baseCommit}..HEAD`]));
+    const files = (await git(worktreePath, ['diff', '--name-status', '--no-renames', baseCommit])).split('\n').filter(Boolean)
+      .map(line => { const [status, ...rest] = line.split('\t'); return { status, path: rest.join('\t') }; });
+    const untracked = (await git(worktreePath, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
+    const full = await git(worktreePath, ['diff', '--no-color', '--no-renames', baseCommit], 32 * 1024 * 1024);
+    return { branch, baseCommit, worktreePath, commits, files, untracked, diff: full.slice(0, MAX_REVIEW_DIFF), diffTruncated: full.length > MAX_REVIEW_DIFF };
+  }
+
+  /**
+   * Commits pending worktree changes on the task branch, merges the branch into whatever the project checkout has
+   * checked out, then removes the worktree. Git refuses to overwrite the user's own uncommitted changes; a conflicted
+   * merge is aborted so the checkout is left as it was.
+   */
+  async mergeWorktree(workspace: ProjectWorkspace, title: string): Promise<{ commits: number; target: string }> {
+    const { worktreePath, branch, repositoryRoot } = await this.checkedWorktree(workspace);
+    const target = await git(repositoryRoot, ['symbolic-ref', '--short', 'HEAD'])
+      .catch(() => { throw new Error('The project checkout is not on a branch. Check out a branch before merging.'); });
+    if (await git(worktreePath, ['status', '--porcelain=v1', '--untracked-files=normal'])) {
+      await git(worktreePath, ['add', '-A']);
+      await git(worktreePath, ['commit', '-m', title.trim().slice(0, 200) || 'Task changes']);
+    }
+    const commits = Number(await git(repositoryRoot, ['rev-list', '--count', `HEAD..${branch}`]));
+    if (commits > 0) {
+      try {
+        await git(repositoryRoot, ['merge', '--no-ff', '-m', `Merge ${branch}: ${title.trim().slice(0, 150) || 'task changes'}`, branch]);
+      } catch (error) {
+        const conflicted = await git(repositoryRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false);
+        if (conflicted) {
+          await git(repositoryRoot, ['merge', '--abort']);
+          throw new Error(`Merging ${branch} into ${target} conflicts, so nothing was merged. Ask the agent to bring its branch up to date with ${target}, or merge it yourself.`);
+        }
+        throw new Error(`Couldn't merge ${branch} into ${target}: ${(error as Error).message}`);
+      }
+    }
+    await this.removeWorktree(workspace);
+    return { commits, target };
+  }
+
+  /** Deletes a task's worktree folder and branch. Only ever touches Relay's own workspace store. */
+  async removeWorktree(workspace: ProjectWorkspace): Promise<void> {
+    if (workspace.mode !== 'git-worktree' || !workspace.repositoryRoot || !workspace.worktreePath || !/^[a-f0-9]{32}$/.test(workspace.id)
+      || workspace.branch !== `relay/task/${workspace.id}`) throw new Error('The saved worktree identity is invalid.');
+    const store = futureFolder(this.host.workspaceRoot);
+    if (identity(path.dirname(path.resolve(workspace.worktreePath))) !== identity(store) || path.basename(workspace.worktreePath) !== workspace.id) {
+      throw new Error('The saved worktree is outside Relay’s workspace folder; remove it yourself.');
+    }
+    if (fs.existsSync(workspace.worktreePath)) await git(workspace.repositoryRoot, ['worktree', 'remove', '--force', workspace.worktreePath]);
+    else await git(workspace.repositoryRoot, ['worktree', 'prune']);
+    if (await git(workspace.repositoryRoot, ['rev-parse', '-q', '--verify', `refs/heads/${workspace.branch}`]).then(() => true, () => false)) {
+      await git(workspace.repositoryRoot, ['branch', '-D', workspace.branch]);
+    }
   }
 }

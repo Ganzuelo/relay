@@ -14,6 +14,8 @@ Choose **Work in <project>** from the composer's + menu to bind the current task
 
 Runs started by another agent are capped by the sender's mode and writable folders. The recipient keeps its own private Relay workspace. It gets the project folder only when the sender's folders include it. Previously every peer-started run fell back from Auto to Standard, because the sender's folders never contained the recipient's workspace. A chosen working folder (`cwd`) outside the sender's folders still falls back to Standard.
 
+A bound task can instead work in its own Git worktree; see [task-worktrees.md](task-worktrees.md).
+
 Standard instructions now say that Relay asks the user before each edit or command. The old "Ask before commands and edits" wording led runtimes to request escalation, and to ask in chat, for reads. `list_work`, `list_tickets` and `report_work` no longer prompt in Claude Code. `review_work`, `manage_ticket` and `set_task_contract` still ask in Standard. Regressions: `scripts/test-task-trust.mjs`.
 
 Use **Revoke trust** in Folder access. Revocation requests cancellation of affected active runtimes/tools and invalidates collaboration provenance, including original ticket provenance after transfer. Future, queued and resumed work must consult current trust. Trust is never copied into durable task folder grants. Already-started operations may finish; cancellation is not OS-level revocation of open handles or a guarantee that every spawned descendant is killed. Renew the authorized task from the user after cancellation.

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleDecision, RoleInput, RoleTemplate, RelayNotification, RuntimeKind, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
-import type { Project, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
+import type { Project, ProjectWorkspace, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES, ticketClosed } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
@@ -37,7 +37,7 @@ import { setupInstructions, setupKickoff } from './setup';
 import { MemoryStore } from './memory';
 import { accentHex, previewHtml, UI_INSTRUCTIONS, validateForm, validateTable, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
-import { ProjectService } from './projects';
+import { ProjectService, projectLocation } from './projects';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
 import { realFolderPath } from './paths';
 import { resolveAttachments } from './attachments';
@@ -119,6 +119,8 @@ export class Coordinator implements AgentToolHost {
   private openAIProbes = 0;
   state: AppState = loadState();
   private runs = new Map<string, ActiveRun>();
+  /** Task sessions whose worktree is being merged or removed; runs and handoffs wait for it. */
+  private worktreeBusy = new Set<string>();
   /** Messages from other agents (recipient copies), waiting for the recipient to be free. Delivered together in one turn. */
   private inbox: { to: string; messageId: string }[] = [];
   /** Asynchronous task handoffs waiting for the receiving agent to become idle. */
@@ -247,7 +249,8 @@ export class Coordinator implements AgentToolHost {
     if (!ceiling) return bot;
     let permissions = lesserPermission(bot.permissions, ceiling.permissions);
     // Relay's private workspace never widens the sender's authority; a chosen folder (bot.cwd) must sit inside the ceiling.
-    if (permissions === 'auto' && bot.cwd && !ceiling.folders.some(f => insideFolder(f, bot.cwd!))) permissions = 'standard';
+    const chosen = this.chosenFolder(bot);
+    if (permissions === 'auto' && chosen && !ceiling.folders.some(f => insideFolder(f, chosen))) permissions = 'standard';
     return { ...bot, permissions, mcpConnectionIds: (bot.mcpConnectionIds ?? []).filter(id => ceiling.connections.includes(id)), appGrants: {} };
   }
 
@@ -595,10 +598,23 @@ export class Coordinator implements AgentToolHost {
    * never in the process's working directory, which is Relay's own install/source folder.
    */
   private workingFolder(bot: Bot): string {
+    const worktree = this.taskWorktree(bot);
+    if (worktree) return worktree.executionPath;
     if (bot.cwd) return bot.cwd;
     const dir = path.join(app.getPath('userData'), 'relay', 'workspaces', bot.id);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
+  }
+
+  /** The active task's own Git worktree, once its first run has created it. */
+  private taskWorktree(bot: Bot): ProjectWorkspace | undefined {
+    const session = bot.sessions?.find(s => s.id === bot.activeSessionId);
+    return session?.workspaceMode === 'worktree' && session.workspace?.mode === 'git-worktree' ? session.workspace : undefined;
+  }
+
+  /** A folder the user chose for the agent, as opposed to Relay-owned ones (its private workspace or a task worktree). */
+  private chosenFolder(bot: Bot): string | undefined {
+    return this.taskWorktree(bot) ? undefined : bot.cwd || undefined;
   }
 
   private trustedTaskProject(bot: Bot): Project | undefined {
@@ -618,31 +634,41 @@ export class Coordinator implements AgentToolHost {
   private trustedProjectRead(bot: Bot, target: string): boolean {
     const project = this.trustedTaskProject(bot);
     return !!project && projectTrustContains(project, project.folderTrust, target)
-      && this.writableFolders(bot).some(root => insideFolder(root, target));
+      && this.writableFolders(bot, true).some(root => insideFolder(root, target));
   }
 
-  /** Where Auto may change files without asking: the working folder plus folders the user allowed for the current task. */
-  private writableFolders(bot: Bot): string[] {
+  /**
+   * Where Auto may change files without asking: the working folder plus folders the user allowed for the current task.
+   * A worktree task changes only its own copy; the shared checkout stays readable (`forRead`) but not writable.
+   */
+  private writableFolders(bot: Bot, forRead = false): string[] {
+    const session = activeSession(bot);
     const project = this.trustedTaskProject(bot);
-    const folders = [this.workingFolder(bot), ...(activeSession(bot).folders ?? []), ...(project ? [project.folderTrust!.root] : [])];
+    const shared = project && (forRead || session.workspaceMode !== 'worktree') ? [project.folderTrust!.root] : [];
+    const folders = [this.workingFolder(bot), ...(session.folders ?? []), ...shared];
     const run = this.runs.get(bot.id);
     const grant = run?.collaboration;
     const ceiling = run?.ceiling ?? grant;
     if (!ceiling) return folders;
     if (grant && !this.collaboration.valid(grant)) return [];
     // The receiver keeps its own private workspace; everything else must already be within the sender's folders.
-    const own = bot.cwd ? undefined : this.workingFolder(bot);
+    const own = this.chosenFolder(bot) ? undefined : this.workingFolder(bot);
     return folders.filter(f => f === own || ceiling.folders.some(root => insideFolder(root, f)));
   }
 
-  /** User-only (renderer IPC): choose the trusted local project the current task works in, or clear it with null. */
-  setTaskProject(botId: string, projectId: string | null) {
+  /**
+   * User-only (renderer IPC): choose the trusted local project the current task works in, or clear it with null.
+   * 'worktree' gives the task its own Git worktree of the project, created from the current commit on its next run.
+   */
+  async setTaskProject(botId: string, projectId: string | null, mode: 'shared' | 'worktree' = 'shared') {
     const bot = this.idle(botId);
     const session = activeSession(bot);
+    if (this.taskWorktree(bot) && (projectId !== session.trustedProjectId || mode !== 'worktree')) throw new Error('Merge or discard this task’s worktree first.');
     if (projectId === null) {
       if (!session.trustedProjectId) return;
       const name = this.state.projects.find(p => p.id === session.trustedProjectId)?.name ?? 'the project';
       delete session.trustedProjectId;
+      delete session.workspaceMode;
       this.revokeCollaboration(botId, session.id);
       this.putBot(bot);
       this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: `This task no longer works in the ${name} folder.` });
@@ -652,12 +678,87 @@ export class Coordinator implements AgentToolHost {
     if (!project) throw new Error('Project not found.');
     if (project.location) throw new Error(`${project.name} is on another computer. Only local project folders can be trusted.`);
     if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`Trust the ${project.name} folder first, from the project's Folder access.`);
-    if (session.trustedProjectId === project.id) return;
+    if (session.trustedProjectId === project.id && (session.workspaceMode === 'worktree') === (mode === 'worktree')) return;
+    if (mode === 'worktree' && !(await projectLocation(project.path)).repositoryRoot) throw new Error(`${project.name} isn't a Git repository, so it can't have isolated worktrees. Use the shared folder instead.`);
+    if (this.runs.has(botId) || activeSession(bot) !== session) throw new Error('The task changed. Try again.');
     session.trustedProjectId = project.id;
+    if (mode === 'worktree') session.workspaceMode = 'worktree'; else delete session.workspaceMode;
     this.revokeCollaboration(botId, session.id);
     this.putBot(bot);
-    this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(),
-      text: `This task works in the trusted ${project.name} folder (${project.folderTrust!.root}). ${permissionInFolder(bot.permissions)}` });
+    this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: mode === 'worktree'
+      ? `This task works in its own Git worktree of the trusted ${project.name} folder, created from the current commit on its next run. Review and merge its changes from the worktree chip. ${permissionInFolder(bot.permissions)}`
+      : `This task works in the trusted ${project.name} folder (${project.folderTrust!.root}). ${permissionInFolder(bot.permissions)}` });
+  }
+
+  /** Creates (or re-validates) the active task's worktree before a run. Read-only agents read the shared checkout instead. */
+  private async prepareTaskWorktree(bot: Bot, session: TaskSession) {
+    if (this.worktreeBusy.has(session.id)) throw new Error('This task’s worktree is being merged or removed. Try again in a moment.');
+    const project = this.trustedTaskProject(bot);
+    if (!project || project.id !== session.trustedProjectId) throw new Error('This task works in a worktree of a project whose folder is no longer trusted. Trust the folder again, or remove the project from this task.');
+    if (bot.permissions === 'read-only') return;
+    const before = session.workspace?.mode === 'git-worktree' ? session.workspace : undefined;
+    // A fresh worktree gets a new identity, so one handed to another task (or merged and removed) never collides.
+    const workspace = await this.projects.prepare(project.id, before ? session.id : `${session.id}:${randomUUID()}`, false, before);
+    if (workspace.mode !== 'git-worktree') throw new Error(`${project.name} isn't a Git repository, so it can't have isolated worktrees. Use the shared folder instead.`);
+    if (activeSession(bot) !== session || session.workspaceMode !== 'worktree' || session.trustedProjectId !== project.id || this.runs.has(bot.id)) {
+      if (!before) await this.projects.removeWorktree(workspace).catch(() => {});
+      throw new Error('The task changed while its worktree was being prepared. Send the message again.');
+    }
+    if (before) return;
+    session.workspace = workspace;
+    // The runtime's saved conversation belongs to the old folder; continue from the task checkpoint instead.
+    bot.sessionRef = undefined;
+    delete session.sessionRef;
+    this.putBot(bot);
+    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', createdAt: Date.now(),
+      text: `Created a worktree for this task at ${workspace.worktreePath} on branch ${workspace.branch}, from ${workspace.baseCommit!.slice(0, 7)}.${workspace.sourceDirty ? ' Uncommitted changes in the project folder are not included.' : ''}` });
+  }
+
+  private idleWorktree(botId: string) {
+    const bot = this.idle(botId);
+    const session = activeSession(bot);
+    const workspace = this.taskWorktree(bot);
+    if (!workspace) throw new Error('This task has no worktree yet. It is created on the task’s next run.');
+    if (this.worktreeBusy.has(session.id)) throw new Error('This worktree is already being merged or removed.');
+    return { bot, session, workspace };
+  }
+
+  /** The task keeps its worktree mode; its next run starts a fresh worktree. */
+  private closeWorktree(bot: Bot, session: TaskSession, text: string) {
+    delete session.workspace;
+    bot.sessionRef = undefined;
+    delete session.sessionRef;
+    this.putBot(bot);
+    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', createdAt: Date.now(), text });
+    return text;
+  }
+
+  async taskWorkspaceChanges(botId: string) {
+    const workspace = this.taskWorktree(this.bot(botId));
+    if (!workspace) throw new Error('This task has no worktree yet. It is created on the task’s next run.');
+    return this.projects.worktreeChanges(workspace);
+  }
+
+  /** User-only (renderer IPC). Agents never merge their own work. */
+  async mergeTaskWorkspace(botId: string): Promise<string> {
+    const { bot, session, workspace } = this.idleWorktree(botId);
+    this.worktreeBusy.add(session.id);
+    try {
+      const { commits, target } = await this.projects.mergeWorktree(workspace, session.title);
+      return this.closeWorktree(bot, session, commits
+        ? `Merged ${commits} commit${commits === 1 ? '' : 's'} from ${workspace.branch} into ${target} and removed the worktree. The next run starts a fresh worktree from ${target}.`
+        : 'The worktree had no changes to merge, so it was removed. The next run starts a fresh worktree.');
+    } finally { this.worktreeBusy.delete(session.id); }
+  }
+
+  /** User-only (renderer IPC): drop the worktree and its branch without merging. */
+  async discardTaskWorkspace(botId: string): Promise<string> {
+    const { bot, session, workspace } = this.idleWorktree(botId);
+    this.worktreeBusy.add(session.id);
+    try {
+      await this.projects.removeWorktree(workspace);
+      return this.closeWorktree(bot, session, `Discarded the worktree and its branch ${workspace.branch}. The next run starts a fresh worktree.`);
+    } finally { this.worktreeBusy.delete(session.id); }
   }
 
   /** Lets the agent change files in `folder` for the rest of its current task; a new task starts without it. */
@@ -1140,6 +1241,7 @@ export class Coordinator implements AgentToolHost {
   startTask(botId: string, carryContext: boolean, reason?: string, announce = true) {
     const bot = this.idle(botId);
     const previous = activeSession(bot);
+    if (this.worktreeBusy.has(previous.id)) throw new Error('This task’s worktree is being merged or removed. Try again in a moment.');
     this.revokeCollaboration(botId, previous.id);
     const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === previous.id);
     const checkpoint = carryContext ? structuredClone(previous.checkpoint) : emptyCheckpoint();
@@ -1149,12 +1251,14 @@ export class Coordinator implements AgentToolHost {
     const engineChanged = carryContext && engineOf(previous.configuration) !== engineOf(configuration(bot, this.state));
     const session: TaskSession = { id: randomUUID(), title: carryContext ? previous.title : 'New task', createdAt: Date.now(),
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
-      projectId: previous.projectId, trustedProjectId: previous.trustedProjectId, workspace: carryContext ? previous.workspace : undefined,
+      projectId: previous.projectId, trustedProjectId: previous.trustedProjectId, workspaceMode: previous.workspaceMode, workspace: carryContext ? previous.workspace : undefined,
       // A continuation is the same work: ownership and the report owed to the delegating agent carry over.
       ...(carryContext && previous.contract ? { contract: structuredClone(previous.contract) } : {}),
       ...(carryContext && previous.requestedBy ? { requestedBy: previous.requestedBy } : {}),
       carryover: carryContext && !engineChanged ? recentExcerpts(history, bot.name) || previous.carryover : '' };
     if (session.requestedBy) delete previous.requestedBy;
+    // A continuation takes the worktree over; only one task may own it.
+    if (carryContext && session.workspace) delete previous.workspace;
     if (carryContext && session.contract?.progress) delete previous.contract!.progress;
     if (carryContext) for (const owner of this.state.bots) for (const task of owner.sessions ?? []) {
       if (task.contract?.coordinatorId === botId && task.contract.progress?.supervisorSessionId === previous.id) {
@@ -1560,6 +1664,7 @@ export class Coordinator implements AgentToolHost {
     }
     if (opts.initiation === 'user' && activeSession(bot).contract?.progress?.state === 'complete') this.startTask(botId, false, 'Previous assignment completed');
     const session = activeSession(bot);
+    if (session.workspaceMode === 'worktree') await this.prepareTaskWorktree(bot, session);
     if (delegation) { this.collaboration.delegate(delegation.source, bot, session); this.stopRevokedCollaboration(); }
     if (session.contract?.ticketId && !this.agentTickets().some(t => t.id === session.contract!.ticketId)) throw new Error('This task belongs to a private or removed ticket board.');
     const inheritedInitiation = ['peer', 'handoff', 'supervision', 'delegation'].includes(opts.initiation);
@@ -2424,12 +2529,15 @@ export class Coordinator implements AgentToolHost {
   private folderInstructions(bot: Bot): string {
     bot = this.executionBot(bot);
     const project = this.trustedTaskProject(bot);
-    if (bot.permissions !== 'auto') return project
+    const worktree = this.taskWorktree(bot);
+    const user = this.state.settings.userName || 'the user';
+    const isolated = worktree && project ? `This task works in its own Git worktree of ${project.name}: ${worktree.executionPath}, on branch ${worktree.branch}, started from commit ${worktree.baseCommit!.slice(0, 7)}. Make every change there, not in the shared checkout ${project.folderTrust!.root} (you may read it). Commit on your branch when a piece of work is done; never push, merge or switch branches. ${user} reviews and merges the branch. Dependencies such as node_modules are not copied into the worktree; install them there before building or testing.` : '';
+    if (bot.permissions !== 'auto') return [isolated, project
       ? `For this task, you may read files in the trusted project ${project.name} folder ${project.folderTrust!.root} without asking. Relay handles approval for edits and commands; read-only stays read-only. Trust is checked live and may be revoked.`
-      : '';
+      : ''].filter(Boolean).join(' ');
     const [own, ...extra] = this.writableFolders(bot);
-    return [`Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${this.state.settings.userName || 'the user'}.`,
-      'When a task\'s files are somewhere else (for example a repository the user or another agent names), call the Relay tool use_folder with that folder before you edit anything, so the user approves it once instead of every change.'].join(' ');
+    return [isolated, `Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${user}.`,
+      'When a task\'s files are somewhere else (for example a repository the user or another agent names), call the Relay tool use_folder with that folder before you edit anything, so the user approves it once instead of every change.'].filter(Boolean).join(' ');
   }
 
   /** Tells an agent who else is on the team and how @mentions and handoffs work. */
@@ -2798,6 +2906,7 @@ export class Coordinator implements AgentToolHost {
       parentId: fromSession.id,
       projectId: fromSession.projectId,
       trustedProjectId: fromSession.trustedProjectId,
+      ...(fromSession.workspaceMode === 'worktree' && to.permissions !== 'read-only' ? { workspaceMode: 'worktree' as const } : {}),
       configuration: configuration(to, this.state),
       checkpoint,
       carryover: recentExcerpts(fromHistory, from.name) || fromSession.carryover || '',
@@ -2805,6 +2914,12 @@ export class Coordinator implements AgentToolHost {
       ...(contract ? { contract } : {}),
     };
     if (contract) contract.progress = newProgress(randomUUID(), 'queued', contract.coordinatorId === from.id ? fromSession.id : this.state.bots.find(b => b.id === contract.coordinatorId)?.activeSessionId);
+    // The recipient continues the same work, so the worktree (and its branch) moves with it.
+    if (session.workspaceMode === 'worktree' && fromSession.workspace?.mode === 'git-worktree' && !this.worktreeBusy.has(fromSession.id)) {
+      session.workspace = fromSession.workspace;
+      delete fromSession.workspace;
+      this.putBot(from);
+    }
     to.sessions!.push(session);
     const isBusy = this.runs.has(to.id);
     // The handoff is an agent message whose card carries the checkpoint; the recipient's copy opens its new task.

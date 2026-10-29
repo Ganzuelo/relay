@@ -282,6 +282,8 @@ export interface TaskSession {
   projectId?: string;
   /** A trusted local project the user chose for this task. Its folder trust applies only while that trust stays valid. */
   trustedProjectId?: string;
+  /** 'worktree': the task works in its own Git worktree of the trusted project (created on its first run) instead of the shared checkout. */
+  workspaceMode?: 'worktree';
   workspace?: ProjectWorkspace;
   /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
   folders?: string[];
@@ -437,6 +439,20 @@ export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'ins
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
 export interface ProjectInfo extends Project { folderMissing: boolean; folderTrustValid: boolean }
+/** What a task's worktree changed relative to the commit it started from, for review before merging. */
+export interface TaskWorkspaceChanges {
+  branch: string;
+  baseCommit: string;
+  worktreePath: string;
+  /** Commits on the task branch since the base. */
+  commits: number;
+  /** Tracked files that differ from the base, committed or not. */
+  files: { status: string; path: string }[];
+  /** New files the agent hasn't committed; merging commits them. */
+  untracked: string[];
+  diff: string;
+  diffTruncated: boolean;
+}
 export interface ProjectWorkspace {
   id: string;
   projectId: string;
@@ -993,7 +1009,12 @@ export interface RelayApi {
   resetSession(botId: string): Promise<void>;
   startTask(botId: string, carryContext: boolean): Promise<void>;
   /** User-only: binds the agent's current task to a trusted local project, or clears the binding with null. */
-  setTaskProject(botId: string, projectId: string | null): Promise<void>;
+  setTaskProject(botId: string, projectId: string | null, mode?: 'shared' | 'worktree'): Promise<void>;
+  taskWorkspaceChanges(botId: string): Promise<TaskWorkspaceChanges>;
+  /** Commits the worktree's pending changes, merges its branch into the project checkout, then removes the worktree. */
+  mergeTaskWorkspace(botId: string): Promise<string>;
+  /** Removes the task's worktree and branch without merging. */
+  discardTaskWorkspace(botId: string): Promise<string>;
   switchTask(botId: string, sessionId: string): Promise<void>;
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string): Promise<void>;
   handoffTask(fromBotId: string, toBotId: string, input?: Partial<TaskCheckpoint> & WorkContractInput & { message?: string; ticket?: string }): Promise<{ sessionId: string }>;
