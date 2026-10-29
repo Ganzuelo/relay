@@ -679,6 +679,24 @@ input.details__name, input.details__label { border-color: var(--sand-border-focu
 .new-chat .composer-wrap { margin-top: auto; }
 
 /* ---------- Motion ---------- */
+/* ---------- Tooltips (components/Tooltip.tsx), after shadcn's: an inverted bubble with a small rounded arrow, on `data-tooltip` elements. ---------- */
+.tooltip {
+  position: fixed; z-index: 1000; max-width: min(320px, calc(100vw - 16px)); width: max-content; padding: 6px 12px;
+  border-radius: 6px; background: var(--sand-bg-luminous); color: var(--sand-text-inverted);
+  font-size: 12px; line-height: 16px; font-weight: 400; text-align: center; text-wrap: balance; white-space: pre-line; overflow-wrap: anywhere;
+  pointer-events: none; user-select: none; -webkit-app-region: no-drag; app-region: no-drag;
+  animation: tooltip-in 0.15s var(--ease);
+}
+.tooltip__arrow {
+  position: absolute; width: 10px; height: 10px; margin-left: -5px; border-radius: 2px; background: inherit; transform: rotate(45deg);
+}
+.tooltip[data-side="top"] .tooltip__arrow { bottom: -4px; }
+.tooltip[data-side="bottom"] .tooltip__arrow { top: -4px; }
+.tooltip[data-side="top"] { --tooltip-from: translateY(4px) scale(0.95); }
+.tooltip[data-side="bottom"] { --tooltip-from: translateY(-4px) scale(0.95); }
+@keyframes tooltip-in { from { opacity: 0; transform: var(--tooltip-from); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .tooltip { animation-name: fade; } }
+
 @keyframes pop { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes spin { to { transform: rotate(360deg); } }

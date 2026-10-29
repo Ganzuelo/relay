@@ -144,11 +144,11 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
           </div>
         )}
         <div className="sidebar__actions">
-          <button className={'icon-button icon-button--ghost' + (adding ? ' is-active' : '')} aria-label="Add" title="Add" aria-haspopup="menu" aria-expanded={!!adding}
+          <button className={'icon-button icon-button--ghost' + (adding ? ' is-active' : '')} aria-label="Add" title="Add" data-tooltip aria-haspopup="menu" aria-expanded={!!adding}
             onClick={e => setAdding(adding ? null : e.currentTarget)}><Icon name="plus" size={18} /></button>
           <TicketsButton state={state} selected={ticketsSelected} onOpen={onOpenTickets} />
           <NotificationBell state={state} onOpenBot={onSelect} />
-          <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" onClick={onSearch}><Icon name="search" size={18} /></button>
+          <button className="icon-button icon-button--ghost" aria-label="Search" title="Search" data-tooltip onClick={onSearch}><Icon name="search" size={18} /></button>
         </div>
         <SidebarSection name="Agents" storageKey="relay.sidebar.agents.collapsed" action={
           <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="New agent" title="New agent" onClick={onNewAgent}><Icon name="plus" size={16} /></button>
@@ -290,7 +290,7 @@ function TicketsButton({ state, selected, onOpen }: { state: AppState; selected:
   const count = ticketsBadge(state);
   return (
     <button className={'icon-button icon-button--ghost notification-bell tickets-button' + (selected ? ' is-active' : '')} onClick={onOpen} aria-current={selected ? 'page' : undefined}
-      aria-label={count ? `Tickets, ${count} need${count === 1 ? 's' : ''} you` : 'Tickets'} title="Tickets">
+      aria-label={count ? `Tickets, ${count} need${count === 1 ? 's' : ''} you` : 'Tickets'} title="Tickets" data-tooltip>
       <Icon name="board" size={18} />
       {count > 0 && <span className="notification-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
     </button>

@@ -70,7 +70,7 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
   const botFor = (n: RelayNotification) => state.bots.find(b => b.id === n.botId);
   return <>
     <button ref={bell} className="icon-button icon-button--ghost notification-bell" aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
-      title="Notifications" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => { setOpen(value => !value); setSelectedId(null); setError(''); }}>
+      title="Notifications" data-tooltip aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => { setOpen(value => !value); setSelectedId(null); setError(''); }}>
       <Icon name="bell" size={18} />
       {unread > 0 && <span className="notification-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
     </button>
