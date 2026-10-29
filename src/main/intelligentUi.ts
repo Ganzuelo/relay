@@ -25,9 +25,9 @@ export const MAX_UI_BYTES = 150_000;
 
 export interface UiPayload { title: string; html: string; css?: string; js?: string; height?: number }
 
-/** Must run before app 'ready'. */
-export function registerUiScheme() {
-  protocol.registerSchemesAsPrivileged([{ scheme: UI_SCHEME, privileges: { standard: true, secure: true } }]);
+/** Must run before app 'ready'. Electron keeps only one registration, so other private schemes come along here. */
+export function registerUiScheme(...others: Electron.CustomScheme[]) {
+  protocol.registerSchemesAsPrivileged([{ scheme: UI_SCHEME, privileges: { standard: true, secure: true } }, ...others]);
 }
 
 // Bundled libraries widgets may load with <script src="relay-ui://lib/<name>">. No CDNs: widgets have no network.

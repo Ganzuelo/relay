@@ -530,7 +530,7 @@ export interface SetupProposal {
 /** What the user approved, after editing the proposal card. */
 export interface SetupApproval { role: string; instructions: string; skillKeys: string[] }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'peer' | 'memory' | 'question' | 'setup';
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'peer' | 'memory' | 'question' | 'setup' | 'audio';
 
 // ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
 
@@ -695,6 +695,8 @@ export interface Message {
   memory?: MemoryNote;
   question?: QuestionCard;
   setup?: SetupProposal;
+  /** role 'audio': generated audio from a connector, played from Relay's local copy. */
+  audio?: import('./audio').AudioCard;
 }
 
 export type MuseProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
@@ -959,6 +961,10 @@ export interface RelayApi {
   /** `mentions`: ids of agents @mentioned in the text; this agent asks them during its answer. */
   importAttachments(files: { name: string; bytes: Uint8Array }[]): Promise<Attachment[]>;
   attachmentPreview(id: string): Promise<string>;
+  /** Downloads a failed audio take again with this session's link; never asks the provider to generate. */
+  retryAudioTake(botId: string, messageId: string, takeId: string): Promise<void>;
+  /** Saves a copy of a ready audio take where the user chooses; false when they cancel. */
+  downloadAudioTake(botId: string, messageId: string, takeId: string): Promise<boolean>;
   sendPrompt(botId: string, text: string, mentions?: string[], attachmentIds?: string[]): Promise<void>;
   submitPrompt(botId: string, text: string, mentions?: string[], attachmentIds?: string[]): Promise<void>;
   queueCommand(botId: string, command: QueueCommand): Promise<void>;

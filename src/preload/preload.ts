@@ -11,6 +11,8 @@ const api: RelayApi = {
   downloadEnvironmentFile: call('downloadEnvironmentFile') as RelayApi['downloadEnvironmentFile'],
   importAttachments: call('importAttachments') as RelayApi['importAttachments'],
   attachmentPreview: call('attachmentPreview') as RelayApi['attachmentPreview'],
+  retryAudioTake: call('retryAudioTake') as RelayApi['retryAudioTake'],
+  downloadAudioTake: call('downloadAudioTake') as RelayApi['downloadAudioTake'],
   saveRoutine: call('saveRoutine') as RelayApi['saveRoutine'],
   setRoutineEnabled: call('setRoutineEnabled') as RelayApi['setRoutineEnabled'],
   deleteRoutine: call('deleteRoutine') as RelayApi['deleteRoutine'],

@@ -38,6 +38,7 @@ import { ProjectService } from './projects';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
 import { realFolderPath } from './paths';
 import { resolveAttachments } from './attachments';
+import { AudioService } from './audio';
 import type { Attachment } from '../shared/types';
 import { triggerLabel, validateRoutine } from '../shared/routines';
 import type { RoutineInput } from '../shared/types';
@@ -236,9 +237,17 @@ export class Coordinator implements AgentToolHost {
       return AbortSignal.any([run.abort.signal, run.toolAbort.signal]);
     },
     notice: (id, text) => this.putMessage({ id: randomUUID(), botId: id, role: 'event', text, createdAt: Date.now(), runId: this.runs.get(id)?.id }),
+    observeResult: (id, connection, tool, args, result) => this.audio.observe(id, connection, tool, args, result as Record<string, unknown>, randomUUID()),
+  });
+  /** Generated audio from connector results: inline cards with Relay's own saved copies. */
+  readonly audio = new AudioService({
+    messages: botId => this.state.messages[botId] ?? [],
+    putMessage: m => this.putMessage(m),
+    agentName: botId => this.state.bots.find(b => b.id === botId)?.name ?? 'the agent',
   });
   constructor() {
     try { this.state.memoryCount = this.memory.count(); } catch (e) { console.error('Relay memory is unavailable:', e); }
+    try { this.audio.recover(this.state.messages); } catch (e) { console.error('Audio card recovery failed:', e); }
   }
   closeMemory() { clearInterval(this.supervisionTimer); this.memoryStore?.close(); this.memoryStore = undefined; }
 

@@ -13,6 +13,7 @@ import { guardWidgetFrames, handleUiScheme, registerUiScheme } from './intellige
 import { attachContextMenu } from './contextMenu';
 import { closeCodexServers } from './adapters/codex';
 import { importAttachments, attachmentPreview } from './attachments';
+import { audioSchemePrivileges, handleAudioScheme } from './audio';
 import { registerEnvironmentFileIpc } from './sandbox/fileIpc';
 import { AgentEnvironments } from './sandbox/environments';
 import { SandboxService } from './sandbox/service';
@@ -45,7 +46,7 @@ function migrateFromGrokClone() {
   }
 }
 migrateFromGrokClone();
-registerUiScheme(); // must happen before 'ready'
+registerUiScheme(audioSchemePrivileges()); // must happen before 'ready'
 // Its own taskbar identity on Windows, so the taskbar shows Relay's icon instead of grouping it under electron.exe.
 const APP_ID = 'dev.relay.desktop';
 const ICON = path.join(__dirname, '../../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -160,6 +161,14 @@ function registerIpc() {
   // Events stream while the promise is pending; validation errors reach the composer.
   handle('importAttachments', importAttachments);
   handle('attachmentPreview', attachmentPreview);
+  handle('retryAudioTake', (botId, messageId, takeId) => coordinator.audio.retry(botId, messageId, takeId));
+  handle('downloadAudioTake', async (botId, messageId, takeId) => {
+    const file = coordinator.audio.file(botId, messageId, takeId);
+    const picked = await dialog.showSaveDialog(win!, { title: 'Download audio', defaultPath: file.name });
+    if (picked.canceled || !picked.filePath) return false;
+    fs.copyFileSync(file.path, picked.filePath);
+    return true;
+  });
   handle('sendPrompt', (id, text, mentions, attachments) => coordinator.sendPrompt(id, text, mentions, attachments));
   handle('submitPrompt', (id, text, mentions, attachments) => coordinator.submitPrompt(id, text, mentions, undefined, attachments));
   handle('queueCommand', (id, command) => coordinator.queueCommand(id, command));
@@ -334,6 +343,7 @@ function notify(botId: string, title: string, body: string, notificationId?: str
 app.whenReady().then(async () => {
   coordinator = new Coordinator();
   handleUiScheme(id => coordinator.findUiView(id), botId => coordinator.uiAccent(botId));
+  handleAudioScheme();
   const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui, coordinator, coordinator.memoryTools, coordinator.setupTools);
   await mcp.start();
   coordinator.setMcp(mcp);

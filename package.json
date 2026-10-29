@@ -10,6 +10,8 @@
     "test:ssh-ui": "node scripts/test-ssh-project-ui.mjs",
     "test:attachments": "node scripts/test-attachments.mjs",
     "test:attachments-ui": "node scripts/test-attachments-ui.cjs",
+    "test:audio": "node scripts/test-audio.mjs",
+    "test:audio-ui": "node scripts/test-audio-ui.cjs",
     "test:notifications": "node scripts/test-notifications.mjs",
     "test:notifications-ui": "node scripts/test-notifications-ui.cjs",
     "test:chatgpt": "node scripts/test-openai-auth.mjs && node scripts/test-chatgpt-transport.mjs && node scripts/test-codex-isolation.mjs && node scripts/test-chatgpt-sessions.mjs",

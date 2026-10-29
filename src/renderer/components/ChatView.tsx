@@ -10,6 +10,7 @@ import { ATTACH_USAGE, commandsFor, leadingCommandToken, parseSlashCommand, rank
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
 import { FormCardView, TableCardView } from './DataCards';
+import { AudioCardView } from './AudioCard';
 import { MemoryCard, MemoryEditor } from './Memory';
 import { Modal } from './Modal';
 import { approvalSummary, RequestPanel } from './RequestPanel';
@@ -251,6 +252,8 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       return m.question ? <AskCard message={m} bot={bot} messages={state.messages[bot.id] ?? []} /> : null;
     case 'setup':
       return m.setup ? <SetupProposalCard message={m} bot={bot} /> : null;
+    case 'audio':
+      return m.audio ? <AudioCardView message={m} bot={bot} /> : null;
   }
 }
 

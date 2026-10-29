@@ -30,6 +30,8 @@ interface Host {
   notice(agentId: string, text: string): void;
   /** Abort signal of the agent's active run (throws without one), used when no approval is needed. */
   runSignal(agentId: string): AbortSignal;
+  /** Sees each successful (redacted) result after the approved call ran, e.g. to show audio inline; may return a note for the agent. */
+  observeResult?(agentId: string, connection: { id: string; name: string }, tool: string, args: Record<string, unknown>, result: CallToolResult): string | undefined;
 }
 interface Live { client: Client; close(): Promise<void> }
 export class ConnectionService {
@@ -350,7 +352,10 @@ export class ConnectionService {
       const { client } = await this.connect(id); signal.throwIfAborted();
       const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: 60000 });
       if (JSON.stringify(result).length > 1024 * 1024) return { isError: true, content: [{ type: 'text', text: 'Tool result exceeded 1 MB. Narrow the request. The call was already executed.' }] };
-      return this.redactData(result, secrets) as CallToolResult;
+      const safe = this.redactData(result, secrets) as CallToolResult;
+      let note: string | undefined;
+      try { note = this.host.observeResult?.(agentId, { id, name: c.name }, name, args, safe); } catch (e) { console.error('Tool result observer failed:', e); }
+      return note ? { ...safe, content: [...(safe.content ?? []), { type: 'text', text: note }] } : safe;
     } catch (e) { throw new Error(this.redact((e as Error).message, secrets).slice(0, 400) + ' The operation was not retried; check the service before repeating a write.'); }
   }
   private async disconnect(id: string) { const live = this.live.get(id); this.live.delete(id); await live?.close().catch(() => {}); }
