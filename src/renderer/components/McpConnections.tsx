@@ -165,7 +165,8 @@ function PresetSetup({ preset, connection, busy, perform, onSaved, onBack }: For
   const credentials = (): McpCredentials | null | undefined => {
     if (preset.auth !== 'token') return undefined;
     if (!token.trim()) return connection ? undefined : null;
-    return { headers: { [preset.token!.header]: (preset.token!.prefix ?? '') + token.trim() }, env: {} };
+    const secret = { [preset.token!.header]: (preset.token!.prefix ?? '') + token.trim() };
+    return preset.transport === 'stdio' ? { headers: {}, env: secret } : { headers: secret, env: {} };
   };
   const connect = () => perform(async () => {
     if (preset.auth === 'token' && !preset.token!.optional && !token.trim() && !connection?.hasCredentials) throw new Error(`Paste your ${preset.token!.label.toLowerCase()} first.`);

@@ -1,5 +1,6 @@
 // Suggested services shown in Connectors. Each opens the MCP editor pre-filled; the user only signs in or pastes a token.
-// OAuth entries were checked (2026-10-13) to advertise dynamic client registration, which Relay's browser sign-in needs.
+// OAuth entries were checked (2026-10-13) to advertise dynamic client registration; Relay's browser sign-in needs that
+// or a client-ID metadata document (see CLIENT_METADATA_URL in src/main/mcpOAuth.ts).
 // Services whose OAuth needs a pre-registered app (GitHub, Stripe) use a pasted token instead.
 
 export interface McpPreset {
@@ -13,7 +14,7 @@ export interface McpPreset {
   command?: string;
   args?: string[];
   auth: 'oauth' | 'token' | 'none';
-  /** `auth: 'token'`: how the pasted token is sent. */
+  /** `auth: 'token'`: how the pasted token is sent. `header` is the HTTP header, or the environment variable for stdio presets. */
   token?: { label: string; header: string; prefix?: string; help: string; optional?: boolean };
   docsUrl: string;
 }
@@ -55,4 +56,8 @@ export const MCP_PRESETS: McpPreset[] = [
     transport: 'http', url: 'https://docs.mcp.cloudflare.com/mcp', auth: 'none', docsUrl: 'https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/' },
   { id: 'playwright', name: 'Playwright', description: 'Browse and test web pages locally', mark: { text: 'P', bg: '#2ead33', fg: '#fff' },
     transport: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'], auth: 'none', docsUrl: 'https://github.com/microsoft/playwright-mcp' },
+  // No dynamic client registration; signs in with Relay's client-ID metadata document (checked 2026-10-28). The US host,
+  // not api.elevenlabs.io: that is the resource its OAuth metadata names, and the SDK rejects a mismatch.
+  { id: 'elevenlabs', name: 'ElevenLabs', description: 'Voices, speech and sound effects', mark: { text: 'XI', bg: '#000', fg: '#fff' },
+    transport: 'http', url: 'https://api.us.elevenlabs.io/v1/mcp', auth: 'oauth', docsUrl: 'https://github.com/elevenlabs/elevenlabs-mcp' },
 ];

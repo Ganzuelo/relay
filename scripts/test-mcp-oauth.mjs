@@ -115,9 +115,23 @@ try {
   await c.connections.remove(conn.id);
   assert.equal(readSecret(conn.id), undefined);
 
+  // A server without registration that accepts client-ID metadata documents gets Relay's document URL as the client ID,
+  // on whatever loopback port is free; the sign-ins above show servers without them still register.
+  fixture.behavior.metadataDocuments = true;
+  const registrationsBefore = fixture.stats.registrations;
+  const cimd = await c.connections.save({ name: 'Metadata client', transport: 'http', url: fixture.url, enabled: true, auth: 'oauth' });
+  await c.connections.signIn(cimd.id, browser);
+  const cimdUrl = new URL(opened.at(-1));
+  assert.equal(cimdUrl.searchParams.get('client_id'), 'https://relay.zpln.io/oauth/client-metadata.json');
+  assert.match(cimdUrl.searchParams.get('redirect_uri'), /^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
+  assert.equal(fixture.stats.registrations, registrationsBefore); assert.ok(fixture.stats.metadataClients > 0);
+  const signedInCimd = c.state.mcpConnections.find(x => x.id === cimd.id);
+  assert.equal(signedInCimd.signedIn, true); assert.equal(signedInCimd.status, 'connected'); assert.equal(signedInCimd.tools.length, 3);
+  fixture.behavior.metadataDocuments = false; await c.connections.remove(cimd.id);
+
   // Header connections still report the right advice on 401.
   const plain = await c.connections.save({ name: 'Headers', transport: 'http', url: fixture.url, enabled: true });
   assert.equal(plain.auth, 'headers');
   await assert.rejects(c.connections.test(plain.id), /Authentication required/);
-  console.log('PASS: OAuth discovery, dynamic registration, PKCE, loopback redirect, encrypted session, restart reconnect, silent refresh with rotation, revoked-session handling without a browser, client reuse, forged state, decline, cancel, unsafe sign-in URL, sign out, URL change, removal. Zero model calls.');
+  console.log('PASS: OAuth discovery, dynamic registration, PKCE, loopback redirect, encrypted session, restart reconnect, silent refresh with rotation, revoked-session handling without a browser, client reuse, forged state, decline, cancel, unsafe sign-in URL, sign out, URL change, removal, client-ID metadata documents. Zero model calls.');
 } finally { await c.connections.close(); await fixture.close(); }

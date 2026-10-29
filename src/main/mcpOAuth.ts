@@ -1,5 +1,7 @@
-// Browser OAuth for remote MCP servers: the SDK runs discovery, dynamic client registration, PKCE and refresh;
+// Browser OAuth for remote MCP servers: the SDK runs discovery, client identification, PKCE and refresh;
 // Relay supplies encrypted storage, the system browser and a one-shot loopback redirect (RFC 8252).
+// Clients are identified by Relay's client-ID metadata document where the server supports one (SEP-991), and by
+// dynamic client registration otherwise.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { auth, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
@@ -8,6 +10,12 @@ import { getKey, setKey } from './store';
 
 const CALLBACK_PATH = '/oauth/callback';
 const SIGN_IN_TIMEOUT = 5 * 60_000;
+/**
+ * Public URL of oauth/client-metadata.json in the relay-marketing repo; it is Relay's client ID with every server that uses it, so it must
+ * never move. Empty disables metadata documents: the SDK prefers them over registration, so an unreachable URL would
+ * break sign-in for servers that offer both.
+ */
+const CLIENT_METADATA_URL = 'https://relay.zpln.io/oauth/client-metadata.json';
 
 interface OAuthRecord { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; verifier?: string; redirectUrl?: string; port?: number }
 
@@ -40,6 +48,7 @@ export class RelayOAuthProvider implements OAuthClientProvider {
   get clientMetadata(): OAuthClientMetadata {
     return { client_name: 'Relay', redirect_uris: [this.redirectUrl], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' };
   }
+  get clientMetadataUrl() { return CLIENT_METADATA_URL || undefined; }
   state() { return (this.expectedState = randomBytes(24).toString('base64url')); }
   get issuedState() { return this.expectedState; }
   clientInformation() { return load(this.id).client; }

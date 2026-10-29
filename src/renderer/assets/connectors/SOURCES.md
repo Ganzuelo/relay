@@ -12,6 +12,7 @@ Gathered by Chilli (Relay research agent) on 2026-10-14 and normalized with a sm
 | canva.svg | Simple Icons `canva` (CC0) | Teal→purple brand gradient (#00C4CC→#7D2AE8) |
 | cloudflare-docs.svg | Cloudflare's official logo SVG | None |
 | context7.svg | Context7's official logo (light variant) | viewBox cropped to the 28×28 mark |
+| elevenlabs.svg | Simple Icons `elevenlabs` (CC0), added 2026-10-28 | Fill #000000 |
 | github.svg | Simple Icons `github` (CC0) | Fill #181717 |
 | huggingface.svg | Hugging Face's official logo SVG | None |
 | intercom.svg | Simple Icons `intercom` (CC0) | Fill #000000 |

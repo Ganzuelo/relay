@@ -48,7 +48,8 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 
 ### Connectors (MCP)
 - [ ] A real OAuth sign-in with the user's account (e.g. Linear) and a tool call through an agent; so far OAuth is verified only against the local fixture.
-- [ ] Client-ID metadata documents (servers without dynamic registration), legacy SSE, MCP resources and prompts.
+- [ ] Client-ID metadata documents are live (https://relay.zpln.io, `Ganzuelo/relay-marketing`) and covered by the offline fixture; verify a real sign-in with ElevenLabs (first real metadata-document server), including that it accepts the loopback port.
+- [ ] Legacy SSE, MCP resources and prompts.
 - [ ] Connector (external MCP) calls still always ask, even in Auto.
 
 ### Intelligent UI ([intelligent-ui.md](intelligent-ui.md))

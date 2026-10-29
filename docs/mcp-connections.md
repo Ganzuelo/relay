@@ -14,7 +14,7 @@ To add a suggested service, append an entry to `MCP_PRESETS`:
 
 ## Browser sign-in (OAuth)
 
-Choose **Sign in with browser** as the authentication for a remote server (or use a suggested OAuth service). Relay uses the MCP SDK's OAuth client: protected-resource and authorization-server discovery, dynamic client registration, PKCE (S256) and refresh. Relay opens the sign-in page in your default browser and listens once on `http://127.0.0.1:<port>/oauth/callback` for the redirect, checking the state value. The port is reused so the registered redirect stays valid; if it is taken, Relay registers again. Sign-in times out after 5 minutes and can be cancelled.
+Choose **Sign in with browser** as the authentication for a remote server (or use a suggested OAuth service). Relay uses the MCP SDK's OAuth client: protected-resource and authorization-server discovery, client identification, PKCE (S256) and refresh. Servers that advertise `client_id_metadata_document_supported` get Relay's client-ID metadata document URL as the client ID (SEP-991; the document is `oauth/client-metadata.json` in the `Ganzuelo/relay-marketing` repo, served at relay.zpln.io, set by `CLIENT_METADATA_URL` in `src/main/mcpOAuth.ts`); others use dynamic client registration. The document lists the redirect without a port, relying on servers to accept any loopback port as RFC 8252 §7.3 requires. Relay opens the sign-in page in your default browser and listens once on `http://127.0.0.1:<port>/oauth/callback` for the redirect, checking the state value. The port is reused so the registered redirect stays valid; if it is taken, Relay registers again. Sign-in times out after 5 minutes and can be cancelled.
 
 Client registration and tokens are stored encrypted under `mcp-oauth:<id>` in Relay's secrets and scrubbed from server text. Background use refreshes expired tokens silently but never opens a browser: if the session cannot be refreshed, the connection shows "Sign in required". Only `https:` (or local `http:`) sign-in pages are opened. Sign out drops tokens but keeps the client registration. Changing the server URL or authentication mode, or removing the connection, deletes the session.
 
@@ -60,7 +60,7 @@ Relay uses local OpenSSH configuration (including aliases and configured jump ho
 
 ### MCP services
 
-Codex, Claude Code, ChatGPT-account and Claude-account agents discover assigned tools through Relay's existing MCP endpoint (`list_apps`, `list_app_tools`, `call_app_tool`). Ask the agent to use the connected service normally. Tool calls show a Relay approval card with the service, tool and exact arguments. Decline prevents forwarding the call. Read-only agents can only request tools declared read-only by the server; annotations are not a security guarantee, so these calls still require approval.
+Codex, Claude Code, ChatGPT-account and Claude-account agents discover assigned tools through Relay's existing MCP endpoint (`list_apps`, `list_app_tools`, `call_app_tool`). Discovery accepts up to 4 MB of tool metadata per server; when a listing exceeds 64 KB (ElevenLabs, for example), `list_app_tools` returns names and descriptions only and the agent passes `tool` to fetch one input schema. Ask the agent to use the connected service normally. Tool calls show a Relay approval card with the service, tool and exact arguments. Decline prevents forwarding the call. Read-only agents can only request tools declared read-only by the server; annotations are not a security guarantee, so these calls still require approval.
 
 Headers and environment values are encrypted using Electron safeStorage in Relay's own profile and omitted from prompts and normal app state. Agent/runtime configuration files are not edited. Removing a connection also removes its agent assignments. Changing app access keeps the current task and visible transcript. The next turn starts a fresh runtime thread using the task checkpoint and recent excerpts so updated tools and instructions take effect. Stop an active agent before changing its connections.
 
@@ -68,7 +68,7 @@ Discovery does not call service tools. Servers connect lazily, share one connect
 
 ## Current boundaries
 
-This version supports MCP tools over stdio and Streamable HTTP, with header/token or browser OAuth authentication, including text/structured and other MCP tool-result content. OAuth requires dynamic client registration (no pre-registered client IDs or client-ID metadata documents yet). Legacy SSE transport, MCP resource/prompt browsing, server-initiated sampling/elicitation, and direct API-agent tool loops are not implemented.
+This version supports MCP tools over stdio and Streamable HTTP, with header/token or browser OAuth authentication, including text/structured and other MCP tool-result content. OAuth requires dynamic client registration or a client-ID metadata document; pre-registered client IDs are not supported. Legacy SSE transport, MCP resource/prompt browsing, server-initiated sampling/elicitation, and direct API-agent tool loops are not implemented.
 
 Verified with real local HTTP/stdio MCP fixtures, Relay's MCP bridge and coordinator approvals, plus isolated Electron UI/encryption/restart tests. No real third-party account or paid agent invocation was used.
 

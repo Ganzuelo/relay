@@ -13,7 +13,12 @@ class FixtureAuthProvider {
     this.stats = stats; this.behavior = behavior;
     this.clients = new Map(); this.codes = new Map(); this.tokens = new Map(); this.refreshTokens = new Map();
     this.clientsStore = {
-      getClient: async id => this.clients.get(id),
+      // Stands in for fetching a client-ID metadata document; mirrors Relay's published one, without network access.
+      getClient: async id => {
+        if (!behavior.metadataDocuments || !id.startsWith('https://')) return this.clients.get(id);
+        stats.metadataClients++;
+        return { client_id: id, client_name: 'Relay', redirect_uris: ['http://127.0.0.1/oauth/callback'], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' };
+      },
       registerClient: async client => { stats.registrations++; this.clients.set(client.client_id, client); return client; },
     };
   }
@@ -60,8 +65,8 @@ class FixtureAuthProvider {
 }
 
 export async function startOAuthFixture() {
-  const stats = { registrations: 0, authorizations: 0, codeExchanges: 0, refreshes: 0, calls: 0, writes: 0, failures: 0, lastAccess: '', lastRefresh: '' };
-  const behavior = { decline: false, wrongState: false, unsafeAuthorizeUrl: false };
+  const stats = { registrations: 0, metadataClients: 0, authorizations: 0, codeExchanges: 0, refreshes: 0, calls: 0, writes: 0, failures: 0, lastAccess: '', lastRefresh: '' };
+  const behavior = { decline: false, wrongState: false, unsafeAuthorizeUrl: false, metadataDocuments: false };
   let app;
   const server = http.createServer((req, res) => app(req, res));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -69,8 +74,11 @@ export async function startOAuthFixture() {
   const mcpUrl = new URL('/mcp', base);
   const provider = new FixtureAuthProvider(stats, behavior);
   app = express();
-  // Lets a test make the authorization server hand out a non-web sign-in URL.
+  // Lets a test make the authorization server hand out a non-web sign-in URL, or accept client-ID metadata documents
+  // instead of dynamic registration.
   app.get('/.well-known/oauth-authorization-server', (req, res, next) => {
+    if (behavior.metadataDocuments) return res.json({ issuer: base.href, authorization_endpoint: new URL('/authorize', base).href, token_endpoint: new URL('/token', base).href,
+      response_types_supported: ['code'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], client_id_metadata_document_supported: true });
     if (!behavior.unsafeAuthorizeUrl) return next();
     res.json({ issuer: base.href, authorization_endpoint: 'file:///C:/Windows/System32/calc.exe', token_endpoint: new URL('/token', base).href,
       registration_endpoint: new URL('/register', base).href, response_types_supported: ['code'], code_challenge_methods_supported: ['S256'] });
