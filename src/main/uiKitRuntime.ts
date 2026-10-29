@@ -456,14 +456,17 @@ input::placeholder{color:var(--text-3)}input::-webkit-inner-spin-button,input::-
 .head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;min-height:22px}.t{font-weight:500;font-size:14px}
 .meta{font-size:12px;color:var(--text-3);white-space:nowrap}.content{font-size:13px;color:var(--text-2);margin-top:2px}`);
 
-  // ---- <r-list> with <r-item icon title subtitle trailing trailing-caption color prompt>…extra…</r-item>
+  // Opens an https link through the bridge (finished views only); returns whether the element had one to open.
+  const follow = el => { const h = el.a('href'); if (!h) return false; if (window.relay?.openLink) window.relay.openLink(h); return true; };
+
+  // ---- <r-list> with <r-item icon title subtitle trailing trailing-caption color prompt href>…extra…</r-item>
   define('r-list', class extends HTMLElement {}, '');
   define('r-item', class extends KitEl {
-    static observedAttributes = ['icon', 'title', 'subtitle', 'trailing', 'trailing-caption', 'color', 'prompt'];
+    static observedAttributes = ['icon', 'title', 'subtitle', 'trailing', 'trailing-caption', 'color', 'prompt', 'href'];
     build() {
       this.root.innerHTML = '<div class="row"><div class="ic"></div><div class="main"><div class="t"></div><div class="s"></div><slot></slot></div><div class="tr"><div class="tv num"></div><div class="tc"></div></div><span class="go"></span></div>';
-      this.$('.row').addEventListener('click', () => { const p = this.a('prompt'); if (p && window.relay?.sendPrompt) window.relay.sendPrompt(p); });
-      this.$('.row').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && this.has('prompt')) { e.preventDefault(); this.$('.row').click(); } });
+      this.$('.row').addEventListener('click', () => { const p = this.a('prompt'); if (follow(this)) return; if (p && window.relay?.sendPrompt) window.relay.sendPrompt(p); });
+      this.$('.row').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && (this.has('prompt') || this.has('href'))) { e.preventDefault(); this.$('.row').click(); } });
     }
     update() {
       const ic = this.$('.ic'), c = color(this.a('color') || 'accent');
@@ -471,10 +474,11 @@ input::placeholder{color:var(--text-3)}input::-webkit-inner-spin-button,input::-
       ic.style.color = c; ic.style.background = alpha(c, 0.14);
       this.$('.t').textContent = this.a('title'); this.$('.s').textContent = this.a('subtitle');
       this.$('.tv').textContent = this.a('trailing'); this.$('.tc').textContent = this.a('trailing-caption');
-      const clickable = this.has('prompt') && !!window.relay?.sendPrompt;
+      const link = this.has('href') && !!window.relay?.openLink;
+      const clickable = link || (this.has('prompt') && !!window.relay?.sendPrompt);
       const row = this.$('.row'); row.classList.toggle('click', clickable);
-      if (clickable) { row.tabIndex = 0; row.setAttribute('role', 'button'); } else { row.removeAttribute('tabindex'); row.removeAttribute('role'); }
-      this.$('.go').innerHTML = clickable ? icon('chevron-right', 16) : '';
+      if (clickable) { row.tabIndex = 0; row.setAttribute('role', link ? 'link' : 'button'); } else { row.removeAttribute('tabindex'); row.removeAttribute('role'); }
+      this.$('.go').innerHTML = clickable ? icon(link ? 'arrow-up-right' : 'chevron-right', 16) : '';
     }
   }, `:host{display:block}.row{display:flex;align-items:center;gap:12px;padding:10px 4px;border-radius:10px}
 .row.click{cursor:pointer;margin:0 -8px;padding:10px 12px;transition:background .15s}.row.click:hover{background:var(--surface)}
@@ -484,19 +488,20 @@ input::placeholder{color:var(--text-3)}input::-webkit-inner-spin-button,input::-
 .tr{text-align:right;flex:none}.tv{font-size:14px;font-weight:500}.tc{font-size:12px;color:var(--text-3)}.tc:empty,.tv:empty{display:none}
 .go{color:var(--text-3);display:flex}.go:empty{display:none}`);
 
-  // ---- <r-action prompt icon variant="primary|ghost|suggestion">Label</r-action>: sends a follow-up the user chose.
+  // ---- <r-action prompt href icon variant="primary|ghost|suggestion">Label</r-action>: sends a follow-up the user
+  // chose, or with href opens an https link in the browser.
   define('r-action', class extends KitEl {
-    static observedAttributes = ['prompt', 'icon', 'variant', 'label'];
+    static observedAttributes = ['prompt', 'href', 'icon', 'variant', 'label'];
     build() {
       this.root.innerHTML = '<button><span class="ic"></span><span class="lbl"><slot></slot></span><span class="arrow"></span></button>';
-      this.$('button').addEventListener('click', () => { const p = this.a('prompt') || this.textContent.trim() || this.a('label'); if (p && window.relay?.sendPrompt) window.relay.sendPrompt(p); });
+      this.$('button').addEventListener('click', () => { if (follow(this)) return; const p = this.a('prompt') || this.textContent.trim() || this.a('label'); if (p && window.relay?.sendPrompt) window.relay.sendPrompt(p); });
     }
     update() {
-      const v = this.a('variant', 'default'), b = this.$('button');
+      const v = this.a('variant', 'default'), b = this.$('button'), link = this.has('href');
       b.className = v;
-      b.disabled = !window.relay?.sendPrompt;
+      b.disabled = link ? !window.relay?.openLink : !window.relay?.sendPrompt;
       this.$('.ic').innerHTML = icon(this.a('icon'), 14);
-      this.$('.arrow').innerHTML = v === 'suggestion' ? icon('arrow-up-right', 14) : '';
+      this.$('.arrow').innerHTML = v === 'suggestion' || link ? icon('arrow-up-right', 14) : '';
       if (!this.textContent.trim()) this.$('slot').textContent = this.a('label');
     }
   }, `:host{display:inline-block}:host([block]){display:block}

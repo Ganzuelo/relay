@@ -345,8 +345,11 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     }
   }
   if (ui?.enabled(agentId)) {
+    // Claude Code defers MCP tools behind tool search by default; an agent can't reach for a view it can't see.
+    const alwaysLoad = { 'anthropic/alwaysLoad': true };
     server.registerTool('render_ui', {
       description: RENDER_UI_DESCRIPTION,
+      _meta: alwaysLoad,
       inputSchema: {
         // In the order agents should write them, so a streaming view can show styled html early.
         title: z.string().describe('Short title for the view, e.g. "Mortgage calculator"'),
@@ -359,6 +362,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     }, async (view) => { try { return text(ui.renderUi(agentId, view)); } catch (e) { return fail(e); } });
     server.registerTool('show_table', {
       description: SHOW_TABLE_DESCRIPTION,
+      _meta: alwaysLoad,
       inputSchema: {
         title: z.string().describe('What the table shows'),
         columns: z.array(z.string()).describe('Column names, with units where useful, e.g. "Price (USD)"'),
@@ -368,6 +372,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     }, async t => { try { return text(ui.showTable(agentId, t)); } catch (e) { return fail(e); } });
     server.registerTool('show_form', {
       description: SHOW_FORM_DESCRIPTION,
+      _meta: alwaysLoad,
       inputSchema: {
         title: z.string().describe('What the form is for, e.g. "Trip details"'),
         intro: z.string().optional().describe('One sentence on why you need this'),

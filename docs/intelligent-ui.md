@@ -22,7 +22,7 @@ Decisions (user, 2026-10-13): build natively in Relay (not embedding OpenIntelli
 | Reading Relay or its storage | Sandboxed iframe without same-origin (opaque origin) | parent access and localStorage blocked |
 | Navigating the frame to a website | Parent CSP `frame-src relay-ui:` + main-process `will-frame-navigate` guard | navigation to https blocked |
 | Sending messages without the user | Renderer accepts `prompt` only from this iframe, while focus is inside it, ≥1.5 s apart, max 20 per view | auto-send on load blocked; click sent; rapid double-click sent once |
-| Links | `openLink` only https, only while the user is interacting; opens in the system browser | — |
+| Links | `openLink`, `<a href>` (clicks intercepted by the bridge) and `href` on `r-item`/`r-action`: only https, only while the user is interacting; opens in the system browser | — |
 | Breaking out of the wrapper | `</script>` and `</style>` in author code are escaped | — |
 | Unfinished code running in a draft | Drafts get html with `<script>`/`<style>` blocks, inline `on*` handlers and cut-off tags removed (`previewHtml`); the draft frame has no bridge, and the renderer accepts only `resize` and `draft-ready` from it | unit tests |
 
@@ -52,6 +52,17 @@ Agents without a chosen folder now work in their own empty folder (`%APPDATA%\Re
 - Fixed with streaming: frame heights now use the unrounded box size; `scrollHeight` rounds down, which left fractional content a sliver to scroll.
 - Changing views (2026-10-16), live Claude Code: tip calculator → Ask for changes prefilled and focused the composer → "add a rounding option…" → the agent called `render_ui` with `replaces` (finding the id itself); the first card collapsed and the new one appeared below. Open larger showed a 970×640 frame and Escape closed it.
 - Tables and forms (2026-10-16), live Claude Code: 12 most populous countries → `show_table`; numeric columns detected, sorting ascending/descending with `aria-sort`, Copy produced tab-separated rows. "Help me plan a weekend trip, ask with show_form" → an 11-field form (required text and dates, numbers, selects, textarea); filled and submitted, the reply arrived formatted and the card locked.
+
+## Proactive views (2026-10-28)
+
+A live test asked for a day plan and a forecast and got a markdown table and bullet points. The agent had `render_ui` but the prompt only named calculators, charts and diagrams and warned against decorating answers, and views had no way to show links (the plan's "Directions" and the forecast's source). Changed:
+
+- `UI_INSTRUCTIONS` now tells agents to use a view by default when an answer has structure to scan (plans, itineraries, forecasts, comparisons, budgets, recipes, checklists, status), and to show a view instead of a markdown table or a list of labelled figures.
+- `RENDER_UI_DESCRIPTION` has recipes for itineraries, forecasts and comparisons, and a Google Maps directions URL pattern.
+- Links: `<a href="https://…">` works in views (the bridge intercepts the click and sends `link`); `r-item` and `r-action` take `href`.
+- Tool search: Claude Code defers MCP tools behind tool search by default, so agents saw only the name `render_ui`. `render_ui`, `show_table` and `show_form` now set `_meta["anthropic/alwaysLoad"]` and are always in the prompt.
+- Terminal framing: Claude Code's preset prompt says output is shown in a CLI as markdown; `UI_INSTRUCTIONS` now says replies appear in the Relay chat window and overrides that.
+- Claude account agents (chat mode) had no tools at all (`tools: []`), so they couldn't look up a forecast to show. They now get `WebSearch` and `WebFetch`, allowed without prompts (still no files or commands), matching ChatGPT-account agents, which search the web through Codex.
 
 ## Not built yet
 

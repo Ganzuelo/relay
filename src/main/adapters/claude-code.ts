@@ -10,6 +10,8 @@ import { uiDraft } from '../intelligentUi';
 const RENDER_UI = 'mcp__relay__render_ui';
 /** How often a streaming view is re-parsed and redrawn. */
 const UI_DRAFT_MS = 120;
+/** Chat agents can look things up (forecasts, hours, prices), like ChatGPT-account agents with Codex web search. */
+const CHAT_TOOLS = ['WebSearch', 'WebFetch'];
 
 // The SDK is ESM-only; load it lazily from the CommonJS main bundle.
 const loadSdk = () => import('@anthropic-ai/claude-agent-sdk');
@@ -54,7 +56,8 @@ export async function readClaudeAccount(): Promise<AccountStatus> {
 
 /**
  * 'agent' is the Claude Code runtime (full tools, approvals). 'chat' backs the Claude provider when signed in
- * with a Claude account: no tools, no project settings, plain conversational system prompt.
+ * with a Claude account: web search and fetch only (no files or commands), no project settings, plain
+ * conversational system prompt.
  */
 function makeClaudeAdapter(mode: 'agent' | 'chat'): Adapter {
   return { run: ctx => runClaude(ctx, mode), listModels: listClaudeModels };
@@ -88,6 +91,7 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
   const instructions = withRelayInstructions(bot.instructions, ctx);
   // Relay's tools: reading skills is harmless, and proposals become drafts the user reviews, so none need a prompt.
   const relayTools = ctx.relay ? [...RELAY_TOOLS, ...SETUP_TOOL_NAMES].map(t => `mcp__relay__${t}`) : [];
+  const allowedTools = [...relayTools, ...(mode === 'chat' ? CHAT_TOOLS : [])];
   const prompt = !bot.sessionRef && ctx.recoveryContext ? `${ctx.recoveryContext}\n\nCurrent user request:\n${ctx.prompt}` : ctx.prompt;
   const q = query({
     prompt: ctx.attachments?.length ? (async function* () {
@@ -101,9 +105,10 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
       persistSession: !ctx.ephemeral,
       includePartialMessages: true,
       // Relay tools can wait on the user's approval (send_message, handoff_task); match Codex's one-hour tool timeout.
-      ...(ctx.relay ? { mcpServers: { relay: { type: 'http' as const, url: ctx.relay.mcpUrl } }, allowedTools: relayTools, env: { ...process.env, MCP_TOOL_TIMEOUT: '3600000' } } : {}),
+      ...(ctx.relay ? { mcpServers: { relay: { type: 'http' as const, url: ctx.relay.mcpUrl } }, env: { ...process.env, MCP_TOOL_TIMEOUT: '3600000' } } : {}),
+      ...(allowedTools.length ? { allowedTools } : {}),
       ...(mode === 'chat'
-        ? { tools: [], settingSources: [], systemPrompt: instructions || 'You are a helpful assistant in a chat app.' }
+        ? { tools: CHAT_TOOLS, settingSources: [], systemPrompt: instructions || 'You are a helpful assistant in a chat app.' }
         : { systemPrompt: instructions
             ? { type: 'preset' as const, preset: 'claude_code' as const, append: instructions }
             : { type: 'preset' as const, preset: 'claude_code' as const } }),
