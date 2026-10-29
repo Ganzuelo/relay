@@ -23,6 +23,8 @@ import { AskCard, SetupProposalCard } from './SetupCards';
 import { MessageQueue } from './MessageQueue';
 import { agentCommLabel, agentCommSummary, agentPhase, exchangeLine, pairFocus, pairHistory, peerRuns, reportOnExchange, type PeerRun } from '../../shared/agentPhase';
 
+import { projectWorkMessages } from '../../shared/workLifecycle';
+
 const GAP_FOR_TIMESTAMP = 60 * 60 * 1000;
 /** Where the reader was in each chat/task ("agentId:taskId"), for the life of the window. */
 const readerPlaces = new Map<string, { top: number; pinned: boolean }>();
@@ -41,7 +43,7 @@ interface Props {
 }
 
 export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, onToggleDetails, state, onViewSkill, onOpenBot, onReviewMemory }: Props) {
-  messages = messages.filter(m => !m.sessionId || m.sessionId === bot.activeSessionId);
+  messages = projectWorkMessages(messages.filter(m => !m.sessionId || m.sessionId === bot.activeSessionId), state.bots, state.messages);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const accent = accentMode === 'blue' ? 'var(--sand-fill-accent-bubble-user)' : accentFill(bot.avatar.color);
@@ -230,6 +232,12 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
     case 'assistant':
       return <div className="msg msg--bot" role="article"><div onContextMenu={e => { if (!m.streaming) onMenu(m, e); }} className={'bubble bubble--bot' + (m.streaming ? ' is-streaming' : '')}><Markdown text={m.text} /></div></div>;
     case 'event':
+      if (m.workIndicator) return <details className="event-line work-status" data-assignment-id={m.workLifecycle?.assignmentId}>
+        <summary aria-label={`Assignment status: ${m.text}`}>{m.text}</summary>
+        <ol aria-label="Assignment transition diagnostics">{m.workIndicator.transitions.map(t => <li key={t.revision}>
+          <time dateTime={new Date(t.createdAt).toISOString()}>{new Date(t.createdAt).toLocaleTimeString()}</time> {t.text}
+        </li>)}</ol>
+      </details>;
       return <div className="event-line">{m.text}</div>;
     case 'error':
       return <div className="msg msg--bot"><div className="bubble bubble--error"><Icon name="close" size={12} /> {m.text}</div></div>;

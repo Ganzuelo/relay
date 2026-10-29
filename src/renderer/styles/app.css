@@ -1854,3 +1854,9 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .work-board__detail { padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .work-board__review { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
 .work-board__review textarea { flex: 1; min-width: 200px; }
+
+/* Assignment status is a projection of persisted lifecycle diagnostics. */
+.work-status summary { cursor: pointer; }
+.work-status ol { text-align: left; padding-left: 24px; max-height: 240px; overflow-y: auto; }
+.work-status li { margin: 6px 0; }
+.work-status time { font-variant-numeric: tabular-nums; opacity: .7; }

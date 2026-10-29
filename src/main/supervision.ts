@@ -1,4 +1,4 @@
-import type { WorkProgress, WorkProgressInput, WorkState } from '../shared/types';
+import type { WorkProgress, WorkProgressInput, WorkState, WorkTransitionCause } from '../shared/types';
 
 export const SUPERVISION_INTERVAL = 60_000;
 export const MAX_FOLLOWUPS = 3;
@@ -22,8 +22,8 @@ export function progressInput(input: WorkProgressInput): WorkProgressInput {
   return out;
 }
 
-export function transitionProgress(progress: WorkProgress, state: WorkState, reason?: string, now = Date.now()): boolean {
-  if (progress.state === state && progress.reason === reason) return false;
-  Object.assign(progress, { state, reason, revision: progress.revision + 1, updatedAt: now, nextCheckAt: now + SUPERVISION_INTERVAL });
+export function transitionProgress(progress: WorkProgress, state: WorkState, reason?: string, now = Date.now(), cause: WorkTransitionCause = 'lifecycle'): boolean {
+  if (progress.state === state && progress.reason === reason && (cause !== 'explicit-report' || progress.cause === cause)) return false;
+  Object.assign(progress, { state, reason, cause, revision: progress.revision + 1, updatedAt: now, nextCheckAt: now + SUPERVISION_INTERVAL });
   return true;
 }

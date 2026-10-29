@@ -196,7 +196,19 @@ export interface WorkContract {
 export type WorkContractInput = Partial<Pick<WorkContract, 'deliverable' | 'scope' | 'retained' | 'interfaces' | 'acceptance' | 'exception'>>;
 
 export type WorkState = 'queued' | 'running' | 'waiting' | 'blocked' | 'error' | 'idle-unfinished' | 'review' | 'complete';
+export type WorkTransitionCause = 'approval-wait' | 'approval-resume' | 'explicit-report' | 'lifecycle';
+/** Persisted on each diagnostic event; automatic approval transitions are presentation state, not conversation. */
+export interface WorkLifecycle {
+  assignmentId: string;
+  ownerId: string;
+  ownerSessionId: string;
+  targetSessionId: string;
+  revision: number;
+  state: WorkState;
+  cause: WorkTransitionCause;
+}
 export interface WorkProgress {
+  cause?: WorkTransitionCause;
   id: string;
   state: WorkState;
   revision: number;
@@ -666,6 +678,9 @@ export interface Message {
   id: string;
   botId: string;
   role: MessageRole;
+  workLifecycle?: WorkLifecycle;
+  /** Derived presentation only; never persisted. */
+  workIndicator?: { transitions: { text: string; createdAt: number; revision: number }[] };
   text: string;
   createdAt: number;
   sessionId?: string;

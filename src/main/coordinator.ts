@@ -13,8 +13,9 @@ import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote,
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
 import { effectiveInstructions, roleScope, roleTitleKey } from '../shared/roles';
 import { cleanContractInput, CONTRACT_FIELD_LIMIT, contractLines, ownershipConflict, roleFitInstructions } from './ownership';
+import { workConversation } from '../shared/workLifecycle';
 import { MAX_FOLLOWUPS, newProgress, progressInput, SUPERVISION_INTERVAL, transitionProgress } from './supervision';
-import type { WorkProgressInput, WorkState } from '../shared/types';
+import type { WorkProgressInput, WorkState, WorkTransitionCause } from '../shared/types';
 import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
 import { assertAvatar, DEFAULT_AVATAR_SHAPE, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, resolveNotification, saveState, saveTickets, setKey } from './store';
@@ -1174,18 +1175,18 @@ export class Coordinator implements AgentToolHost {
   private async authorize(botId: string, title: string, detail: string, remember?: () => void): Promise<AbortSignal> {
     const run = this.runs.get(botId);
     if (!run || run.abort.signal.aborted) throw new Error('An active agent run is required for this.');
-    const bot = this.bot(botId);
+    const bot = this.bot(botId), session = activeSession(bot);
     const requestId = randomUUID();
     run.breakText?.();
     const message: Message = { id: randomUUID(), botId, role: 'approval', text: '', createdAt: Date.now(), runId: run.id,
       approval: { requestId, title, detail, status: 'pending', canRemember: !!remember } };
-    this.putMessage(message); bot.status = 'waiting'; this.workState(bot, activeSession(bot), 'waiting', 'Waiting for user approval'); this.putBot(bot);
+    this.putMessage(message); bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval', 'approval-wait'); this.putBot(bot);
     await new Promise<void>((resolve, reject) => {
       const finish = (approved: boolean, aborted = false, keep = false) => {
         run.approvals.delete(requestId); run.abort.signal.removeEventListener('abort', onAbort);
         if (approved && keep && remember) { remember(); message.approval!.remembered = true; }
         message.approval!.status = aborted ? 'expired' : approved ? 'approved' : 'denied'; this.putMessage(message);
-        this.workState(bot, activeSession(bot), approved ? 'running' : 'blocked', approved ? undefined : aborted ? 'The run was stopped' : 'The user declined approval; do not retry');
+        this.workState(bot, session, approved ? 'running' : 'blocked', approved ? undefined : aborted ? 'The run was stopped' : 'The user declined approval; do not retry', approved ? 'approval-resume' : 'lifecycle');
         if (this.state.bots.includes(bot)) { bot.status = [...run.approvals.keys()].length ? 'waiting' : 'working'; this.putBot(bot); }
         if (approved) resolve(); else reject(new Error(aborted ? 'Run stopped' : 'The user declined this request.'));
       };
@@ -1490,7 +1491,7 @@ export class Coordinator implements AgentToolHost {
     if (inheritedInitiation && !scopedGrant) throw new Error('Originating task authority expired before execution; ask the user to renew it.');
     if (handoff) session.requestedBy = { ...handoff.from, exchangeId: handoff.exchangeId, handoff: true };
     if (session.contract?.progress?.state !== 'complete') this.workState(bot, session, 'running');
-    const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
+    const history = workConversation((this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id), this.state.bots, this.state.messages);
     // A reply belongs to work this agent already started, so it doesn't name the task or set its objective.
     const isReply = incoming.some(m => m.peer?.replyTo);
     // Another agent's message names the task by what it says, not by Relay's framing around it.
@@ -1672,13 +1673,13 @@ export class Coordinator implements AgentToolHost {
             ...(offer ? { canRemember: true, rememberLabel: `Allow ${path.basename(offer)} for this task`, rememberHint: `Don't ask again while this task is open when ${bot.name} changes files in ${offer}` } : {}) } };
           if (current) handle({ type: 'text-break' });
           this.putMessage(m);
-          bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval'); this.putBot(bot);
+          bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval', 'approval-wait'); this.putBot(bot);
           const finish = (ok: boolean, keep?: boolean) => {
             if (m.approval!.status !== 'pending') return;
             run.approvals.delete(requestId);
             if (ok && keep && offer) { this.grantFolder(bot, offer); m.approval!.remembered = true; }
             m.approval!.status = run.abort.signal.aborted ? 'expired' : ok ? 'approved' : 'denied';
-            this.workState(bot, session, ok ? 'running' : 'blocked', ok ? undefined : 'Approval was declined or stopped; do not retry');
+            this.workState(bot, session, ok ? 'running' : 'blocked', ok ? undefined : 'Approval was declined or stopped; do not retry', ok ? 'approval-resume' : 'lifecycle');
             this.putMessage(m);
             bot.status = 'working'; this.putBot(bot);
             resolve(ok);
@@ -1736,17 +1737,22 @@ export class Coordinator implements AgentToolHost {
 
   // ---- Agent-to-agent messages (@mentions): Relay MCP tools list_agents, send_message and handoff_task ----
 
-  private workState(owner: Bot, session: TaskSession, state: WorkState, reason?: string) {
+  private workState(owner: Bot, session: TaskSession, state: WorkState, reason?: string, cause: WorkTransitionCause = 'lifecycle') {
     const contract = session.contract, progress = contract?.progress;
     if (!contract || !progress || progress.state === 'complete') return;
-    if (!transitionProgress(progress, state, reason)) return;
+    if (!transitionProgress(progress, state, reason, Date.now(), cause)) return;
     const text = `${owner.name}: ${contract.deliverable} — ${state}${reason ? `. ${reason}` : ''}`;
     // The assignment/revision id makes restart reconciliation and repeated callbacks idempotent.
     const supervisor = this.state.bots.find(b => b.id === contract.coordinatorId);
     for (const target of [owner, ...(supervisor && supervisor.id !== owner.id ? [supervisor] : [])]) {
+      const targetSessionId = target.id === owner.id ? session.id : progress.supervisorSessionId;
+      if (!targetSessionId || !target.sessions?.some(s => s.id === targetSessionId)) continue;
       this.putMessage({ id: `work:${progress.id}:${progress.revision}:${target.id}`, botId: target.id,
-        sessionId: target.id === owner.id ? session.id : progress.supervisorSessionId ?? target.activeSessionId,
-        role: 'event', text, createdAt: progress.updatedAt });
+        sessionId: targetSessionId,
+        role: 'event', text, createdAt: progress.updatedAt,
+        workLifecycle: { assignmentId: progress.id, ownerId: owner.id, ownerSessionId: session.id,
+          targetSessionId,
+          revision: progress.revision, state, cause } });
     }
     this.putBot(owner);
     saveState(this.state, true);
@@ -1776,7 +1782,7 @@ export class Coordinator implements AgentToolHost {
     // Evidence updates are distinct revisions, even when the lifecycle state stays the same.
     if (p.state === 'review' && (progress.result !== p.result || progress.evidence !== p.evidence || progress.gaps !== p.gaps)) progress.reason = undefined;
     Object.assign(progress, { ...(p.result ? { result: p.result } : {}), ...(p.evidence ? { evidence: p.evidence } : {}), ...(p.gaps ? { gaps: p.gaps } : {}) });
-    this.workState(owner, session, p.state, p.reason ?? (p.state === 'review' ? 'Result ready for acceptance review' : undefined));
+    this.workState(owner, session, p.state, p.reason ?? (p.state === 'review' ? 'Result ready for acceptance review' : undefined), 'explicit-report');
     if ((p.state === 'review' || p.state === 'blocked') && contract.ticketId) this.tickets.update(contract.ticketId, { status: p.state }, agentId);
     this.putBot(owner); saveState(this.state, true);
     this.reconcileWork();
