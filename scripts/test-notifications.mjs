@@ -50,6 +50,7 @@ try {
   c.dismissNotification(n.id); assert.equal(n.dismissedAt,undefined,'pending approvals cannot be dismissed even after reading');
   c.respondApproval(a.id,n.approval.requestId,true); await run;
   assert.equal(decision,true); assert.equal(n.approval.status,'approved');
+  assert.ok(n.readAt && n.dismissedAt, 'approved requests leave the inbox');
   assert.equal(c.state.messages[a.id].find(m=>m.id===n.messageId).approval.status,'approved');
   assert.throws(()=>c.respondApproval(a.id,n.approval.requestId,false),/no longer pending/);
   assert.equal(c.state.notifications.filter(n=>n.kind==='ping').length,1);
@@ -61,11 +62,13 @@ try {
   const denied=c.state.notifications.find(n=>n.title==='Reject action');
   c.respondApproval(a.id,denied.approval.requestId,false); await rejected;
   assert.equal(decision,false); assert.equal(denied.approval.status,'denied');
+  assert.ok(denied.readAt && denied.dismissedAt,'rejected requests leave the inbox');
   console.log('ok - rejection updates approval history');
 
   const stopped=c.sendPrompt(b.id,'stop'); await until(()=>c.state.notifications.some(n=>n.botId===b.id&&n.approval?.status==='pending'));
   const expired=c.state.notifications.find(n=>n.botId===b.id); c.interrupt(b.id); await stopped;
   assert.equal(expired.approval.status,'expired');
+  assert.ok(expired.dismissedAt,'expired requests leave the inbox');
   console.log('ok - stopping a runtime expires its approval');
 
   // Relay's own tools use authorize(), independently of the runtime approval callback.
@@ -78,9 +81,13 @@ try {
 
   globalThis.__modelRun=async ctx=>{ await ctx.requestApproval({title:'Restart pending',detail:'Will expire'}); };
   const restartRun=c.sendPrompt(b.id,'restart'); await until(()=>c.state.notifications.some(n=>n.title==='Restart pending'));
-  c.markNotificationRead(); saveState(c.state,true);
+  c.markNotificationRead();
+  // History from before answered requests cleared themselves: still listed until the next load.
+  denied.dismissedAt=undefined; tool.dismissedAt=undefined; saveState(c.state,true);
   const loaded=loadState();
   assert.equal(loaded.notifications.find(n=>n.title==='Restart pending').approval.status,'expired');
+  assert.ok(loaded.notifications.filter(n=>n.approval).every(n=>n.dismissedAt),'restart clears every answered or expired request');
+  assert.ok(loaded.notifications.some(n=>n.kind==='ping'&&!n.dismissedAt),'pings stay until dismissed');
   assert.ok(loaded.notifications.every(n=>n.readAt));
   assert.ok(loaded.notifications.find(x=>x.id===n.id).dismissedAt);
   c.interrupt(b.id); await restartRun;

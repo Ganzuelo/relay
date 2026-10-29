@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { AppState, Bot, Message, RelayNotification } from '../../shared/types';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import type { AppState, Bot, RelayNotification } from '../../shared/types';
 import { api, Avatar } from '../lib/ui';
 import { Icon } from '../lib/icons';
 import { createPortal } from 'react-dom';
-import { ApprovalCard } from './ChatView';
+import { approvalStatusLabel, approvalSummary, RequestPanel } from './RequestPanel';
 
 export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpenBot(id: string): void }) {
   const [open, setOpen] = useState(false);
@@ -14,16 +14,22 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
   const panelId = useId();
   const [position, setPosition] = useState({ left: 8, top: 52, maxHeight: 480 });
   const notifications = state.notifications ?? [];
-  const visible = notifications.filter(n => !n.dismissedAt).sort((a, b) =>
+  // Answered or expired approvals never list, even from history saved before they cleared themselves.
+  const visible = notifications.filter(n => !n.dismissedAt && (n.kind !== 'approval' || n.approval?.status === 'pending')).sort((a, b) =>
     Number(b.approval?.status === 'pending') - Number(a.approval?.status === 'pending') || b.createdAt - a.createdAt);
   const unread = visible.filter(n => !n.readAt).length;
   const selected = notifications.find(n => n.id === selectedId);
   const bot = selected && state.bots.find(b => b.id === selected.botId);
+  const answered = selected?.kind === 'approval' && selected.approval?.status !== 'pending';
+  useEffect(() => { if (answered) setSelectedId(null); }, [answered]);
   const select = (id: string) => {
     setSelectedId(id); setOpen(true); setError('');
     void api().markNotificationRead(id).catch(err => setError(String(err)));
   };
-  useEffect(() => api().onEvent(e => { if (e.type === 'open-notification') select(e.notificationId); }), []);
+  // A pending approval opens in the approval modal instead.
+  const pendingIds = useRef(new Set<string>());
+  pendingIds.current = new Set(notifications.filter(isPendingApproval).map(n => n.id));
+  useEffect(() => api().onEvent(e => { if (e.type === 'open-notification' && !pendingIds.current.has(e.notificationId)) select(e.notificationId); }), []);
   useLayoutEffect(() => {
     if (!open) return;
     const positionPanel = () => {
@@ -58,20 +64,9 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
     catch (err) { setError(String(err)); }
   };
   const openChat = async (n: RelayNotification) => {
-    try {
-      const agent = state.bots.find(b => b.id === n.botId);
-      if (!agent) throw new Error('This agent is no longer on your team.');
-      if (n.sessionId && agent.activeSessionId !== n.sessionId) {
-        if (agent.status === 'working' || agent.status === 'waiting') throw new Error('Stop this agent before opening a different task.');
-        await api().switchTask(agent.id, n.sessionId);
-      }
-      onOpenBot(n.botId); close();
-    } catch (err) { setError((err as Error).message); }
+    try { await openNotificationChat(state, n, onOpenBot); close(); }
+    catch (err) { setError((err as Error).message); }
   };
-  const message: Message | undefined = selected?.approval ? {
-    id: selected.messageId ?? selected.id, botId: selected.botId, role: 'approval', text: '',
-    createdAt: selected.createdAt, approval: selected.approval,
-  } : undefined;
   const botFor = (n: RelayNotification) => state.bots.find(b => b.id === n.botId);
   return <>
     <button ref={bell} className="icon-button icon-button--ghost notification-bell" aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
@@ -94,21 +89,8 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
         </header>
         <div className="notifications-body">
           {error && <p role="alert" className="notification-error">{error}</p>}
-          {selected ? <div className="notification-review">
-            <div className="notification-review__from">
-              <AgentMark bot={bot} name={selected.agentName} size={20} />
-              <div className="notification-review__who">
-                <span className="notification-review__name"><strong>{selected.agentName}</strong>{message && ' ' + summary(selected)}</span>
-                <time className="notification-review__time" dateTime={new Date(selected.createdAt).toISOString()} title={new Date(selected.createdAt).toLocaleString()}>{timeAgo(selected.createdAt)}</time>
-              </div>
-            </div>
-            {message ? <ApprovalCard key={selected.id} message={message} bot={bot ?? { id: selected.botId, name: selected.agentName }} quick /> : <p className="notification-review__title">{selected.title}</p>}
-            {!bot && <p className="notification-review__note">This agent is no longer on your team.</p>}
-            <div className="notification-review__actions">
-              {bot && <button className="text-button" onClick={() => void openChat(selected)}><Icon name="message-square" size={14} />Open chat</button>}
-              {selected.approval?.status !== 'pending' && <button className="text-button" onClick={() => void dismiss(selected.id)}><Icon name="close" size={14} />Dismiss</button>}
-            </div>
-          </div> : !visible.length ? <div className="notifications-empty">
+          {selected ? <NotificationRequest key={selected.id} n={selected} bot={bot} onOpenChat={() => void openChat(selected)} onDismiss={() => void dismiss(selected.id)} />
+          : !visible.length ? <div className="notifications-empty">
             <span className="notifications-empty__icon"><Icon name="bell" size={20} /></span>
             <p className="notifications-empty__title">You're all caught up</p>
             <p className="notifications-empty__text">Approval requests and messages from your agents appear here.</p>
@@ -124,7 +106,7 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
                   </span>
                   {status && <span className={`notification-status notification-status--${status}`}>
                     {(status === 'approved' || status === 'denied') && <Icon name={status === 'approved' ? 'check' : 'close'} size={12} />}
-                    {STATUS_LABEL[status]}
+                    {approvalStatusLabel(n.approval!)}
                   </span>}
                 </span>
                 {!n.readAt && <span className="notification-unread-dot" aria-label="Unread" />}
@@ -139,15 +121,94 @@ export function NotificationBell({ state, onOpenBot }: { state: AppState; onOpen
   </>;
 }
 
-/** What the agent is asking, without repeating its name: "wants to run a command" reads as "needs to run a command". */
-function summary(n: RelayNotification) {
-  const text = n.title.startsWith(n.agentName + ' ') ? n.title.slice(n.agentName.length + 1) : n.title;
-  if (n.kind !== 'approval') return text;
-  if (/^wants to /i.test(text)) return text.replace(/^wants to /i, 'needs to ');
-  return text === n.title ? `needs approval: ${text}` : text;
+/** Most cards drawn behind the front request; more waiting requests still count in the header. */
+const STACK_DEPTH = 2;
+
+/**
+ * Pending approvals open in a centered modal, oldest first. Several waiting requests show as a stack behind the front card.
+ * Closing sets the waiting requests aside for this window; they stay in the inbox, and new requests still open the modal.
+ */
+export function ApprovalModal({ state, onOpenBot }: { state: AppState; onOpenBot(id: string): void }) {
+  const [later, setLater] = useState<ReadonlySet<string>>(() => new Set());
+  const [error, setError] = useState('');
+  const scrim = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const queue = (state.notifications ?? []).filter(n => isPendingApproval(n) && !later.has(n.id)).sort((a, b) => a.createdAt - b.createdAt);
+  const front = queue[0];
+  const bot = front && state.bots.find(b => b.id === front.botId);
+  const deferAll = () => { setLater(set => new Set([...set, ...queue.map(n => n.id)])); setError(''); };
+  // Clicking a desktop alert brings that request back to the front.
+  useEffect(() => api().onEvent(e => {
+    if (e.type === 'open-notification') setLater(set => { const next = new Set(set); next.delete(e.notificationId); return next; });
+  }), []);
+  useEffect(() => { setError(''); card.current?.focus(); }, [front?.id]);
+  useEffect(() => {
+    if (!front) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.menu')) return;
+      const all = document.querySelectorAll('.scrim');
+      if (all[all.length - 1] === scrim.current) { e.preventDefault(); deferAll(); }
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  });
+  if (!front) return null;
+  const openChat = async () => {
+    try { await openNotificationChat(state, front, onOpenBot); deferAll(); }
+    catch (err) { setError((err as Error).message); }
+  };
+  const depth = Math.min(queue.length - 1, STACK_DEPTH);
+  return createPortal(
+    <div ref={scrim} className="scrim approval-scrim">
+      <div className="approval-stack" style={{ '--stack-depth': depth } as CSSProperties}>
+        {Array.from({ length: depth }, (_, i) => <div key={i} className="approval-stack__ghost" style={{ '--depth': i + 1 } as CSSProperties} aria-hidden="true" />)}
+        <div ref={card} key={front.id} className="modal approval-modal" role="alertdialog" aria-modal="true" tabIndex={-1}
+          aria-label={`${front.agentName} ${summary(front)}`}>
+          <NotificationRequest n={front} bot={bot} error={error} count={queue.length > 1 ? `1 of ${queue.length}` : undefined} onOpenChat={() => void openChat()}
+            close={<button className="icon-button icon-button--ghost request-panel__close" aria-label={queue.length > 1 ? 'Close, decide these later' : 'Close, decide later'}
+              title="Decide later" onClick={deferAll}><Icon name="close" size={16} /></button>} />
+        </div>
+      </div>
+    </div>
+  , document.body);
 }
 
-const STATUS_LABEL ={ pending: 'Needs your approval', approved: 'Approved', denied: 'Rejected', expired: 'Expired' } as const;
+/**
+ * One flat layout wherever a notification is reviewed: who wants what with Open chat beside it,
+ * the request itself in a scrolling box, then the decision in the footer.
+ */
+function NotificationRequest({ n, bot, error, count, close, onOpenChat, onDismiss }: {
+  n: RelayNotification; bot?: Bot; error?: string; count?: string; close?: ReactNode; onOpenChat(): void; onDismiss?(): void;
+}) {
+  return <RequestPanel agentId={n.botId} agentName={n.agentName} summary={summary(n)} approval={n.approval}
+    body={n.body !== n.title ? n.body : undefined} error={error}
+    mark={<AgentMark bot={bot} name={n.agentName} size={24} />}
+    meta={<><time dateTime={new Date(n.createdAt).toISOString()} title={new Date(n.createdAt).toLocaleString()}>{timeAgo(n.createdAt)}</time>{count && <> · {count}</>}{!bot && <> · No longer on your team</>}</>}
+    actions={close}
+    footerStart={bot && <button className="text-button request-panel__open" onClick={onOpenChat}><Icon name="message-square" size={14} />Open chat</button>}
+    onDismiss={onDismiss} />;
+}
+
+function isPendingApproval(n: RelayNotification) {
+  return n.kind === 'approval' && n.approval?.status === 'pending' && !n.dismissedAt;
+}
+
+/** Opens the agent's chat at the notification's task; switching tasks only happens while the agent is idle. */
+async function openNotificationChat(state: AppState, n: RelayNotification, onOpenBot: (id: string) => void) {
+  const agent = state.bots.find(b => b.id === n.botId);
+  if (!agent) throw new Error('This agent is no longer on your team.');
+  if (n.sessionId && agent.activeSessionId !== n.sessionId) {
+    if (agent.status === 'working' || agent.status === 'waiting') throw new Error('Stop this agent before opening a different task.');
+    await api().switchTask(agent.id, n.sessionId);
+  }
+  onOpenBot(n.botId);
+}
+
+/** What the agent is asking, without repeating its name: "wants to run a command" reads as "needs to run a command". */
+function summary(n: RelayNotification) {
+  if (n.kind === 'approval') return approvalSummary(n.agentName, n.title);
+  return n.title.startsWith(n.agentName + ' ') ? n.title.slice(n.agentName.length + 1) : n.title;
+}
 
 /** The agent's own avatar, or its initial if the agent has left the team. */
 function AgentMark({ bot, name, size }: { bot?: Bot; name: string; size: number }) {

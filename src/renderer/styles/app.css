@@ -1598,7 +1598,7 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .notifications-header__icon { width: 28px; height: 28px; }
 .notifications-header__icon:first-child { margin-left: -8px; }
 .notifications-header__spacer { flex: 1; }
-.notifications-mark-read:hover, .notification-review__actions .text-button:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
+.notifications-mark-read:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
 .notifications-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px; }
 
 /* Inbox rows: avatar, who + when, what, and approval state. */
@@ -1610,7 +1610,7 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
   display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 9px 12px 9px 14px; border-radius: 10px;
   text-align: left; color: inherit;
 }
-.notification-item:focus-visible, .notification-dismiss:focus-visible, .notifications-header button:focus-visible, .notification-review__actions button:focus-visible {
+.notification-item:focus-visible, .notification-dismiss:focus-visible, .notifications-header button:focus-visible {
   outline: 2px solid var(--sand-bg-accent-bright); outline-offset: -2px;
 }
 .notification-item .avatar, .notification-item .notification-avatar-fallback { margin-top: -1px; }
@@ -1641,28 +1641,49 @@ button.todo-status:hover { border-color: var(--sand-text-primary); }
 .notifications-empty__title { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; }
 .notifications-empty__text { margin: 4px 0 0; max-width: 240px; font-size: 13px; line-height: 18px; color: var(--sand-text-tertiary); }
 
-/* Review: who sent it, then the request itself. */
-.notification-review { display: flex; flex-direction: column; gap: 14px; padding: 10px 10px 6px; }
-.notification-review__from { display: flex; align-items: flex-start; gap: 10px; padding: 0 2px; }
-.notification-review__from .avatar, .notification-review__from .notification-avatar-fallback { margin-top: -1px; }
-.notification-review__who { flex: 1; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.notification-review__name { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-.notification-review__name strong { font-weight: 600; }
-/* The line above already says who is asking for what. */
-.notification-review .question-card__title { display: none; }
-.notification-review__time { font-size: 12px; line-height: 18px; color: var(--sand-text-tertiary); }
-.notification-review__title { margin: 0; font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.notification-review__note { margin: 0; font-size: 13px; color: var(--sand-text-tertiary); }
-.notification-review .msg { padding: 0; max-width: 100%; }
-.notification-review .question-card { width: 100%; max-width: 100%; border-radius: 14px; background: var(--sand-bg-secondary); box-shadow: inset 0 0 0 0.909px var(--hairline); }
-.notification-review .question-card__title { color: var(--sand-text-primary); }
-.notification-review .question-card__detail { max-height: 180px; overflow: auto; }
-.notification-review .question-card__actions { flex-wrap: wrap; }
-.notification-review__actions { display: flex; gap: 4px; margin: 0 -6px; padding-top: 10px; border-top: 0.909px solid var(--hairline); }
+/* Approval requests everywhere (chat, inbox, approval modal) and inbox pings: who wants what, the request in a
+   scrolling box, then the footer with Open chat on the left and the decision on the right. */
+.request-panel { display: flex; flex-direction: column; min-height: 0; }
+.request-panel__head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 12px 12px 16px; }
+.request-panel__head .avatar, .request-panel__head .notification-avatar-fallback { margin-top: 1px; }
+.request-panel__heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.request-panel__title { margin: 0; font-size: 14px; font-weight: 400; line-height: 20px; color: var(--sand-text-primary); overflow-wrap: anywhere; }
+.request-panel__title strong { font-weight: 600; }
+.request-panel__meta { font-size: 12px; line-height: 16px; color: var(--sand-text-tertiary); font-variant-numeric: tabular-nums; }
+.request-panel__footer-start { margin-right: auto; margin-left: -8px; display: flex; align-items: center; gap: 4px; }
+.request-panel__open:hover { background: var(--sand-bg-hover); color: var(--sand-text-primary); }
+.request-panel__close { flex: none; width: 28px; height: 28px; margin: -2px -4px 0 -4px; }
+.request-panel__detail {
+  margin: 0 16px; padding: 10px 12px; max-height: 220px; overflow: auto; overscroll-behavior: contain; border-radius: 10px;
+  background: var(--sand-bg-secondary); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; outline: none;
+}
+.request-panel__detail:focus-visible, .request-panel button:focus-visible { outline: 2px solid var(--sand-bg-accent-bright); outline-offset: -2px; }
+.request-panel__text { margin: 0 16px; font-size: 13px; line-height: 19px; color: var(--sand-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.request-panel__footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding: 12px 16px; border-top: 0.909px solid var(--hairline); }
+.request-panel__footer .notification-status { margin-top: 0; align-self: center; }
+.request-panel__error.notification-error { margin: 0 16px 10px; }
+/* In the inbox the dropdown already frames it; drop the body padding so the footer meets the edges. */
+.notifications-body:has(> .request-panel) { padding: 0; }
+/* In a chat it stands on its own, framed like the other agent cards. */
+.request-panel--chat { width: min(600px, 89%); border-radius: 14px; background: var(--sand-fill-bubble-agent); box-shadow: inset 0 0 0 0.909px var(--hairline); overflow: hidden; }
+.request-panel--chat .request-panel__head { padding-left: 14px; }
+.request-panel--chat .request-panel__detail { margin: 0 14px; }
+.request-panel--chat .request-panel__footer { margin-top: 12px; padding: 10px 14px; }
+.confirm-dialog .request-panel--chat { width: 100%; }
 
 .notification-avatar-fallback { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: 9999px; background: var(--sand-bg-secondary-hover); color: var(--sand-text-secondary); font-size: 12px; font-weight: 600; }
 .notification-error { margin: 6px 10px; padding: 8px 10px; border-radius: 8px; background: var(--sand-bg-danger-secondary); color: var(--sand-text-danger-primary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-@media (prefers-reduced-motion: reduce) { .notifications-dropdown { animation: none; } }
+/* Approval modal: the oldest pending request in front, up to two more peeking out below it. */
+.approval-scrim { z-index: 60; }
+.approval-stack { position: relative; isolation: isolate; width: min(420px, calc(100vw - 48px)); margin-bottom: calc(var(--stack-depth, 0) * 8px); }
+.approval-modal { z-index: 1; display: flex; flex-direction: column; max-height: calc(100vh - 96px); outline: none; background: var(--sand-bg-elevated); }
+.approval-stack__ghost {
+  position: absolute; inset: 0; z-index: calc(1 - var(--depth)); border: 0.909px solid var(--hairline-strong); border-radius: 14px;
+  background: var(--sand-bg-elevated); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  transform: translateY(calc(var(--depth) * 8px)) scale(calc(1 - var(--depth) * 0.04)); transform-origin: bottom center;
+  opacity: calc(1 - var(--depth) * 0.3); transition: transform 0.2s var(--ease), opacity 0.2s var(--ease);
+}
+@media (prefers-reduced-motion: reduce) { .notifications-dropdown, .approval-modal { animation: none; } .approval-stack__ghost { transition: none; } }
 
 /* Tool activity follows Grok's compact line and separate expandable outline. */
 .tool-activity { margin: 4px 0; min-width: 0; }

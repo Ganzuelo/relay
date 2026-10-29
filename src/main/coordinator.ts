@@ -17,7 +17,7 @@ import { MAX_FOLLOWUPS, newProgress, progressInput, SUPERVISION_INTERVAL, transi
 import type { WorkProgressInput, WorkState } from '../shared/types';
 import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
 import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
-import { backupState, getKey, loadState, loadTickets, saveState, saveTickets, setKey } from './store';
+import { backupState, getKey, loadState, loadTickets, resolveNotification, saveState, saveTickets, setKey } from './store';
 import { TicketService } from './tickets';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
 import { codexAdapter, codexChatAdapter, detectCodex, readOpenAIAccount, signInOpenAI, signOutOpenAI, addOpenAIAccount, selectOpenAIAccount, cancelOpenAISignIn } from './adapters/codex';
@@ -666,7 +666,12 @@ export class Coordinator implements AgentToolHost {
     if (i >= 0) list[i] = m; else list.push(m);
     if (m.approval) {
       const n = this.state.notifications.find(n => n.messageId === m.id && n.kind === 'approval');
-      if (n) { n.approval = { ...m.approval }; this.publishNotifications(); }
+      if (n) {
+        n.approval = { ...m.approval };
+        // Approved, rejected or expired, the request has nothing left to do, so it leaves the inbox.
+        if (n.approval.status !== 'pending') resolveNotification(n);
+        this.publishNotifications();
+      }
       else if (m.approval.status === 'pending') this.addNotification({
         kind: 'approval', botId: m.botId, agentName: this.bot(m.botId).name,
         title: m.approval.title, body: m.approval.detail, createdAt: m.createdAt,
@@ -1015,7 +1020,7 @@ export class Coordinator implements AgentToolHost {
     this.state.bots = this.state.bots.filter(b => b.id !== botId);
     delete this.state.messages[botId];
     this.setPinnedIds(withoutPinnedAgent(this.state.settings.pinnedAgentIds, botId));
-    for (const n of this.state.notifications) if (n.botId === botId && n.approval?.status === 'pending') n.approval.status = 'expired';
+    for (const n of this.state.notifications) if (n.botId === botId && n.approval?.status === 'pending') { n.approval.status = 'expired'; resolveNotification(n); }
     this.publishNotifications();
     this.emit({ type: 'bot-removed', botId });
     this.persist();

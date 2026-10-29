@@ -172,17 +172,17 @@ async function main() {
   assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT');
   await capture('queue-03-drained');
   // Agent messages are one-way: the recipient's own work and approvals are normal, visible chat (Grok Bot's model).
-  for(const decision of ['Allow','Decline']) {
+  for(const decision of ['Approve','Reject']) {
     await evaluate('void window.relay.sendPrompt("roles-test-agent","@Other Agent review this",["other-agent"])');
     await wait(async()=>(await state()).bots.find(b=>b.id==='other-agent').status==='waiting','peer approval');
     await choose('other-agent');
     assert.ok(await evaluate('[...document.querySelectorAll(".exchange-line__row")].some(r=>r.innerText.replace(/\\s+/g," ").trim()==="Message from Roles Test Agent")'),'the incoming message is one row');
     assert.ok(await evaluate('document.querySelector(".transcript").textContent.includes("PRIVATE_PEER_DRAFT")'),"the recipient's own text is visible");
     await capture('queue-04-agent-message-'+decision.toLowerCase());
-    await evaluate(`[...document.querySelectorAll('.question-card__actions button')].find(b=>b.textContent===${JSON.stringify(decision)}).click()`);
+    await evaluate(`[...document.querySelectorAll('.transcript .request-panel__footer button')].find(b=>b.textContent===${JSON.stringify(decision)}).click()`);
     await wait(async()=>(await state()).bots.find(b=>b.id==='other-agent').status==='idle'&&(await agent()).status==='idle','peer decision completed');
-    assert.equal((await state()).messages['other-agent'].filter(m=>m.approval).at(-1).approval.status,decision==='Allow'?'approved':'denied');
-    await wait(()=>evaluate(`document.querySelector('.transcript').textContent.includes(${JSON.stringify(decision==='Allow'?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY')})`),'reply visible');
+    assert.equal((await state()).messages['other-agent'].filter(m=>m.approval).at(-1).approval.status,decision==='Approve'?'approved':'denied');
+    await wait(()=>evaluate(`document.querySelector('.transcript').textContent.includes(${JSON.stringify(decision==='Approve'?'PEER_ALLOWED_REPLY':'PEER_DECLINED_REPLY')})`),'reply visible');
     await capture('queue-05-agent-message-answered-'+decision.toLowerCase());
     await evaluate('[...document.querySelectorAll(".exchange-line__row")].at(-1).click()');
     await wait(()=>evaluate('!!document.querySelector(".pair-view")'),'live pair');
@@ -195,7 +195,7 @@ async function main() {
   // The recipient finishes after the sender now (sends are one-way), so the relaunch may open it first.
   await close();await launch();await choose('roles-test-agent');assert.equal(await evaluate('document.querySelector("[aria-label=Prompt]").value'),'UNSENT_DRAFT','draft survives restart');
   await close();
-  const report={verified:['busy Stop + Queue','Enter queues, IME Enter and Shift Enter do not submit','inline Save/Cancel preserves unsent draft','main edit hold','Run next','navigation restores queue/draft/editor buffer','reader scroll restore','exchange lines open the pair view at the clicked message; Escape returns to the same place','legacy asked-run assistant and tool messages collapse into one line','agent messages are one row on each side; the recipient own text and approvals are visible and Allow/Decline work in its chat','pair view shows the message; user answer stays visible','mention chip color and Backspace back to @','720x520 and reduced motion controls','FIFO auto-drain after explicit Resume','draft restart'],loopbackCalls:requests.length,vendorCalls:0,profile};
+  const report={verified:['busy Stop + Queue','Enter queues, IME Enter and Shift Enter do not submit','inline Save/Cancel preserves unsent draft','main edit hold','Run next','navigation restores queue/draft/editor buffer','reader scroll restore','exchange lines open the pair view at the clicked message; Escape returns to the same place','legacy asked-run assistant and tool messages collapse into one line','agent messages are one row on each side; the recipient own text and approvals are visible and Approve/Reject work in its chat','pair view shows the message; user answer stays visible','mention chip color and Backspace back to @','720x520 and reduced motion controls','FIFO auto-drain after explicit Resume','draft restart'],loopbackCalls:requests.length,vendorCalls:0,profile};
   fs.writeFileSync(path.join(captures,'queue-verification.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(ws)ws.close();if(electron&&electron.exitCode===null)electron.kill();if(server)server.close()});

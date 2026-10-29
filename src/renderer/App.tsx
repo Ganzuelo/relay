@@ -16,6 +16,7 @@ import { Onboarding } from './components/Onboarding';
 import { PrimaryAgentDialog } from './components/PrimaryAgent';
 import { ProjectPage, useMissingFolders } from './components/Projects';
 import { matchesShortcut, QuickCapture, TicketsPage } from './components/Tickets';
+import { ApprovalModal } from './components/Notifications';
 import type { ProjectTask } from '../shared/projectActivity';
 
 const NO_PROJECTS: Project[] = [];
@@ -179,6 +180,7 @@ export function App() {
       {skillView && <SkillViewer state={state} skillId={skillView.id} botId={skillView.botId} onClose={() => setSkillView(null)} />}
       {capture && <QuickCapture state={state} projectId={capture.projectId} onClose={() => setCapture(null)} />}
       {primaryDialog && <PrimaryAgentDialog state={state} mode={primaryDialog} onClose={() => setPrimaryDialog(null)} onOpenBot={openBot} />}
+      <ApprovalModal state={state} onOpenBot={openBot} />
     </div>
   );
 }

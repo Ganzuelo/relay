@@ -2,7 +2,7 @@
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppState, AvatarShape, ProviderKind, Ticket } from '../shared/types';
+import type { AppState, AvatarShape, ProviderKind, RelayNotification, Ticket } from '../shared/types';
 import { AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, LEGACY_AVATAR_SHAPES } from '../shared/types';
 import { starterRoles, roleTitleKey } from '../shared/roles';
 import { initializeSessions, hasLegacyCodexHistory } from './sessions';
@@ -43,6 +43,11 @@ export function defaultState(): AppState {
 }
 
 /** Builds Grok Bot's ordered pin list. A saved list wins; older profiles take the primary plus boolean pins. */
+/** An approval request that is no longer pending: read, and out of the inbox (kept in history). */
+export function resolveNotification(n: RelayNotification, at = Date.now()) {
+  n.readAt ??= at; n.dismissedAt ??= at;
+}
+
 export function migratePinnedAgents(state: AppState, savedIds?: unknown): void {
   const known = new Set(state.bots.map(b => b.id));
   let ids: string[];
@@ -115,7 +120,11 @@ export function loadState(): AppState {
       if (m.approval?.status === 'pending') m.approval.status = 'expired';
     }
     state.notifications ??= [];
-    for (const n of state.notifications) if (n.approval?.status === 'pending') n.approval.status = 'expired';
+    // Every answered or expired request leaves the inbox, including history saved before they cleared themselves.
+    for (const n of state.notifications) if (n.approval) {
+      if (n.approval.status === 'pending') n.approval.status = 'expired';
+      resolveNotification(n);
+    }
     migratePinnedAgents(state, saved.settings?.pinnedAgentIds);
     return state;
   } catch (error) {

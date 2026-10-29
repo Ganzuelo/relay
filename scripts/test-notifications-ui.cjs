@@ -17,11 +17,11 @@ async function main() {
     b.onLoad({filter:/[\\/]src[\\/]main[\\/]main\.ts$/},args=>({contents:fs.readFileSync(args.path,'utf8')
       .replace("import fs from 'node:fs';", "import fs from 'node:fs';\nimport {EventEmitter} from 'node:events';\nconst fixtureAlerts=[]; class FixtureNotification extends EventEmitter { constructor(options){super();this.options=options;} show(){fixtureAlerts.push(this);} }")
       .replace('  ensureStartMenuShortcut();','')
-      .replace('  coordinator = new Coordinator();','  coordinator = new Coordinator(); globalThis.__fixtureCoordinator = coordinator;')
+      .replace(/  coordinator = new Coordinator\((.*)\);/,'  coordinator = new Coordinator($1); globalThis.__fixtureCoordinator = coordinator;')
       .replace('  revealWindow(win);','')
       .replace('  guardWidgetFrames(win.webContents);','  win.isFocused = () => globalThis.__fixtureFocused !== false;\n  guardWidgetFrames(win.webContents);')
       .replace("handle('getState', () => coordinator.state)","handle('getState', () => ({...coordinator.state, fixtureAlerts:fixtureAlerts.map(n=>n.options)}))")
-      .replace("handle('updateSettings', patch => coordinator.updateSettings(patch))", "handle('updateSettings', patch => { if ('fixtureFocus' in patch) {globalThis.__fixtureFocused=patch.fixtureFocus;return;} if (patch.fixtureClick) {fixtureAlerts.at(-1)?.emit('click');return;} return coordinator.updateSettings(patch);})")
+      .replace("handle('updateSettings', patch => {", "handle('updateSettings', patch => { if ('fixtureFocus' in patch) {globalThis.__fixtureFocused=patch.fixtureFocus;return;} if (patch.fixtureClick) {fixtureAlerts.at(-1)?.emit('click');return;}")
       .replace('!Notification.isSupported()','!true').replace('new Notification({','new FixtureNotification({'),resolveDir:path.dirname(args.path),loader:'ts'}));
   }},{name:'peer-runtime',setup(b){
     b.onResolve({filter:/^\.\/adapters\/codex$/},()=>({path:'codex',namespace:'peer-runtime'}));
@@ -77,55 +77,84 @@ async function main() {
   await launch();
   const state=()=>evaluate('window.relay.getState()');
   await evaluate('window.__notificationAlerts=0; window.relay.onEvent(e=>{if(e.type==="notification-alert")window.__notificationAlerts++})');
-  const clickText=text=>evaluate('(()=>{const b=[...document.querySelectorAll(".notifications-dropdown button")].find(b=>(b.textContent.trim()||b.getAttribute("aria-label"))==='+JSON.stringify(text)+');if(!b)throw Error("Missing button");b.click()})()');
+  const clickIn=(scope,text)=>evaluate('(()=>{const b=[...document.querySelectorAll('+JSON.stringify(scope+' button')+')].find(b=>(b.textContent.trim()||b.getAttribute("aria-label"))==='+JSON.stringify(text)+');if(!b)throw Error("Missing button");b.click()})()');
+  const clickText=text=>clickIn('.notifications-dropdown',text), clickModal=text=>clickIn('.approval-modal',text);
+  const modalOpen=()=>evaluate('!!document.querySelector(".approval-modal")');
   const start=()=>evaluate('void window.relay.sendPrompt("other-agent","Offline approval")');
   const pending=async()=>{const s=await state();return s.notifications.findLast(n=>n.approval?.status==='pending')};
   await start(); await wait(pending,'pending approval');
   assert.equal((await state()).fixtureAlerts.length,0,'focused Relay is quiet');
   assert.equal(await evaluate('window.__notificationAlerts'),0);
+  await wait(modalOpen,'approval opens the modal');
+  assert.equal(await evaluate('document.querySelectorAll(".approval-stack__ghost").length'),0,'a single request has no stack');
+  await capture('notifications-00-modal');
+  await clickModal('Close, decide later');await wait(async()=>!(await modalOpen()),'Later closes the modal');
   await wait(()=>evaluate('document.querySelector(".notification-badge")?.textContent==="1"'),'badge');
-  await click('.notification-bell');
+  await click('.notification-bell:not(.tickets-button)');
   assert.equal(await evaluate('document.querySelectorAll(".notification-row").length'),1);
   assert.equal(await evaluate('document.querySelectorAll(".notification-row > .pill-button").length'),0,'pending cannot dismiss');
   await capture('notifications-00-pending');
-  await click('.notification-item');await wait(()=>evaluate('!!document.querySelector(".notification-review")'),'review');
+  await click('.notification-item');await wait(()=>evaluate('!!document.querySelector(".notifications-dropdown .request-panel")'),'review');
   await wait(async()=>(await state()).notifications[0].readAt,'read persisted');
   assert.equal(await evaluate('document.querySelector(".notification-badge")'),null);
   await capture('notifications-01-approval');
   await clickText('Approve');await wait(async()=>!(await pending()),'approved');
   assert.equal((await state()).notifications[0].approval.status,'approved');
-  assert.equal(await evaluate('document.querySelectorAll(".notification-review .question-card__actions button").length'),0,'resolved actions disappear');
-  await clickText('Back');await wait(()=>evaluate('document.querySelectorAll(".notification-row").length===2'),'ping inbox');
+  assert.ok((await state()).notifications[0].dismissedAt,'approved requests leave the inbox');
+  await wait(()=>evaluate('!document.querySelector(".notifications-dropdown .request-panel") && document.querySelectorAll(".notification-row").length===1'),'answering returns to the inbox; only the ping remains');
   await capture('notifications-02-inbox');
   await clickText('Close');
+
+  // Two requests at once: the oldest in front, one card peeking behind; answering it brings the next forward.
+  await evaluate('void window.relay.sendPrompt("viewer-agent","First approval")');
+  await wait(modalOpen,'first stacked request');
+  await start();
+  await wait(()=>evaluate('document.querySelectorAll(".approval-stack__ghost").length===1'),'stacked requests');
+  assert.match(await evaluate('document.querySelector(".approval-modal .request-panel__meta").textContent'),/1 of 2/);
+  assert.match(await evaluate('document.querySelector(".approval-modal .request-panel__title").textContent'),/^Viewer/,'oldest request in front');
+  await capture('notifications-02-stack');
+  await clickModal('Approve');
+  await wait(()=>evaluate('/^Other Agent/.test(document.querySelector(".approval-modal .request-panel__title")?.textContent)'),'next request comes forward');
+  assert.equal(await evaluate('document.querySelectorAll(".approval-stack__ghost").length'),0);
+  await clickModal('Approve');await wait(async()=>!(await modalOpen()),'queue empties');
+  await wait(async()=>!(await pending()),'both approved');
 
   await evaluate('window.relay.updateSettings({fixtureFocus:false})');
   await start();await wait(pending,'second approval');
   assert.equal((await state()).fixtureAlerts.length,1,'unfocused approval desktop alert');
   await wait(()=>evaluate('window.__notificationAlerts===1'),'background chime event');
+  await wait(modalOpen,'second approval modal');
+  await clickModal('Close, decide later');await wait(async()=>!(await modalOpen()),'set aside');
   await evaluate('window.relay.updateSettings({fixtureClick:true})');
-  await wait(()=>evaluate('!!document.querySelector(".notification-review")'),'toast opens review');
-  await clickText('Reject');await wait(async()=>!(await pending()),'rejected');
+  await wait(modalOpen,'toast brings the request back to the modal');
+  assert.equal(await evaluate('document.querySelector(".notifications-dropdown")'),null,'pending approvals open in the modal, not the inbox');
+  await clickModal('Reject');await wait(async()=>!(await pending()),'rejected');
+  await wait(async()=>!(await modalOpen()),'modal closes after answering');
   const denied=(await state()).notifications.find(n=>n.approval?.status==='denied'); assert.ok(denied);
-  await clickText('Dismiss');await wait(()=>evaluate('!document.querySelector(".notification-review")'),'dismiss returns to inbox');
+  assert.ok(denied.dismissedAt,'rejected requests leave the inbox');
+  await click('.notification-bell:not(.tickets-button)');
+  assert.equal(await evaluate('document.querySelectorAll(".notification-row .notification-status").length'),0,'no answered requests listed');
+  await click('.notification-row .notification-item');
+  await wait(()=>evaluate('!!document.querySelector(".notifications-dropdown .request-panel")'),'review ping');
+  await clickText('Dismiss');await wait(()=>evaluate('!document.querySelector(".notifications-dropdown .request-panel")'),'dismiss returns to inbox');
   await clickText('Close');
 
-  await start();await wait(pending,'restart pending');
+  await start();await wait(pending,'restart pending');await wait(modalOpen,'restart modal');
   await close();await launch();
   const restored=await state();
   assert.equal(restored.notifications.filter(n=>n.approval?.status==='pending').length,0);
   assert.ok(restored.notifications.some(n=>n.approval?.status==='expired'));
   assert.ok(restored.notifications.find(n=>n.id===denied.id).dismissedAt);
   assert.ok(restored.notifications.some(n=>n.readAt));
-  await click('.notification-bell');await clickText('Mark all read');
+  await click('.notification-bell:not(.tickets-button)');await clickText('Mark all read');
   await wait(()=>evaluate('!document.querySelector(".notification-badge")'),'all read');
   await send('Emulation.setDeviceMetricsOverride',{width:720,height:520,deviceScaleFactor:1,mobile:false});
   await capture('notifications-03-small');
   assert.equal(await evaluate('document.querySelector(".notifications-dropdown").getBoundingClientRect().bottom <= innerHeight'),true);
   await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
   await wait(()=>evaluate('!document.querySelector(".notifications-dropdown")'),'Escape closes inbox');
-  assert.equal(await evaluate('document.activeElement.classList.contains("notification-bell")'),true);
+  assert.equal(await evaluate('document.activeElement.matches(".notification-bell:not(.tickets-button)")'),true);
   await close();
-  console.log('Verified bell badge, quick approve/reject, ping inbox, read and dismiss state, desktop focus gating and click routing, restart expiry/history, small window and keyboard close. No vendor calls.');
+  console.log('Verified approval modal and stack, approved requests leaving the inbox, bell badge, quick approve/reject, ping inbox, read and dismiss state, desktop focus gating and click routing, restart expiry/history, small window and keyboard close. No vendor calls.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(ws)ws.close();if(electron&&electron.exitCode===null)electron.kill();});
