@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Bot, Message } from '../../shared/types';
 import { agentPhase } from '../../shared/agentPhase';
-import type { MotionState } from './avatarMotion';
+import type { MotionState } from './plush/character';
 
 const REACTION_MS = 2400;
 

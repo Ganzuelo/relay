@@ -4,12 +4,14 @@ import { AVATAR_COLORS, isHexColor, normalizeHex } from '../../shared/types';
 import { Icon, inkColor } from '../lib/ui';
 
 /** The agent palette as round swatches, plus a custom color. Agents and projects share it. */
-export function ColorSwatches({ value, noun, className, onChange }: { value: AvatarColor | HexColor; noun: string; className?: string; onChange(c: AvatarColor | HexColor): void }) {
-  const customColor = isHexColor(value) ? value : null;
+/** `onAuto` adds a first swatch that clears the choice (value undefined), for colors Relay can pick itself. */
+export function ColorSwatches({ value, noun, className, onChange, onAuto }: { value: AvatarColor | HexColor | undefined; noun: string; className?: string; onChange(c: AvatarColor | HexColor): void; onAuto?(): void }) {
+  const customColor = value && isHexColor(value) ? value : null;
   const [customOpen, setCustomOpen] = useState(customColor !== null);
   return (
     <>
       <div className={className}>
+        {onAuto && <button type="button" aria-label={`Automatic ${noun}`} title="Automatic" className={'swatch swatch--auto' + (value === undefined ? ' is-selected' : '')} onClick={onAuto} />}
         {AVATAR_COLORS.map(color => (
           <button key={color} type="button" aria-label={`${color[0].toUpperCase() + color.slice(1)} ${noun}`} className={'swatch' + (value === color ? ' is-selected' : '')}
             style={{ background: inkColor(color) }} onClick={() => onChange(color)} />

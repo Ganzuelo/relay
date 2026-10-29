@@ -73,6 +73,8 @@
 :root[data-theme="light"] .chat-drop-overlay span { color: var(--sand-text-secondary); }
 :root[data-theme="light"] .chat-drop-overlay > div { background: var(--sand-bg-elevated); }
 :root[data-theme="light"] .shape-option.is-selected { box-shadow: inset 0 0 0 1.5px #20202460; }
+:root[data-theme="light"] .temperament-option.is-selected { box-shadow: inset 0 0 0 1.5px #20202460; }
+:root[data-theme="light"] .temperament-chip.is-selected { box-shadow: inset 0 0 0 1.5px #20202490; }
 :root[data-theme="light"] .ui-view__placeholder { background: #20202409; }
 :root[data-theme="light"] .ui-view__placeholder::after { background: linear-gradient(100deg, transparent 20%, #2020240f 50%, transparent 80%); }
 :root[data-theme="light"] .onboarding__progress li { background: #20202420; }

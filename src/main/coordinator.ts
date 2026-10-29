@@ -16,7 +16,7 @@ import { cleanContractInput, CONTRACT_FIELD_LIMIT, contractLines, ownershipConfl
 import { MAX_FOLLOWUPS, newProgress, progressInput, SUPERVISION_INTERVAL, transitionProgress } from './supervision';
 import type { WorkProgressInput, WorkState } from '../shared/types';
 import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
-import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, isHexColor, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
+import { assertAvatar, DEFAULT_AVATAR_SHAPE, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, resolveNotification, saveState, saveTickets, setKey } from './store';
 import { TicketService } from './tickets';
 import type { Adapter, ProviderAdapter, RunEvent } from './adapters/types';
@@ -810,8 +810,7 @@ export class Coordinator implements AgentToolHost {
     // Grok Bot starts new Bots as a blue hex; later Bots take the next unused color.
     const order: AvatarColor[] = ['blue', 'orange', 'green', 'violet', 'cyan', 'red', 'magenta', 'yellow', 'brown'];
     const color = order.find(c => !used.has(c)) ?? 'blue';
-    if (init.avatar && !(AVATAR_COLORS as readonly string[]).includes(init.avatar.color) && !isHexColor(init.avatar.color)) throw new Error('Invalid avatar color');
-    if (init.avatar && !(AVATAR_SHAPES as readonly string[]).includes(init.avatar.shape)) throw new Error('Invalid avatar shape');
+    if (init.avatar) assertAvatar(init.avatar);
     const role = init.roleId ? this.state.roles.find(r => r.id === init.roleId) : undefined;
     if (init.roleId && !role) throw new Error('Role not found');
     const runtime = init.runtime ?? role?.preferredRuntime ?? (this.state.runtimes.claudeCode.available ? 'claude-code' : this.state.runtimes.codex.available ? 'codex' : 'anthropic');
@@ -892,10 +891,7 @@ export class Coordinator implements AgentToolHost {
       patch = { ...patch, label: bot.label };
     }
     // Colors end up in CSS; accept only the presets or a strict #rrggbb.
-    if (patch.avatar && !(AVATAR_COLORS as readonly string[]).includes(patch.avatar.color) && !isHexColor(patch.avatar.color)) {
-      throw new Error('Invalid avatar color');
-    }
-    if (patch.avatar && !(AVATAR_SHAPES as readonly string[]).includes(patch.avatar.shape)) throw new Error('Invalid avatar shape');
+    if (patch.avatar) assertAvatar(patch.avatar);
     if (patch.pinned !== undefined && typeof patch.pinned !== 'boolean') throw new Error('Invalid pinned value.');
     if (patch.pinned !== undefined) this.setAgentPinned(botId, patch.pinned);
     const runtimeChanged = patch.runtime && patch.runtime !== bot.runtime;

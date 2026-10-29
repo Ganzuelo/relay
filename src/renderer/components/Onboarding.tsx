@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState, AvatarColor, AvatarSpec, RoleDecision, RoleSkillChoice, RuntimeKind } from '../../shared/types';
-import { AVATAR_COLORS, AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, RUNTIME_INFO } from '../../shared/types';
+import { AVATAR_COLORS, AVATAR_SHAPES, AVATAR_TEMPERAMENTS, DEFAULT_AVATAR_SHAPE, RUNTIME_INFO } from '../../shared/types';
+import { TEMPERAMENTS, temperamentOf } from '../lib/plush/model';
 import { roleTitleKey } from '../../shared/roles';
-import type { MotionState } from '../lib/avatarMotion';
+import type { MotionState } from '../lib/plush/character';
 import { api, Avatar, Icon, inkColor } from '../lib/ui';
 import { runtimeReady } from './DetailsPanel';
 import { ModelSelect } from './ModelSelect';
@@ -34,7 +35,7 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
   const STEPS: readonly Step[] = newAgent ? NEW_AGENT_STEPS : FIRST_RUN_STEPS;
   const [step, setStep] = useState<Step>(STEPS[0]);
   const [name, setName] = useState(initialName);
-  const [avatar, setAvatar] = useState<AvatarSpec>(() => ({ shape: DEFAULT_AVATAR_SHAPE,
+  const [avatar, setAvatar] = useState<AvatarSpec>(() => ({ shape: DEFAULT_AVATAR_SHAPE, temperament: 'curious',
     color: COLOR_ORDER.find(c => !state.bots.some(b => b.avatar.color === c)) ?? 'blue' }));
   const [roleId, setRoleId] = useState<string | null>(null);
   const [roleView, setRoleView] = useState<RoleView>('choose');
@@ -208,7 +209,7 @@ export function Onboarding({ state, onDone, onSetUp, mode = 'first-run', initial
 
             {step === 'look' && <>
               <h1>Give {agentName} a look</h1>
-              <p className="onboarding__lead">Pick a shape and a color. It helps you tell agents apart at a glance.</p>
+              <p className="onboarding__lead">Pick a shape, a color and a personality. It helps you tell agents apart at a glance.</p>
               <LookPicker avatar={avatar} onChange={setAvatar} />
             </>}
 
@@ -335,7 +336,7 @@ function LookPicker({ avatar, onChange }: { avatar: AvatarSpec; onChange(a: Avat
       {AVATAR_SHAPES.map(shape => (
         <button key={shape} role="radio" aria-checked={avatar.shape === shape} aria-label={`${shape} shape`}
           className={'shape-option' + (avatar.shape === shape ? ' is-selected' : '')} onClick={() => onChange({ ...avatar, shape })}>
-          <Avatar avatar={{ shape, color: avatar.color }} size={40} />
+          <Avatar avatar={{ ...avatar, shape }} seed="onboarding" size={40} />
         </button>
       ))}
     </div>
@@ -344,6 +345,14 @@ function LookPicker({ avatar, onChange }: { avatar: AvatarSpec; onChange(a: Avat
         <button key={color} role="radio" aria-checked={avatar.color === color} aria-label={`${color[0].toUpperCase() + color.slice(1)} color`}
           className={'swatch' + (avatar.color === color ? ' is-selected' : '')} style={{ background: inkColor(color) }}
           onClick={() => onChange({ ...avatar, color })} />
+      ))}
+    </div>
+    <div className="onboarding__temperaments" role="radiogroup" aria-label="Personality">
+      {AVATAR_TEMPERAMENTS.map(t => (
+        <button key={t} role="radio" aria-checked={temperamentOf(avatar, 'onboarding') === t} title={TEMPERAMENTS[t].blurb}
+          className={'temperament-chip' + (temperamentOf(avatar, 'onboarding') === t ? ' is-selected' : '')} onClick={() => onChange({ ...avatar, temperament: t })}>
+          {TEMPERAMENTS[t].label}
+        </button>
       ))}
     </div>
   </>;

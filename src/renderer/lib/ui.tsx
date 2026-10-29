@@ -1,7 +1,9 @@
 // Small shared UI primitives: icons, Bot avatars, colors, and time formatting.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
-import { attach, rigSvg, type MotionState } from './avatarMotion';
-import type { AvatarColor, AvatarShape, AvatarSpec, HexColor, RelayApi } from '../../shared/types';
+import { attachAvatar, type AvatarHandle } from './plush/renderer';
+import type { Look, MotionState } from './plush/character';
+import { temperamentOf } from './plush/model';
+import type { AvatarColor, AvatarSpec, HexColor, RelayApi } from '../../shared/types';
 import { isHexColor } from '../../shared/types';
 
 declare global { interface Window { relay: RelayApi } }
@@ -11,9 +13,6 @@ export const api = () => window.relay;
 export { Icon, type IconName } from './icons';
 
 // ---- Avatars ----
-const svgs = import.meta.glob('../assets/avatars/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-const shapeSvg = (shape: AvatarShape) => svgs[`../assets/avatars/${shape}.svg`] ?? svgs['../assets/avatars/circle.svg'];
-
 const BRIGHT: Record<AvatarColor, string> = {
   black: '#FFFFFF', gray: '#777777', brown: 'var(--sand-bg-brown-bright)', red: 'var(--sand-bg-red-bright)',
   orange: 'var(--sand-bg-orange-bright)', yellow: 'var(--sand-bg-yellow-bright)', green: 'var(--sand-bg-green-bright)',
@@ -46,70 +45,54 @@ function luminance(hex: string) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** Fraction of the avatar's box the shape's longer side fills. */
-const AVATAR_FILL = 0.94;
-
 interface AvatarProps {
   avatar: AvatarSpec;
   size?: number;
   /** Animation state; omit for a still avatar (e.g. the shape picker). */
   motion?: MotionState;
-  /** Seeds the Bot's individual rhythm so each Bot moves differently but consistently. */
+  /** Seeds the Bot's individual rhythm (and its default personality) so each Bot moves differently but consistently. */
   seed?: string;
   followPointer?: boolean;
 }
 
+/** An agent's plush character, drawn by the shared renderer in lib/plush. */
 export function Avatar({ avatar, size = 36, motion, seed, followPointer = false }: AvatarProps) {
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  // Make the SVG's internal ids unique per instance so masks never resolve to another (hidden) copy.
-  const rigged = useMemo(() => rigSvg(shapeSvg(avatar.shape).replace(/av-([a-z]+)/g, `av-$1-${uid}`)), [avatar.shape, uid]);
-  const ref = useRef<HTMLSpanElement>(null);
-  const handle = useRef<ReturnType<typeof attach> | null>(null);
-  const animated = motion !== undefined;
+  const uid = useId();
+  const id = seed ?? uid;
+  const ref = useRef<HTMLCanvasElement>(null);
+  const handle = useRef<AvatarHandle | null>(null);
+  const { shape, eyes = 'beads', glasses = 'none', prop = 'none' } = avatar;
+  const temperament = temperamentOf(avatar, id);
+  const accent = avatar.propColor && inkColor(avatar.propColor);
+  const look = useMemo<Look>(() => ({ shape, eyes, glasses, prop, temperament, accent }), [shape, eyes, glasses, prop, temperament, accent]);
+  const color = inkColor(avatar.color);
 
-  // Grok Bot draws each shape to fill ~94% of its slot (measured: 33/36 sidebar, 22/24 pill, 60/64 details).
-  // The source SVGs carry padding and differ per shape, so crop the viewBox to the body's own bounds.
-  // Runs before the animator attaches, so the measurement is of the resting pose.
+  // Attach once per identity (the seed is the agent: rhythm, glances, blinks); look, state and pointer updates go
+  // through the handle.
   useLayoutEffect(() => {
-    const svg = ref.current?.querySelector('svg');
-    if (!svg) return;
-    try {
-      const b = svg.getBBox();
-      if (!b.width || !b.height) return;
-      const side = Math.max(b.width, b.height) / AVATAR_FILL;
-      const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
-      svg.setAttribute('viewBox', `${(cx - side / 2).toFixed(3)} ${(cy - side / 2).toFixed(3)} ${side.toFixed(3)} ${side.toFixed(3)}`);
-    } catch { /* not rendered yet (e.g. hidden); keep the original framing */ }
-  }, [rigged]);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!animated || !el) return;
-    const body = el.querySelector<SVGGElement>('[data-body]'), eyes = el.querySelector<SVGGElement>('[data-eyes]');
-    if (!body || !eyes) return;
-    handle.current = attach({ body, eyes, cx: rigged.cx, cy: rigged.cy, unit: rigged.unit }, el, {
-      seed: seed ?? uid, compact: size < 48, followPointer, state: motion,
-    });
+    if (!ref.current) return;
+    handle.current = attachAvatar(ref.current, { seed: id, look, color, state: motion, followPointer });
     return () => { handle.current?.detach(); handle.current = null; };
-    // Re-rig when the SVG or the agent changes (the seed is its identity: rhythm, glances, blinks); state and
-    // pointer updates go through the handle.
-  }, [rigged, animated, seed, size < 48]);
-
-  useEffect(() => { if (motion) handle.current?.setState(motion); }, [motion]);
+  }, [id]);
+  useEffect(() => { handle.current?.setLook(look, color); }, [look, color]);
+  useEffect(() => { handle.current?.setState(motion); }, [motion]);
   useEffect(() => { handle.current?.setFollowPointer(followPointer); }, [followPointer]);
 
-  // Spin when the agent's look is edited; showing a different agent here (same component, new seed) never spins.
-  const look = `${seed ?? ''}|${avatar.shape}/${avatar.color}`;
-  const lastLook = useRef({ seed, look });
+  // React when the agent's look is edited; showing a different agent here (same component, new seed) never does.
+  const lookKey = `${id}|${shape}/${avatar.color}/${eyes}/${glasses}/${prop}/${avatar.propColor}/${temperament}`;
+  const lastLook = useRef(lookKey);
   useEffect(() => {
     const was = lastLook.current;
-    lastLook.current = { seed, look };
-    if (was.seed === seed && was.look !== look) handle.current?.poke('spin');
-  }, [look, seed]);
+    lastLook.current = lookKey;
+    if (was !== lookKey && was.startsWith(`${id}|`)) handle.current?.poke();
+  }, [lookKey, id]);
 
-  // Hovering an animated avatar makes it watch the cursor.
   const hover = (v: boolean) => () => handle.current?.setHovered(v);
-  return <span ref={ref} className="avatar" onPointerEnter={animated ? hover(true) : undefined} onPointerLeave={animated ? hover(false) : undefined} style={{ width: size, height: size, ['--grok-bot-ink' as string]: inkColor(avatar.color) }} dangerouslySetInnerHTML={{ __html: rigged.html }} />;
+  return (
+    <span className="avatar" style={{ width: size, height: size }} onPointerEnter={hover(true)} onPointerLeave={hover(false)}>
+      <canvas ref={ref} />
+    </span>
+  );
 }
 
 // ---- Time ----

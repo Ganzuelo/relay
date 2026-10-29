@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppState, Bot, Message, RuntimeKind } from '../../shared/types';
-import { AVATAR_SHAPES, DEFAULT_AVATAR_SHAPE, PERMISSION_OPTIONS, RUNTIME_INFO } from '../../shared/types';
+import type { AppState, AvatarSpec, Bot, Message, RuntimeKind } from '../../shared/types';
+import { AVATAR_EYES, AVATAR_GLASSES, AVATAR_PROPS, AVATAR_SHAPES, AVATAR_TEMPERAMENTS, DEFAULT_AVATAR_SHAPE, PERMISSION_OPTIONS, RUNTIME_INFO } from '../../shared/types';
 import { api, Avatar, Icon } from '../lib/ui';
+import { EYES, GLASSES, PROPS, SHAPE_LABELS, TEMPERAMENTS, temperamentOf } from '../lib/plush/model';
 import { ColorSwatches } from './ColorPicker';
 import { Select } from './controls';
 import { usesAccount } from '../lib/providers';
@@ -25,7 +26,7 @@ export function DetailsPanel({ state, bot, messages, onOpenConnect, onBrowseSkil
       <div className="details__top" />
       <div className="details__identity">
         <button className={'details__avatar' + (editingAvatar ? ' is-editing' : '')} aria-label="Edit agent avatar" onClick={() => setEditingAvatar(v => !v)}>
-          <BotAvatar bot={bot} messages={messages} size={64} followPointer={!editingAvatar} />
+          <BotAvatar bot={bot} messages={messages} size={editingAvatar ? 96 : 64} followPointer={!editingAvatar} />
           <span className="details__avatar-edit"><Icon name="pencil" size={14} /></span>
         </button>
         {editingAvatar ? <AvatarEditor bot={bot} onClose={() => setEditingAvatar(false)} /> : (
@@ -69,27 +70,68 @@ function InlineEdit({ value, placeholder, onSave, className, ariaLabel }: { valu
   );
 }
 
+type LookTab = 'shape' | 'color' | 'face' | 'prop' | 'personality';
+const LOOK_TABS: [LookTab, string][] = [['shape', 'Shape'], ['color', 'Color'], ['face', 'Face'], ['prop', 'Prop'], ['personality', 'Personality']];
+
 function AvatarEditor({ bot, onClose }: { bot: Bot; onClose(): void }) {
+  const [tab, setTab] = useState<LookTab>('shape');
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, [onClose]);
-  const set = (patch: Partial<Bot['avatar']>) => api().updateBot(bot.id, { avatar: { ...bot.avatar, ...patch } });
+  const a = bot.avatar;
+  const set = (patch: Partial<AvatarSpec>) => api().updateBot(bot.id, { avatar: { ...a, ...patch } });
+  const temperament = temperamentOf(a, bot.id);
+  // Previews show this agent with one thing changed, so each option is judged on the real character.
+  const option = (key: string, label: string, selected: boolean, patch: Partial<AvatarSpec>) => (
+    <button key={key} role="radio" aria-checked={selected} aria-label={label} title={label}
+      className={'shape-option' + (selected ? ' is-selected' : '')} onClick={() => set(patch)}>
+      <Avatar avatar={{ ...a, ...patch }} seed={bot.id} size={40} />
+    </button>
+  );
   return (
     <div className="avatar-editor">
-      <div className="avatar-editor__tabs">
-        <span className="tab is-selected">Agent</span>
-        <button className="avatar-editor__reset" onClick={() => set({ shape: DEFAULT_AVATAR_SHAPE })}>Reset</button>
-      </div>
-      <div className="avatar-editor__shapes">
-        {AVATAR_SHAPES.map(shape => (
-          <button key={shape} aria-label={`${shape} character shape`} className={'shape-option' + (bot.avatar.shape === shape ? ' is-selected' : '')} onClick={() => set({ shape })}>
-            <Avatar avatar={{ shape, color: bot.avatar.color }} size={34} />
-          </button>
+      <div className="avatar-editor__tabs" role="tablist">
+        {LOOK_TABS.map(([t, label]) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={'tab' + (tab === t ? ' is-selected' : '')} onClick={() => setTab(t)}>{label}</button>
         ))}
       </div>
-      <ColorSwatches className="avatar-editor__colors" noun="character color" value={bot.avatar.color} onChange={color => set({ color })} />
+      {tab === 'shape' && <div className="avatar-editor__grid" role="radiogroup" aria-label="Shape">
+        {AVATAR_SHAPES.map(shape => option(shape, `${SHAPE_LABELS[shape]} shape`, a.shape === shape, { shape }))}
+      </div>}
+      {tab === 'color' && <ColorSwatches className="avatar-editor__colors" noun="character color" value={a.color} onChange={color => set({ color })} />}
+      {tab === 'face' && <>
+        <div className="avatar-editor__label">Eyes</div>
+        <div className="avatar-editor__grid" role="radiogroup" aria-label="Eyes">
+          {AVATAR_EYES.map(eyes => option(eyes, `${EYES[eyes].label} eyes`, (a.eyes ?? 'beads') === eyes, { eyes }))}
+        </div>
+        <div className="avatar-editor__label">Glasses</div>
+        <div className="avatar-editor__grid" role="radiogroup" aria-label="Glasses">
+          {AVATAR_GLASSES.map(glasses => option(glasses, glasses === 'none' ? 'No glasses' : `${GLASSES[glasses].label} glasses`, (a.glasses ?? 'none') === glasses, { glasses }))}
+        </div>
+      </>}
+      {tab === 'prop' && <>
+        <div className="avatar-editor__grid" role="radiogroup" aria-label="Prop">
+          {AVATAR_PROPS.map(prop => option(prop, prop === 'none' ? 'No prop' : PROPS[prop].label, (a.prop ?? 'none') === prop, { prop }))}
+        </div>
+        {(a.prop ?? 'none') !== 'none' && <>
+          <div className="avatar-editor__label">Accent color</div>
+          <ColorSwatches className="avatar-editor__colors avatar-editor__accents" noun="prop accent color" value={a.propColor}
+            onChange={propColor => set({ propColor })} onAuto={() => set({ propColor: undefined })} />
+        </>}
+      </>}
+      {tab === 'personality' && <div className="avatar-editor__personalities" role="radiogroup" aria-label="Personality">
+        {AVATAR_TEMPERAMENTS.map(t => (
+          <button key={t} role="radio" aria-checked={temperament === t} className={'temperament-option' + (temperament === t ? ' is-selected' : '')} onClick={() => set({ temperament: t })}>
+            <Avatar avatar={{ ...a, temperament: t }} seed={`${bot.id}:${t}`} size={36} motion="idle" followPointer />
+            <span><b>{TEMPERAMENTS[t].label}</b><small>{TEMPERAMENTS[t].blurb}</small></span>
+          </button>
+        ))}
+      </div>}
+      <div className="avatar-editor__footer">
+        <button className="avatar-editor__reset" onClick={() => set({ shape: DEFAULT_AVATAR_SHAPE, eyes: undefined, glasses: undefined, prop: undefined, propColor: undefined })}>Reset look</button>
+      </div>
     </div>
   );
 }

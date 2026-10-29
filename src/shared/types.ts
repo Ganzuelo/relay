@@ -4,22 +4,49 @@ import type {
   SandboxPreferences, SandboxResumeResult, SandboxSetupSaved, SandboxStartVmResult, SandboxTestResult,
 } from './sandbox';
 
-export const AVATAR_SHAPES = ['circle', 'square', 'triangle', 'diamond', 'rectangle', 'oval'] as const;
+export const AVATAR_SHAPES = ['circle', 'square', 'triangle', 'rectangle', 'diamond', 'heart', 'cloud'] as const;
 export type AvatarShape = (typeof AVATAR_SHAPES)[number];
 export const DEFAULT_AVATAR_SHAPE: AvatarShape = 'circle';
-/** Shapes from the earlier 13-shape set, mapped to the closest current shape (saved agents migrate on load). */
+/** Shapes from earlier sets, mapped to the closest current shape (saved agents migrate on load). */
 export const LEGACY_AVATAR_SHAPES: Record<string, AvatarShape> = {
-  blob: 'circle', clover: 'circle', flower: 'circle', heart: 'circle', cloud: 'oval', teardrop: 'oval',
+  oval: 'circle', blob: 'circle', clover: 'cloud', flower: 'cloud', teardrop: 'triangle',
   tablet: 'rectangle', wedge: 'triangle', house: 'triangle', sparkle: 'diamond', star: 'diamond', hex: 'square',
 };
 
-// Order and names match Grok Bot's avatar editor swatches.
+export const AVATAR_EYES = ['beads', 'wide', 'sleepy', 'googly'] as const;
+export type AvatarEyes = (typeof AVATAR_EYES)[number];
+export const AVATAR_GLASSES = ['none', 'round', 'square'] as const;
+export type AvatarGlasses = (typeof AVATAR_GLASSES)[number];
+export const AVATAR_PROPS = ['none', 'beanie', 'tophat', 'cap', 'crown', 'sprout', 'headphones', 'antenna'] as const;
+export type AvatarProp = (typeof AVATAR_PROPS)[number];
+/** Personality presets: each sets how the character moves, blinks, watches the user and reacts. */
+export const AVATAR_TEMPERAMENTS = ['curious', 'steady', 'shy', 'calm', 'upbeat', 'dramatic'] as const;
+export type AvatarTemperament = (typeof AVATAR_TEMPERAMENTS)[number];
+
 export const AVATAR_COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'] as const;
 export type AvatarColor = (typeof AVATAR_COLORS)[number];
 
 /** A custom avatar color as `#rrggbb`. */
 export type HexColor = `#${string}`;
-export interface AvatarSpec { shape: AvatarShape; color: AvatarColor | HexColor }
+/** An agent's character. Fields after `color` are optional so avatars saved before they existed keep loading. */
+export interface AvatarSpec {
+  shape: AvatarShape; color: AvatarColor | HexColor;
+  eyes?: AvatarEyes; glasses?: AvatarGlasses; prop?: AvatarProp; temperament?: AvatarTemperament;
+  /** The prop's accent color; unset picks one that suits the character's color. */
+  propColor?: AvatarColor | HexColor;
+}
+
+/** Throws unless every field of an avatar is one Relay knows (colors end up in CSS and the renderer). */
+export function assertAvatar(a: AvatarSpec) {
+  const has = (list: readonly string[], v: unknown) => typeof v === 'string' && list.includes(v);
+  if (!has(AVATAR_COLORS, a.color) && !isHexColor(a.color)) throw new Error('Invalid avatar color');
+  if (!has(AVATAR_SHAPES, a.shape)) throw new Error('Invalid avatar shape');
+  if (a.eyes !== undefined && !has(AVATAR_EYES, a.eyes)) throw new Error('Invalid avatar eyes');
+  if (a.glasses !== undefined && !has(AVATAR_GLASSES, a.glasses)) throw new Error('Invalid avatar glasses');
+  if (a.prop !== undefined && !has(AVATAR_PROPS, a.prop)) throw new Error('Invalid avatar prop');
+  if (a.propColor !== undefined && !has(AVATAR_COLORS, a.propColor) && !isHexColor(a.propColor)) throw new Error('Invalid avatar prop color');
+  if (a.temperament !== undefined && !has(AVATAR_TEMPERAMENTS, a.temperament)) throw new Error('Invalid avatar personality');
+}
 
 export const isHexColor = (c: string): c is HexColor => /^#[0-9a-f]{6}$/i.test(c);
 
