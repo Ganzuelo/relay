@@ -1,6 +1,6 @@
 # Tickets
 
-Phases 1 and 2 are built (2026-10-25); phases 3 and 4 are still plans. Local ticket tracking for stories, bugs and tasks, kept on this computer, that agents can file and be assigned to. The goal is one place that answers "what am I in the middle of?" across every project, for someone who keeps several pieces of work going at once.
+Phases 1 and 2 are built (2026-10-25), plus a full ticket composer and detail dialog (2026-10-27); phases 3 and 4 are still plans. Local ticket tracking for stories, bugs, tasks and spikes, kept on this computer, that agents can file and be assigned to. The goal is one place that answers "what am I in the middle of?" across every project, for someone who keeps several pieces of work going at once.
 
 Tickets replaced the per-project task lists (`Project.todos`) on 2026-10-25. Every existing task became a ticket, and the older tools and rules keep working.
 
@@ -16,9 +16,11 @@ Tickets replaced the per-project task lists (`Project.todos`) on 2026-10-25. Eve
 
 - **Migration.** On first load, every `Project.todos` entry became a ticket (type `task`, priority `normal`, keys in creation order, ids kept), and a copy of `state.json` was kept as `state.json.before-tickets`.
 - **Keys.** Each project gets a prefix of 2–5 capital letters, suggested from its name (Relay → `REL`). Tickets without a project use `RLY`. Each prefix has its own counter; numbers are never reused, including after deletes. Moving a ticket gives it a new key and keeps the old one as an alias.
-- **Limits.** Up to 300 open tickets per project (and 300 without a project); done tickets don't count.
+- **Fields.** Types: Story, Bug, Task, Spike. Statuses: Inbox, Backlog, Todo, In Progress (`doing`), In Review (`review`), Blocked, Done, Canceled. Priorities: Urgent, High, Medium (`normal`), Low. Tickets also carry labels and attachments (copied into Relay like chat attachments, up to 50 MB in total). A ticket can be assigned to an agent or to the user.
+- **Limits.** Up to 300 open tickets per project (and 300 without a project); Done and Canceled tickets don't count.
 - **MCP tools.** `list_tickets` (filter by project, status, assignee, label, text) and `manage_ticket`; `list_project_tasks` and `manage_project_task` stay as aliases. Every tool accepts a key (`REL-42`) or an alias in place of an id. Permissions: the primary agent adds, edits, assigns and removes; other agents change status and notes on tickets assigned to them; with no primary agent, any agent manages.
-- **Sending to an agent.** Giving an open ticket to an agent queues a message to it; on delivery a `todo` ticket moves to `doing` (`TodoRef`). See [projects.md](projects.md#tickets).
+- **Sending to an agent.** Giving an open ticket to an agent (in the composer, or by changing the assignee) queues a message to it; on delivery a Backlog or Todo ticket moves to In Progress (`TodoRef`). Tickets assigned to the user, closed tickets and Inbox tickets are never sent. See [projects.md](projects.md#tickets).
+- **Where new tickets land.** The composer uses the status you pick (default Backlog). `/ticket` and other quick captures go to the Inbox. Tickets an agent adds go to Todo in a project, or to the Inbox without one, unless it sets a status.
 - **Code.** `src/main/tickets.ts` (`TicketService`: keys, prefixes, moves, merge, migration), `src/main/store.ts` (`loadTickets`, `saveTickets`, `backupState`), coordinator methods `addTicket`, `captureTicket`, `updateTicket`, `removeTicket`, `mergeTicket`, `sendTicket` and the MCP handlers, `src/renderer/components/Tickets.tsx` (rows, project Tickets section, Work view, quick capture, shortcut setting).
 - **The managing agent's tickets in a project skip the Inbox**, as tasks did, so planning and `dispatch: true` keep working. Only tickets without a project, captured tickets and (phase 4) tickets other agents file wait there. Agents can't move a ticket out of the Inbox or back into it.
 - **The primary agent can still remove tickets**, as it could remove tasks. The user deletes from the editor, and dismisses from the Inbox with a second click.
@@ -26,9 +28,10 @@ Tickets replaced the per-project task lists (`Project.todos`) on 2026-10-25. Eve
 - **Removing a project** keeps its tickets: they move to No project with `RLY` keys, and the old keys still resolve.
 - **Merging** adds the merged ticket's title and notes to the target's notes and fails rather than truncating past 4,000 characters.
 - **No sidebar section** (changed 2026-10-25 after trying it). The sidebar header has a **Tickets** button beside the bell, with the Needs you plus Inbox count as its badge; it opens the cross-project page (called Tickets, not Work). A **+** button after search offers New agent, New ticket and New project.
-- **Quick capture** has a project picker (No project or any project), defaulting to the project on screen. It opens from + > New ticket, the page's New ticket button, Ctrl/Cmd+Shift+K inside the window and, through Electron's global shortcut, from other apps. Settings > Tickets records a new shortcut or turns the system-wide one off; if another app holds it, only the in-window shortcut works. Typing `/` at the start of a message lists commands ([slash-commands.md](slash-commands.md)). `/ticket <text>` files the ticket instead of messaging the agent, with the agent's current project as the default and a link to the chat.
-- **Tickets page**: Now is `doing` tickets that don't need the user; Needs you is `blocked` tickets plus `doing` tickets whose agent is waiting on an approval; Inbox rows can be accepted, merged into another ticket or dismissed; Up next is `todo` grouped by project (rows leave out the project chip); done tickets from the last seven days are folded away. The Tickets button's badge counts Needs you plus the Inbox.
-- **Not built yet**: resume notes, history and the ticket page (phase 3), branch/commit links, key links in text and agents filing into the Inbox (phase 4). `Ticket.links` holds only session links so far.
+- **New ticket** opens a composer: title, description, type (default Task), status (default Backlog), priority (default Medium), project (defaulting to the project on screen), assignee, labels and attachments. It opens from + > New ticket, the page's New ticket button, Ctrl/Cmd+Shift+K inside the window and, through Electron's global shortcut, from other apps.
+- **Ticket rows** show the key, a status button (click to change status), the description (or the title when there's none), the assignee and the date added. Opening a row shows the ticket read-only (status, priority, assignee, description, project, labels, attachments, earlier keys); **Edit** switches to the editor. Long descriptions scroll inside the dialog while the title and actions stay put. Settings > Tickets records a new shortcut or turns the system-wide one off; if another app holds it, only the in-window shortcut works. Typing `/` at the start of a message lists commands ([slash-commands.md](slash-commands.md)). `/ticket <text>` files the ticket instead of messaging the agent, with the agent's current project as the default and a link to the chat.
+- **Tickets page**, filterable by project, assignee, type and label, in this order: Now (In Progress tickets that don't need the user); In Review; Needs you (Blocked tickets, plus In Progress or In Review tickets whose agent is waiting on an approval); Inbox (accept, merge into another ticket, or dismiss); Up next (Todo, grouped by project); Backlog; then Done and Canceled tickets from the last seven days, folded away. The Tickets button's badge counts Needs you plus the Inbox.
+- **Not built yet**: resume notes, activity history and a ticket panel beside the current view (phase 3), branch/commit links, key links in text and agents filing into the Inbox (phase 4). `Ticket.links` holds only session links so far.
 - **Tests**: `npm run test:tickets` (keys, prefixes, moves, merge, limits, migration with a crash mid-way, saving), `npm run test:agents` (MCP rules, Inbox, dispatch), `npm run test:tickets-ui` (Tickets page, Inbox actions, capture and its project picker, prefix editor, shortcut recording; screenshots in `scratch/tickets-ui`).
 
 ## Model
@@ -36,8 +39,8 @@ Tickets replaced the per-project task lists (`Project.todos`) on 2026-10-25. Eve
 This is the planned model. `resume` and `TicketEvent` (phase 3) aren't in the code yet, and nothing creates non-session `TicketLink`s yet (phase 4). The built types are in `src/shared/types.ts`.
 
 ```ts
-type TicketType = 'story' | 'bug' | 'task';
-type TicketStatus = 'inbox' | 'todo' | 'doing' | 'blocked' | 'done';
+type TicketType = 'story' | 'bug' | 'task' | 'spike';
+type TicketStatus = 'inbox' | 'backlog' | 'todo' | 'doing' | 'review' | 'blocked' | 'done' | 'canceled';
 type TicketPriority = 'urgent' | 'high' | 'normal' | 'low';
 
 interface Ticket {
@@ -62,7 +65,7 @@ interface Ticket {
 
 interface ResumeNote { text: string; by: string; at: number }
 type TicketLink =
-  | { kind: 'session'; sessionId: string }
+  | { kind: 'session'; botId: string; sessionId: string }
   | { kind: 'branch'; name: string }
   | { kind: 'commit'; hash: string; subject: string }
   | { kind: 'ticket'; ticketId: string; relation: 'blocks' | 'related' | 'duplicate' };
@@ -79,7 +82,7 @@ interface TicketEvent {       // activity history, append-only
 ```
 
 - **Keys.** Each project gets a prefix of 2–5 capital letters, suggested from its name (Relay → `REL`) and editable before the first ticket exists. Each prefix has its own counter in `tickets.json`. Numbers are never reused, including after deletes. Prefixes are unique case-insensitively.
-- **Status.** `inbox` is the only addition. `todo`, `doing`, `blocked` and `done` keep today's meanings, so `TodoRef` delivery (todo → doing) carries over.
+- **Status.** `todo`, `doing`, `blocked` and `done` kept the old task meanings. `inbox` came with phase 1; `backlog`, `review` and `canceled` were added on 2026-10-27.
 - **Deleting.** A ticket is deleted only by the user. Its key stays used.
 
 ## Phase 3 (planned): resume notes and history

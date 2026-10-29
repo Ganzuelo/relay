@@ -49,7 +49,7 @@ Lists Markdown from the usual folders (the root, docs, doc, documentation, resea
 
 ### Tickets
 
-The project's tickets (see [tickets.md](tickets.md)). Giving an open ticket to an agent queues a message to that agent with the title, notes, project folder and ticket, behind anything it's already doing; the send button on a row sends it again. When it's delivered, a `todo` ticket moves to `doing`. Rows show what the assignee is doing about it: queued (or queued and paused), working, or needs you.
+The project's tickets (see [tickets.md](tickets.md)). Giving an open ticket to an agent queues a message to that agent with the title, notes, project folder and ticket, behind anything it's already doing; the send button on a row sends it again. When it's delivered, a Backlog or Todo ticket moves to In Progress. Rows show what the assignee is doing about it: queued (or queued and paused), working, or needs you.
 
 The module can be made **private** from its menu: only the user sees the board. Agents can't list, add or change its tickets, it's left out of the managing agent's overview, and tickets on it can't be assigned or sent to agents. A ticket filed into a project without the module (by an agent, quick capture or the Tickets page) adds the module so the ticket shows.
 

@@ -17,7 +17,7 @@ Agents run on **Claude Code** and **Codex** locally, or chat through your **Clau
 - **Routines.** Schedules, one-time reminders, intervals and authenticated local webhooks that run an agent while Relay is open.
 - **Tasks.** Each agent keeps separate task sessions with checkpoints, so you can start fresh or continue with context.
 - **Projects.** Group work on a folder on this computer, a cloned GitHub repository or a remote server over SSH. Project pages are built from modules: Repository (read-only Git view), Docs, Tickets and Deployments (Vercel and GitHub Pages status).
-- **Tickets.** Local stories, bugs and tasks with keys (`REL-42`) across projects, a Tickets page for what's in progress and what needs you, and quick capture with Ctrl/Cmd+Shift+K.
+- **Tickets.** Local stories, bugs, tasks and spikes with keys (`REL-42`) across projects, assignable to agents or yourself, a Tickets page for what's in progress, in review and needs you, and a new-ticket composer on Ctrl/Cmd+Shift+K.
 - **Chat.** Attach files and images, queue messages while an agent is busy, and use slash commands (`/ticket`, `/task`, `/handoff`, `/attach`, skills).
 - **Interactive answers.** Agents can answer with sandboxed interactive views (charts, calculators, diagrams).
 - **Appearance.** Light, dark or system theme, and a choice of font.
