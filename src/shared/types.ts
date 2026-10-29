@@ -280,6 +280,8 @@ export interface TaskSession {
   historyLimited?: boolean;
   /** Project and execution folder belong to the task, not the agent's defaults. */
   projectId?: string;
+  /** A trusted local project the user chose for this task. Its folder trust applies only while that trust stays valid. */
+  trustedProjectId?: string;
   workspace?: ProjectWorkspace;
   /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
   folders?: string[];
@@ -306,6 +308,10 @@ export type ProjectModule =
   | { kind: 'deployments' };
 export type ProjectModuleKind = ProjectModule['kind'];
 export interface Project {
+  /** Explicit desktop consent; absent on legacy/imported projects. */
+  folderTrust?: import('./projectTrust').ProjectFolderTrust;
+  /** Changes on explicit consent, revoke and location changes; invalidates pending UI. */
+  folderTrustRevision?: string;
   /** Absent on projects saved before modules: they show every module, as the page did then. */
   modules?: ProjectModule[];
   repository?: RepositoryLink | null;
@@ -430,7 +436,7 @@ export interface ProjectDoc { path: string; title: string; modifiedAt: number }
 export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location' | 'repository' | 'deploymentLinks' | 'modules'>>;
 export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
-export interface ProjectInfo extends Project { folderMissing: boolean }
+export interface ProjectInfo extends Project { folderMissing: boolean; folderTrustValid: boolean }
 export interface ProjectWorkspace {
   id: string;
   projectId: string;
@@ -986,6 +992,8 @@ export interface RelayApi {
   interrupt(botId: string): Promise<void>;
   resetSession(botId: string): Promise<void>;
   startTask(botId: string, carryContext: boolean): Promise<void>;
+  /** User-only: binds the agent's current task to a trusted local project, or clears the binding with null. */
+  setTaskProject(botId: string, projectId: string | null): Promise<void>;
   switchTask(botId: string, sessionId: string): Promise<void>;
   saveTaskContext(botId: string, title: string, checkpoint: TaskCheckpoint, memoryNotes: string): Promise<void>;
   handoffTask(fromBotId: string, toBotId: string, input?: Partial<TaskCheckpoint> & WorkContractInput & { message?: string; ticket?: string }): Promise<{ sessionId: string }>;
@@ -1034,6 +1042,8 @@ export interface RelayApi {
   /** Saves a new server's confirmed host key to known_hosts. */
   trustSshServer(server: NonNullable<McpConnectionInput['ssh']>, fingerprint: string): Promise<void>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;
+  confirmProjectTrust(id: string): Promise<Project>;
+  revokeProjectTrust(id: string): Promise<Project>;
   /** Adds the repository at `folder` to Git's global safe.directory list, for repositories another account owns (usual on network drives). */
   trustRepository(folder: string): Promise<void>;
   /** Repositories visible to the signed-in GitHub CLI account. `unavailable` means the CLI is missing or signed out. */

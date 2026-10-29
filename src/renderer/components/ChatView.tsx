@@ -178,7 +178,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       </div>
       <div className="chat__composer" inert={!!pair}>
         {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
-        <Composer key={place} bot={bot} agents={otherAgents} skills={state.skills} providers={state.providers} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? targetName => setHandoffDraft({ targetName }) : undefined} />
+        <Composer key={place} bot={bot} agents={otherAgents} skills={state.skills} providers={state.providers} projects={state.projects} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? targetName => setHandoffDraft({ targetName }) : undefined} />
       </div>
       {outline?.place === place && !pair && <ToolOutline key={place} agentName={bot.name} focusId={outline.focusId}
         messages={messages.filter(m => !hidden.has(m.id) && !anchors.has(m.id) && visibleTool(m))} onClose={() => setOutline(null)} />}
@@ -594,7 +594,7 @@ function handoffTarget(agents: Bot[], arg: string): Bot | 'several' | undefined 
   return undefined;
 }
 
-function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; skills: SkillInfo[]; providers: AppState['providers']; spellcheck: boolean; neutral: boolean; onStartHandoff?(targetName?: string): void }) {
+function Composer({ bot, agents, skills, providers, projects, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; skills: SkillInfo[]; providers: AppState['providers']; projects: AppState['projects']; spellcheck: boolean; neutral: boolean; onStartHandoff?(targetName?: string): void }) {
   const draftKey = `relay-draft:${bot.id}:${bot.activeSessionId ?? ''}`;
   const attachmentKey = draftKey + ':attachments';
   const readFiles = (): Attachment[] => {
@@ -626,6 +626,10 @@ function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStart
   const ref = useRef<HTMLTextAreaElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   const busy = bot.status === 'working' || bot.status === 'waiting';
+  // Local projects the user trusted; the main process re-validates trust when binding and on every use.
+  const trustedProjects = projects.filter(p => !p.location && p.folderTrust);
+  const taskProject = projects.find(p => p.id === bot.sessions?.find(s => s.id === bot.activeSessionId)?.trustedProjectId);
+  const setTaskProject = (projectId: string | null) => { setError(''); api().setTaskProject(bot.id, projectId).catch(e => setError(ipcError(e))); };
 
   const addFiles = async (incoming: File[]) => {
     if (!incoming.length || importPending.current) return;
@@ -866,6 +870,10 @@ function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStart
       {dragging && dropTarget && createPortal(<div className="chat-drop-overlay" role="status"><div><Icon name="paperclip" size={32} /><strong>Drop files to attach</strong><span>Images, PDFs, and text files</span></div></div>, dropTarget)}
       {error && <p role="alert" className="skills-tab__error">{error}</p>}
       {notice && <p role="status" className="attachment-status">{notice}</p>}
+      {taskProject && <div className="task-project" role="status">
+        <span className="chip" title={taskProject.folderTrust?.root ?? taskProject.path}><Icon name="folder" size={12} />{taskProject.name}{taskProject.folderTrust ? ' · trusted' : ' · not trusted'}</span>
+        <button className="icon-button icon-button--ghost task-project__remove" disabled={busy} aria-label={`Stop working in ${taskProject.name} for this task`} title="Stop working in this project for this task" onClick={() => setTaskProject(null)}><Icon name="close" size={12} /></button>
+      </div>}
       {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
       {importing && <p className="attachment-status" role="status">Adding files…</p>}
       {slashOpen && (
@@ -942,6 +950,7 @@ function Composer({ bot, agents, skills, providers, spellcheck, neutral, onStart
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
           { icon: 'paperclip', label: 'Attach files', disabled: importing, onSelect: () => picker.current?.click() },
           { icon: 'pencil-square', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
+          ...trustedProjects.filter(p => p.id !== taskProject?.id).map(p => ({ icon: 'folder' as const, label: `Work in ${p.name}`, disabled: busy, onSelect: () => setTaskProject(p.id) })),
           ...(onStartHandoff ? [{ icon: 'arrow-left-right' as const, label: 'Hand off task to…', onSelect: onStartHandoff }] : []),
         ]} />
       )}

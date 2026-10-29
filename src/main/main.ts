@@ -175,6 +175,7 @@ function registerIpc() {
   handle('interrupt', id => coordinator.interrupt(id));
   handle('resetSession', id => coordinator.resetSession(id));
   handle('startTask', (...args) => coordinator.startTask(...args as Parameters<Coordinator['startTask']>));
+  handle('setTaskProject', (botId, projectId) => coordinator.setTaskProject(botId, projectId));
   handle('switchTask', (...args) => coordinator.switchTask(...args as Parameters<Coordinator['switchTask']>));
   handle('saveTaskContext', (...args) => coordinator.saveTaskContext(...args as Parameters<Coordinator['saveTaskContext']>));
   handle('handoffTask', (fromBotId, toBotId, input) => coordinator.userHandoffTask(fromBotId, toBotId, input));
@@ -216,8 +217,24 @@ function registerIpc() {
   handle('removeDeploymentConnection', (projectId, id) => deployments.remove(projectId, id));
   handle('deploymentStatus', (projectId, id) => deployments.status(projectId, id));
   // Projects
+  const confirmSavedProject = async (project: import('../shared/types').Project, previousPath?: string) => {
+    if (project.location) return project;
+    try { return await coordinator.projectTrust.confirm(project.id, previousPath); }
+    catch (error) {
+      // The project is already saved. Do not make the user retry creation and hit a duplicate.
+      await dialog.showMessageBox({ type: 'warning', title: 'Project saved without folder trust',
+        message: `${project.name} was saved without trusting its folder.`, detail: (error as Error).message,
+        buttons: ['OK'], defaultId: 0, cancelId: 0 });
+      return coordinator.projects.get(project.id);
+    }
+  };
   handle('listProjects', () => coordinator.projects.list());
-  handle('createProject', input => coordinator.projects.save(input));
+  handle('createProject', async input => {
+    const project = await coordinator.projects.save(input);
+    return confirmSavedProject(project);
+  });
+  handle('confirmProjectTrust', id => coordinator.projectTrust.confirm(id));
+  handle('revokeProjectTrust', id => coordinator.projectTrust.revoke(id));
   handle('checkSshProject', (server, folder) => checkSshProject(server, folder));
   handle('trustSshServer', (server, fingerprint) => trustSshServer(server, fingerprint));
   handle('listSshServers', () => listSshServers(coordinator.state));
@@ -226,7 +243,11 @@ function registerIpc() {
   handle('removeSshConnection', id => coordinator.removeSshConnection(id));
   handle('browseSshFolder', (server, folder) => browseSshFolder(server, folder));
   handle('createSshProject', (input, server) => createSshProject(coordinator.projects, coordinator.connections, input, server));
-  handle('updateProject', (id, patch) => coordinator.projects.update(id, patch));
+  handle('updateProject', async (id, patch) => {
+    const previous = coordinator.projects.get(id).path;
+    const project = await coordinator.projects.update(id, patch);
+    return !project.location && previous !== project.path ? confirmSavedProject(project, previous) : project;
+  });
   handle('removeProject', id => { coordinator.projects.assertRemovable(id); deployments.clear(id); return removeProjectWithConnection(coordinator.projects, coordinator.connections, id); });
   // Tickets
   handle('addTicket', (input, session) => coordinator.addTicket(input, session));
@@ -342,7 +363,7 @@ function notify(botId: string, title: string, body: string, notificationId?: str
 }
 
 app.whenReady().then(async () => {
-  coordinator = new Coordinator();
+  coordinator = new Coordinator(options => dialog.showMessageBox(options));
   handleUiScheme(id => coordinator.findUiView(id), botId => coordinator.uiAccent(botId));
   handleAudioScheme();
   const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui, coordinator, coordinator.memoryTools, coordinator.setupTools);

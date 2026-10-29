@@ -1,3 +1,5 @@
+import { ProjectTrustController } from './projectTrustController';
+import { projectTrustContains, validProjectFolderTrust } from './projectTrust';
 // Owns app state and runs: routes prompts to the Bot's runtime adapter and turns adapter events into messages.
 import { ENVIRONMENT_INSTRUCTIONS, type AgentEnvironments } from './sandbox/environments';
 import { randomUUID } from 'node:crypto';
@@ -130,7 +132,32 @@ export class Coordinator implements AgentToolHost {
   readonly projects = new ProjectService({
     state: this.state,
     workspaceRoot: path.join(app.getPath('userData'), 'relay', 'project-workspaces'),
+    locationChanged: id => this.projectTrust.invalidate(id),
     changed: () => { this.tickets.detachRemovedProjects(); this.invalidateHiddenCollaboration(); this.emit({ type: 'projects', projects: this.state.projects }); saveState(this.state, true); },
+  });
+  readonly projectTrust = new ProjectTrustController({
+    confirm: options => {
+      if (!this.confirmProjectFolder) throw new Error('Project trust requires the desktop confirmation UI.');
+      return this.confirmProjectFolder(options);
+    },
+    get: id => this.projects.get(id), changed: () => this.projects.notifyChanged(),
+    invalidate: id => {
+      for (const bot of this.state.bots) {
+        for (const session of bot.sessions ?? []) {
+          const ticket = session.contract?.ticketId ? this.tickets.find(session.contract.ticketId) : undefined;
+          const grant = this.collaboration.get(bot, session, true);
+          const originatingProject = grant?.tickets.some(t => this.tickets.find(t.id)?.projectId === id);
+          if (session.projectId !== id && session.trustedProjectId !== id && ticket?.projectId !== id && !originatingProject) continue;
+          this.collaboration.revoke(bot.id, session.id);
+          const run = this.runs.get(bot.id);
+          if (run?.taskSessionId === session.id) { run.toolAbort.abort(); run.abort.abort(); }
+        }
+      }
+      // Invalidate descendants too, including consultations on a different task.
+      for (const run of this.runs.values()) if (run.collaboration && !this.collaboration.valid(run.collaboration)) {
+        run.toolAbort.abort(); run.abort.abort();
+      }
+    },
   });
   readonly tickets = new TicketService({
     state: this.state, load: loadTickets, save: saveTickets, backup: () => backupState('before-tickets'),
@@ -219,7 +246,8 @@ export class Coordinator implements AgentToolHost {
     const ceiling = run?.ceiling ?? grant;
     if (!ceiling) return bot;
     let permissions = lesserPermission(bot.permissions, ceiling.permissions);
-    if (permissions === 'auto' && !ceiling.folders.some(f => insideFolder(f, this.workingFolder(bot)))) permissions = 'standard';
+    // Relay's private workspace never widens the sender's authority; a chosen folder (bot.cwd) must sit inside the ceiling.
+    if (permissions === 'auto' && bot.cwd && !ceiling.folders.some(f => insideFolder(f, bot.cwd!))) permissions = 'standard';
     return { ...bot, permissions, mcpConnectionIds: (bot.mcpConnectionIds ?? []).filter(id => ceiling.connections.includes(id)), appGrants: {} };
   }
 
@@ -246,7 +274,7 @@ export class Coordinator implements AgentToolHost {
     putMessage: m => this.putMessage(m),
     agentName: botId => this.state.bots.find(b => b.id === botId)?.name ?? 'the agent',
   });
-  constructor() {
+  constructor(private readonly confirmProjectFolder?: (options: import('electron').MessageBoxOptions) => Promise<{ response: number }>) {
     try { this.state.memoryCount = this.memory.count(); } catch (e) { console.error('Relay memory is unavailable:', e); }
     try { this.audio.recover(this.state.messages); } catch (e) { console.error('Audio card recovery failed:', e); }
   }
@@ -573,15 +601,63 @@ export class Coordinator implements AgentToolHost {
     return dir;
   }
 
+  private trustedTaskProject(bot: Bot): Project | undefined {
+    const session = activeSession(bot);
+    const ticket = session.contract?.ticketId ? this.tickets.find(session.contract.ticketId) : undefined;
+    // Conflicting bindings (for example a ticket from another project) are ambiguous, so neither applies.
+    const ids = new Set([session.projectId, session.trustedProjectId, ticket?.projectId].filter(Boolean));
+    if (ids.size !== 1) return undefined;
+    const [id] = ids;
+    const project = this.state.projects.find(p => p.id === id);
+    const run = this.runs.get(bot.id);
+    if (run && (run.abort.signal.aborted || run.taskSessionId !== session.id
+      || (run.collaboration && !this.collaboration.valid(run.collaboration)))) return undefined;
+    return project && validProjectFolderTrust(project, project.folderTrust) ? project : undefined;
+  }
+
+  private trustedProjectRead(bot: Bot, target: string): boolean {
+    const project = this.trustedTaskProject(bot);
+    return !!project && projectTrustContains(project, project.folderTrust, target)
+      && this.writableFolders(bot).some(root => insideFolder(root, target));
+  }
+
   /** Where Auto may change files without asking: the working folder plus folders the user allowed for the current task. */
   private writableFolders(bot: Bot): string[] {
-    const folders = [this.workingFolder(bot), ...(activeSession(bot).folders ?? [])];
+    const project = this.trustedTaskProject(bot);
+    const folders = [this.workingFolder(bot), ...(activeSession(bot).folders ?? []), ...(project ? [project.folderTrust!.root] : [])];
     const run = this.runs.get(bot.id);
     const grant = run?.collaboration;
     const ceiling = run?.ceiling ?? grant;
     if (!ceiling) return folders;
     if (grant && !this.collaboration.valid(grant)) return [];
-    return folders.filter(f => ceiling.folders.some(root => insideFolder(root, f)));
+    // The receiver keeps its own private workspace; everything else must already be within the sender's folders.
+    const own = bot.cwd ? undefined : this.workingFolder(bot);
+    return folders.filter(f => f === own || ceiling.folders.some(root => insideFolder(root, f)));
+  }
+
+  /** User-only (renderer IPC): choose the trusted local project the current task works in, or clear it with null. */
+  setTaskProject(botId: string, projectId: string | null) {
+    const bot = this.idle(botId);
+    const session = activeSession(bot);
+    if (projectId === null) {
+      if (!session.trustedProjectId) return;
+      const name = this.state.projects.find(p => p.id === session.trustedProjectId)?.name ?? 'the project';
+      delete session.trustedProjectId;
+      this.revokeCollaboration(botId, session.id);
+      this.putBot(bot);
+      this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: `This task no longer works in the ${name} folder.` });
+      return;
+    }
+    const project = this.state.projects.find(p => p.id === projectId);
+    if (!project) throw new Error('Project not found.');
+    if (project.location) throw new Error(`${project.name} is on another computer. Only local project folders can be trusted.`);
+    if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`Trust the ${project.name} folder first, from the project's Folder access.`);
+    if (session.trustedProjectId === project.id) return;
+    session.trustedProjectId = project.id;
+    this.revokeCollaboration(botId, session.id);
+    this.putBot(bot);
+    this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(),
+      text: `This task works in the trusted ${project.name} folder (${project.folderTrust!.root}). ${permissionInFolder(bot.permissions)}` });
   }
 
   /** Lets the agent change files in `folder` for the rest of its current task; a new task starts without it. */
@@ -1073,7 +1149,7 @@ export class Coordinator implements AgentToolHost {
     const engineChanged = carryContext && engineOf(previous.configuration) !== engineOf(configuration(bot, this.state));
     const session: TaskSession = { id: randomUUID(), title: carryContext ? previous.title : 'New task', createdAt: Date.now(),
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
-      projectId: previous.projectId, workspace: carryContext ? previous.workspace : undefined,
+      projectId: previous.projectId, trustedProjectId: previous.trustedProjectId, workspace: carryContext ? previous.workspace : undefined,
       // A continuation is the same work: ownership and the report owed to the delegating agent carry over.
       ...(carryContext && previous.contract ? { contract: structuredClone(previous.contract) } : {}),
       ...(carryContext && previous.requestedBy ? { requestedBy: previous.requestedBy } : {}),
@@ -1664,6 +1740,7 @@ export class Coordinator implements AgentToolHost {
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
         writableFolders: () => this.writableFolders(bot),
+        projectReadAllowed: target => this.trustedProjectRead(bot, target),
         requestApproval: ({ title, detail, folder }) => new Promise<boolean>((resolve, reject) => {
           if (run.collaboration && !this.collaboration.valid(run.collaboration)) { reject(new Error('Task collaboration was revoked.')); return; }
           const requestId = randomUUID();
@@ -1937,7 +2014,8 @@ export class Coordinator implements AgentToolHost {
       let task = o.toSessionId ? to.sessions!.find(s => s.id === o.toSessionId)! : to.sessions!.find(s => this.collaboration.get(to, s, true)?.id === source.id || this.sameCollaboration(this.collaboration.get(to, s, true), source));
       if (!task) {
         task = { id: randomUUID(), title: text.replace(/\s+/g, ' ').slice(0, 70), createdAt: now,
-          configuration: configuration(to, this.state), checkpoint: emptyCheckpoint(), carryover: '', projectId: source.projectId };
+          configuration: configuration(to, this.state), checkpoint: emptyCheckpoint(), carryover: '', projectId: source.projectId,
+          trustedProjectId: from.sessions?.find(s => s.id === source.sessionId)?.trustedProjectId };
         to.sessions!.push(task);
       }
       o.toSessionId = task.id;
@@ -2345,7 +2423,10 @@ export class Coordinator implements AgentToolHost {
   /** In Auto, tells the agent where it can change files freely and how to ask for another folder. */
   private folderInstructions(bot: Bot): string {
     bot = this.executionBot(bot);
-    if (bot.permissions !== 'auto') return '';
+    const project = this.trustedTaskProject(bot);
+    if (bot.permissions !== 'auto') return project
+      ? `For this task, you may read files in the trusted project ${project.name} folder ${project.folderTrust!.root} without asking. Relay handles approval for edits and commands; read-only stays read-only. Trust is checked live and may be revoked.`
+      : '';
     const [own, ...extra] = this.writableFolders(bot);
     return [`Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${this.state.settings.userName || 'the user'}.`,
       'When a task\'s files are somewhere else (for example a repository the user or another agent names), call the Relay tool use_folder with that folder before you edit anything, so the user approves it once instead of every change.'].join(' ');
@@ -2716,6 +2797,7 @@ export class Coordinator implements AgentToolHost {
       createdAt: Date.now(),
       parentId: fromSession.id,
       projectId: fromSession.projectId,
+      trustedProjectId: fromSession.trustedProjectId,
       configuration: configuration(to, this.state),
       checkpoint,
       carryover: recentExcerpts(fromHistory, from.name) || fromSession.carryover || '',
@@ -2924,12 +3006,21 @@ function permissionEvent(permissions: PermissionMode | undefined): string {
   return `Permissions changed to ${permissionLabel(permissions)}. This conversation continues.`;
 }
 
+/** What a trusted project folder allows under each mode, for the task event when the user binds one. */
+function permissionInFolder(permissions: PermissionMode | undefined): string {
+  return permissions === 'auto' ? 'The agent can read, edit and run non-risky commands there without asking.'
+    : permissions === 'read-only' ? 'The agent can read files there; it stays read-only.'
+    : 'The agent can read and search files there without asking; edits and commands still ask.';
+}
+
 /** Told on every turn, so a continued thread follows the mode in effect now. */
 function permissionInstructions(permissions: PermissionMode | undefined): string {
   const mode = permissions ?? 'standard';
   switch (mode) {
     case 'standard':
-      return 'Your permissions are Standard approvals. Ask before commands and edits.';
+      // Relay itself shows an approval card for each edit or command; telling the agent to "ask" made runtimes
+      // request escalation (and ask in chat) for reads the sandbox or folder trust already allowed.
+      return 'Your permissions are Standard approvals. Relay asks the user for you before each edit or command, so just make the call; do not ask in chat first or request extra permissions for reading files.';
     case 'auto':
       return 'Your permissions are Auto. Act without asking except for risky actions, which still need approval.';
     case 'read-only':

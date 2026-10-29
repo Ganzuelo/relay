@@ -30,7 +30,7 @@ export class CollaborationAuthority {
   private deliveries = new Map<string, { source: CollaborationGrant; target: CollaborationGrant }>();
   constructor(private bots: () => Bot[], private taskValid: (bot: Bot, task: TaskSession) => boolean = () => true, private taskStamp: (task: TaskSession) => unknown = () => undefined, private ticketStamp: (id: string) => string | undefined = () => undefined) {}
   private key(botId: string, sessionId: string) { return `${botId}:${sessionId}`; }
-  private fingerprint(task: TaskSession) { return JSON.stringify([task.projectId, task.configuration, task.checkpoint.objective, task.contract?.deliverable, task.contract?.scope, task.contract?.ticketId, this.taskStamp(task)]); }
+  private fingerprint(task: TaskSession) { return JSON.stringify([task.projectId, task.trustedProjectId, task.configuration, task.checkpoint.objective, task.contract?.deliverable, task.contract?.scope, task.contract?.ticketId, this.taskStamp(task)]); }
   refresh(bot: Bot, task: TaskSession) {
     const grant = this.grants.get(this.key(bot.id, task.id));
     if (!grant) return;

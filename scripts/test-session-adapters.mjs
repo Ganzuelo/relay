@@ -98,3 +98,38 @@ assert.match(user.message.content[0].text,/ATTACHED_RUNTIME_TEXT/);
 assert.equal(user.message.content[1].source.media_type,'image/png');
 console.log('PASS: actual Codex and Claude adapters deliver text, image, and PDF attachments using durable copies; vendor transports mocked.');
 console.log('PASS: actual adapters bootstrap new sessions, resume without replay, Codex fallback carries checkpoint, context events stay thread-scoped, Claude compaction normalized. Vendor transports mocked.');
+
+// Reproduce the reported Claude Standard outside-cwd read prompt category.
+const trustedRoot = path.join(dir, 'trusted-project'); fs.mkdirSync(trustedRoot);
+const trustedFile = path.join(trustedRoot, 'file.txt'); fs.writeFileSync(trustedFile, 'fixture');
+let trustLive = true, trustPrompts = 0;
+const trustedCtx = { ...ctx(), bot: { ...ctx().bot, name: 'Bluey', runtime: 'claude-code', cwd: dir, permissions: 'standard' },
+  projectReadAllowed: file => trustLive && (file === trustedRoot || file.startsWith(trustedRoot + path.sep)),
+  requestApproval: async () => { trustPrompts++; return false; } };
+await claudeCodeAdapter.run(trustedCtx);
+const permission = globalThis.__permissionOptions.at(-1).options;
+assert.equal(permission.additionalDirectories, undefined, 'no cached SDK-wide directory grant');
+trustLive = false;
+for (let i = 0; i < 20; i++) assert.equal((await permission.canUseTool('Read', { file_path: trustedFile })).behavior, 'deny');
+assert.equal(trustPrompts, 20, 'reproduces repeated outside-workspace Standard read approval without trust');
+trustLive = true; trustPrompts = 0;
+for (let i = 0; i < 20; i++) assert.equal((await permission.canUseTool('Read', { file_path: trustedFile })).behavior, 'allow');
+for (const tool of ['Glob', 'Grep']) assert.equal((await permission.canUseTool(tool, { path: trustedRoot, pattern: '*.txt' })).behavior, 'allow');
+assert.equal(trustPrompts, 0, 'repeated routine trusted reads do not prompt');
+for (const [tool, input] of [['Edit', { file_path: trustedFile }], ['Write', { file_path: trustedFile }], ['Bash', { command: 'echo hello' }], ['Bash', { command: 'git push' }]]) {
+  assert.equal((await permission.canUseTool(tool, input)).behavior, 'deny');
+}
+assert.equal(trustPrompts, 4, 'Standard edits/commands and risky commands keep approval');
+for (const pattern of ['{../outside,inside}/**', '{..,inside}/**', '@(../outside|inside)/**', '[.][.]/**']) {
+  assert.equal((await permission.canUseTool('Glob', { path: trustedRoot, pattern })).behavior, 'deny');
+}
+assert.equal(trustPrompts, 8, 'ambiguous native Glob patterns reach Standard approval');
+
+trustLive = false;
+assert.equal((await permission.canUseTool('Read', { file_path: trustedFile })).behavior, 'deny');
+assert.equal(trustPrompts, 9, 'live revoke restores approval in the same runtime callback');
+await claudeCodeAdapter.run({ ...trustedCtx, bot: { ...trustedCtx.bot, permissions: 'read-only' }, projectReadAllowed: () => true });
+const readonlyPermission = globalThis.__permissionOptions.at(-1).options;
+assert.equal((await readonlyPermission.canUseTool('Read', { file_path: trustedFile })).behavior, 'allow');
+assert.equal((await readonlyPermission.canUseTool('Write', { file_path: trustedFile })).behavior, 'deny');
+console.log('PASS: actual Claude canUseTool skips 22 trusted Standard read prompts, retains edit/command/risky approvals, preserves read-only, and rechecks revoke live. SDK transport mocked.');

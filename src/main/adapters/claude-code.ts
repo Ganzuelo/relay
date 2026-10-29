@@ -4,6 +4,7 @@ import { RELAY_TOOLS, withRelayInstructions, type Adapter, type RunContext } fro
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
 import { autoApprovalReason, OUTSIDE_FOLDER, suggestedFolder, writeTarget } from '../risk';
 import { SETUP_TOOL_NAMES } from '../setup';
+import { trustedReadInput } from '../projectTrust';
 import { anthropicContent } from '../attachments';
 import { uiDraft } from '../intelligentUi';
 
@@ -125,6 +126,12 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
         if (bot.permissions === 'read-only' && !['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', ...relayTools].includes(toolName)) {
           return { behavior: 'deny', message: 'This agent has read-only permissions.' };
         }
+        // Keep this in canUseTool instead of additionalDirectories: consent is checked
+        // live, so revocation cannot leave an SDK-wide directory grant behind.
+        const trusted = mode === 'agent' && ctx.projectReadAllowed
+          ? trustedReadInput(toolName, input, bot.cwd || process.cwd(), ctx.projectReadAllowed)
+          : undefined;
+        if (trusted && !ctx.signal.aborted) return { behavior: 'allow', updatedInput: trusted };
         // Auto: everything runs except risky commands and writes outside the working folder.
         const risk = bot.permissions === 'auto' ? autoApprovalReason(toolName, input, ctx.writableFolders?.() ?? [bot.cwd]) : undefined;
         if (bot.permissions === 'auto' && !risk) return { behavior: 'allow', updatedInput: input };

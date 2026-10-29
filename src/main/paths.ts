@@ -54,3 +54,25 @@ export function realFolderPath(input: string): string {
   }
   return real;
 }
+
+/** Resolve the final target, or nearest existing parent; dangling links fail closed. */
+export function canonicalAuthorityPath(input: string): string {
+  if (!path.isAbsolute(input) || /[\x00-\x1f]/.test(input)) throw new Error('An absolute path is required.');
+  if (input.split(/[\\/]/).includes('..')) throw new Error('Parent traversal requires explicit approval.');
+  let current = path.resolve(input);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      fs.lstatSync(current);
+      return path.join(fs.realpathSync.native(current), ...missing);
+    } catch (error) {
+      // A dangling symlink exists but cannot resolve: do not walk above it.
+      try { fs.lstatSync(current); throw new Error('Unresolvable link.'); }
+      catch (probe) { if ((probe as NodeJS.ErrnoException).code !== 'ENOENT') throw probe; }
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      missing.unshift(path.basename(current)); current = parent;
+    }
+  }
+}

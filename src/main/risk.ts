@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { comparablePath } from './paths';
+import { canonicalAuthorityPath } from './paths';
 
 const RISKY: [RegExp, string][] = [
   [/\brm\s+(-\w*\s+)*-\w*[rf]/i, 'deletes files recursively or forcibly'],
@@ -77,8 +77,11 @@ export function tooBroad(folder: string): boolean {
 
 /** Whether `file` (absolute or relative to `folder`) is inside the agent's working folder. */
 export function insideFolder(folder: string | undefined, file: string): boolean {
-  if (!folder) return false;
-  const root = path.resolve(folder), target = path.resolve(root, file);
-  const rel = path.relative(comparablePath(root), comparablePath(target));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  if (!folder || [folder, file].some(value => value.split(/[\\/]/).includes('..'))) return false;
+  try {
+    const root = canonicalAuthorityPath(path.resolve(folder));
+    const target = canonicalAuthorityPath(path.resolve(folder, file));
+    // Exact canonical components avoid case-sensitive Windows subtree confusion.
+    return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  } catch { return false; }
 }

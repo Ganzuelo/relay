@@ -984,7 +984,7 @@ try {
     assert.equal(copy.peer.initiatedBy, 'task'); assert.ok(copy.peer.taskScope);
     assert.equal(copy.peer.taskScope.targetSessionId, copy.sessionId);
     assert.equal(received.bot.permissions, 'standard');
-    assert.deepEqual(receivedFolders, [], 'message routing transfers no folders');
+    assert.deepEqual(receivedFolders, [received.bot.cwd], 'message routing transfers no folders; the recipient keeps only its own workspace');
     assert.equal(c.state.bots.find(b => b.id === bluey.id).sessions.at(-1).carryover, '', 'no handoff history copied by a message');
   });
 

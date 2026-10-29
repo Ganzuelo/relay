@@ -1,3 +1,4 @@
+import { ProjectFolderAccess } from './ProjectFolderAccess';
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, SshConnection, SshHostKey } from '../../shared/types';
 import { projectModules } from '../../shared/projectModules';
@@ -848,6 +849,8 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
           </div>
         </header>
         {error && <Callout tone="danger" title="Something went wrong"><p>{error}</p></Callout>}
+        {!remote && <ProjectFolderAccess project={project} folderMissing={folderMissing} />}
+
 
         {remote && (connection ? <ConnectionProblem connection={connection} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>)}
         {modules.map((module, i) => {

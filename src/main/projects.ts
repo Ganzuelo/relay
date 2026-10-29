@@ -9,6 +9,7 @@ import { parseRepository, validateRepository } from '../shared/repository';
 import { validateDeploymentLinks } from '../shared/deployments';
 import { cleanDocFolder, projectModule, validateModules } from '../shared/projectModules';
 import { comparablePath, realFolderPath } from './paths';
+import { validProjectFolderTrust, type ProjectFolderTrust } from './projectTrust';
 import { quote, runSsh } from './ssh';
 import { isUnknownHostKey } from './sshHostKeys';
 
@@ -388,7 +389,7 @@ export async function projectLocation(input: string): Promise<ProjectLocation> {
 export class ProjectService {
   private preparations = new Map<string, { readOnly: boolean; existingId?: string; operation: Promise<ProjectWorkspace> }>();
   private creatingProjects = new Set<string>();
-  constructor(private host: { state: AppState; workspaceRoot: string; changed(): void }) {}
+  constructor(private host: { state: AppState; workspaceRoot: string; changed(): void; locationChanged?(id: string): void }) {}
 
   private validateName(name: string, id?: string) {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 40 || /[\n\r@]/.test(name)) throw new Error('Project names must be 1–40 characters without @ or line breaks.');
@@ -449,7 +450,16 @@ export class ProjectService {
         id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
         icon: input.icon ?? existing?.icon ?? 'folder', color: input.color ?? existing?.color ?? 'black', pinned: existing?.pinned ?? false,
         lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, ...(existing?.ticketPrefix ? { ticketPrefix: existing.ticketPrefix } : {}) };
-      if (existing) Object.assign(existing, project); else this.host.state.projects.push(project);
+      // Consent is application-owned, never copied from ProjectInput/agent payloads.
+      const revision = existing?.folderTrustRevision;
+      project.folderTrustRevision = existing && this.folderKey(existing.path, existing.location) === key ? revision : randomUUID();
+      if (existing && this.folderKey(existing.path, existing.location) !== key) this.host.locationChanged?.(existing.id);
+      const priorTrust = (existing as (Project & { folderTrust?: ProjectFolderTrust }) | undefined)?.folderTrust;
+      if (priorTrust && validProjectFolderTrust(project, priorTrust)) Object.assign(project, { folderTrust: priorTrust });
+      if (existing) {
+        delete (existing as Project & { folderTrust?: ProjectFolderTrust }).folderTrust;
+        Object.assign(existing, project);
+      } else this.host.state.projects.push(project);
       if (existing && !remote) delete existing.location;
       this.host.changed();
       return existing ?? project;
@@ -477,7 +487,7 @@ export class ProjectService {
   }
 
   list(): ProjectInfo[] {
-    return this.host.state.projects.map(p => ({ ...p, folderMissing: !p.location && !isFolder(p.path) }));
+    return this.host.state.projects.map(p => ({ ...p, folderMissing: !p.location && !isFolder(p.path), folderTrustValid: validProjectFolderTrust(p, p.folderTrust) }));
   }
 
   /** Pinning applies directly; other fields go through save's validation. */
@@ -499,6 +509,7 @@ export class ProjectService {
   }
   remove(id: string) {
     this.assertRemovable(id);
+    this.host.locationChanged?.(id);
     this.host.state.projects = this.host.state.projects.filter(p => p.id !== id);
     this.host.changed();
   }
