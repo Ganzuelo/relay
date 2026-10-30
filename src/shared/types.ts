@@ -196,8 +196,8 @@ export interface WorkContract {
 export type WorkContractInput = Partial<Pick<WorkContract, 'deliverable' | 'scope' | 'retained' | 'interfaces' | 'acceptance' | 'exception'>>;
 
 export type WorkState = 'queued' | 'running' | 'waiting' | 'blocked' | 'error' | 'idle-unfinished' | 'review' | 'complete';
-export type WorkTransitionCause = 'approval-wait' | 'approval-resume' | 'explicit-report' | 'lifecycle';
-/** Persisted on each diagnostic event; automatic approval transitions are presentation state, not conversation. */
+export type WorkTransitionCause = 'approval-wait' | 'approval-resume' | 'explicit-report' | 'lifecycle' | 'review-decision';
+/** Persisted diagnostic event; automatic lifecycle transitions are presentation state, not conversation. */
 export interface WorkLifecycle {
   assignmentId: string;
   ownerId: string;
@@ -224,6 +224,8 @@ export interface WorkProgress {
   updatedAt: number;
 }
 export interface WorkProgressInput {
+  /** Explicit implementation request in a user-initiated turn; never inferred from message wording. */
+  reopenReview?: boolean;
   state: 'running' | 'waiting' | 'blocked' | 'review';
   reason?: string;
   result?: string;
@@ -481,8 +483,8 @@ export interface Attachment {
 export interface QueuedMessage {
   /** Set by coordinator entrypoints. Missing legacy origin never renews task authority. */
   initiation?: 'user' | 'delegation';
-  /** An internal supervisor follow-up, rendered as an event rather than a user message. */
-  supervision?: { assignmentId: string; revision: number };
+  /** Trusted internal follow-up. Identity, instruction snapshot and process-local authority are revalidated at delivery. */
+  supervision?: { assignmentId: string; revision: number; ownerId: string; ownerSessionId: string; coordinatorId: string; coordinatorSessionId: string; authorityId: string; snapshot: string };
   attachments?: Attachment[];
   id: string; botId: string; text: string; mentions: AgentRef[];
   sessionId: string; configuration: string; createdAt: number; error?: string;

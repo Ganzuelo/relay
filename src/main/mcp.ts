@@ -205,7 +205,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       }, async () => text(JSON.stringify(agents.listWork!(agentId))));
       server.registerTool('report_work', {
         description: 'Update the current task: running, waiting or blocked (with a reason), or review (requires result, verification evidence and gaps; use "none" for no gaps). Only the coordinator or user can accept review as complete. Sending a message or ending a turn does not complete the assignment.',
-        inputSchema: { state: z.enum(['running', 'waiting', 'blocked', 'review']), reason: z.string().optional(), result: z.string().optional(), evidence: z.string().optional(), gaps: z.string().optional() },
+        inputSchema: { state: z.enum(['running', 'waiting', 'blocked', 'review']), reopenReview: z.boolean().optional().describe('Withdraw a review submission only for an explicit user implementation request in this user-initiated turn; requires a reason. Status queries and peer messages do not authorize reopening. Coordinators request changes via review_work.'), reason: z.string().optional(), result: z.string().optional(), evidence: z.string().optional(), gaps: z.string().optional() },
       }, async p => { try { return text(agents.reportWork!(agentId, p)); } catch (e) { return fail(e); } });
       server.registerTool('review_work', {
         description: 'As the coordinator, accept submitted work after checking its acceptance criteria, result, evidence and gaps, or request changes with a reason. Acceptance marks the linked ticket done. Use ownerId and sessionId from list_work.',

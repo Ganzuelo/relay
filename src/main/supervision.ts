@@ -9,7 +9,7 @@ export function newProgress(id: string, state: WorkState, supervisorSessionId?: 
 
 export function progressInput(input: WorkProgressInput): WorkProgressInput {
   if (!['running', 'waiting', 'blocked', 'review'].includes(input.state)) throw new Error('Choose running, waiting, blocked or review.');
-  const out: WorkProgressInput = { state: input.state };
+  const out: WorkProgressInput = { state: input.state, ...(input.reopenReview === true ? { reopenReview: true } : {}) };
   for (const key of ['reason', 'result', 'evidence', 'gaps'] as const) {
     const value = input[key];
     if (value === undefined) continue;

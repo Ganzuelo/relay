@@ -5,7 +5,7 @@
   "license": "MIT",
   "main": "dist/main/main.cjs",
   "scripts": {
-    "test:work-lifecycle": "node scripts/test-work-lifecycle.mjs && node scripts/test-work-lifecycle-ui.mjs",
+    "test:work-lifecycle": "node scripts/test-work-lifecycle.mjs && node scripts/test-work-lifecycle-ui.mjs && node scripts/test-supervision-ui.mjs",
     "test:appearance-ui": "node scripts/test-appearance-ui.cjs",
     "test:ssh": "node scripts/test-ssh.mjs",
     "test:ssh-ui": "node scripts/test-ssh-project-ui.mjs",

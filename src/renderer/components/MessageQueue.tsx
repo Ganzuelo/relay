@@ -26,6 +26,7 @@ export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
     catch (e) { if (alive.current) setError((e as Error).message); return false; }
   };
   const edit = async (item: QueuedMessage) => {
+    if (item.supervision) return;
     if (pending.current || editor) return;
     setMenu(null);
     pending.current = true;
@@ -55,6 +56,15 @@ export function MessageQueue({ bot, agents }: { bot: Bot; agents: Bot[] }) {
     {error && <p role="alert">{error}</p>}
     <ol className="message-queue__list">
       {queue.map((item, index) => {
+        if (item.supervision) {
+          const owner = agents.find(a => a.id === item.supervision!.ownerId);
+          const assignment = owner?.sessions?.find(s => s.id === item.supervision!.ownerSessionId)?.contract;
+          return <li key={item.id} className="message-queue__row" aria-label="Internal task follow-up queued" data-assignment-id={item.supervision.assignmentId}>
+            <span className="message-queue__mark"><Icon name="list" size={15} /></span>
+            <span className="message-queue__body"><span className="message-queue__text">Task follow-up queued{owner ? ` · ${owner.name}` : ''}</span><small>{assignment?.deliverable ?? 'Waiting in this task’s queue'}</small></span>
+            <button className="message-queue__icon" aria-label="Remove internal task follow-up" title="Remove" onClick={() => void command({ action: 'delete', id: item.id })}><Icon name="trash" size={15} /></button>
+          </li>;
+        }
         const draft = editor?.item.id === item.id ? editor : null;
         const drifted = !!(item.error || item.sessionId !== bot.activeSessionId);
         const busy = !!editor || !!bot.queueEditing;

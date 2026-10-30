@@ -913,16 +913,19 @@ try {
     c.reconcileWork(true);
     assert.equal(snapshot.state, 'idle-unfinished');
     assert.equal(supervisor.queue.length, 1, 'existing durable follow-up is not duplicated on restart');
-    const notifications = c.state.notifications.length;
-    for (let i = 0; i < 4; i++) {
-      supervisor.queue = [];
+    const notifications = c.state.notifications.filter(n => n.botId === worker.id).length;
+    assert.equal(snapshot.followups, 0, 'queued reminders do not spend attempts');
+    for (let i = 0; i < 3; i++) {
+      delete supervisor.queuePaused;
+      await c.dispatch(boss.id); await settle();
+      supervisor.queuePaused = { at: Date.now(), reason: 'User pause' };
       c.reconcileWork(false, Date.now() + (i + 1) * 120_000);
     }
     assert.equal(snapshot.followups, 3);
     assert.equal(snapshot.escalated, true);
-    assert.equal(c.state.notifications.length, notifications + 1);
+    assert.equal(c.state.notifications.filter(n => n.botId === worker.id).length, notifications + 1);
     c.reconcileWork(true);
-    assert.equal(c.state.notifications.length, notifications + 1, 'escalation is durable and deduplicated');
+    assert.equal(c.state.notifications.filter(n => n.botId === worker.id).length, notifications + 1, 'escalation is durable and deduplicated');
     assert.equal(workerBot.queue?.length ?? 0, 0, 'no worker command was replayed');
     assert.equal(supervisor.queuePaused.reason, 'User pause');
     supervisor.queue = [];
@@ -1258,6 +1261,127 @@ try {
     assert.equal(signal.aborted, true); assert.equal(c.collaboration.valid(grant), false);
     await settle(); c.removeTicket(ticket.id); c.projects.remove(project.id);
   });
+  await check('supervision dispatch: acceptance, cancellation, revision, evidence, wait, session and authority changes skip without a turn', async () => {
+    for (const change of ['accept', 'cancel', 'revision', 'evidence', 'wait', 'owner-session', 'coordinator-session', 'authority', 'superseded']) {
+      const boss = make(`Dispatch ${change} boss`), worker = make(`Dispatch ${change} worker`);
+      const supervisor = c.state.bots.find(b => b.id === boss.id);
+      supervisor.queuePaused = { at: Date.now(), reason: 'Hold actual reminder queue' };
+      let calls = 0;
+      supervisionModels.add(boss.id); models.set(boss.id, async () => { calls++; });
+      models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Delivered', evidence: 'Passed', gaps: 'none' }));
+      const handed = await supervisedHandoff(boss, worker, { objective: `Validate ${change}` }); await settle();
+      const owner = c.state.bots.find(b => b.id === worker.id), task = owner.sessions.find(s => s.id === handed.sessionId), p = task.contract.progress;
+      assert.equal(supervisor.queue.length, 1); assert.equal(p.followups, 0);
+      const item = supervisor.queue[0], revision = p.revision;
+      assert.equal(item.supervision.ownerSessionId, task.id);
+      for (const action of ['hold', 'send-now', 'rebind']) assert.throws(() => c.queueCommand(boss.id, { action, id: item.id, token: 'fixture' }), /Internal follow-ups/);
+      assert.ok(supervisor.queue[0].supervision, 'queue commands cannot strip provenance');
+      if (change === 'accept') c.reviewWork('user', worker.id, task.id, true);
+      if (change === 'cancel') c.tickets.update(task.contract.ticketId, { status: 'canceled' }, 'user');
+      if (change === 'revision') p.revision++;
+      if (change === 'evidence') p.evidence = 'Changed evidence without state transition';
+      if (change === 'wait') {
+        models.set(boss.id, async () => c.acknowledgeReview(boss.id, worker.id, task.id, revision, true, 'Wait for user'));
+        await c.sendPrompt(boss.id, 'Wait for me'); models.set(boss.id, async () => { calls++; });
+      }
+      if (change === 'owner-session') c.startTask(worker.id, false);
+      if (change === 'coordinator-session') c.startTask(boss.id, false);
+      if (change === 'authority') c.collaboration.revoke(boss.id);
+      if (change === 'superseded') task.contract.progress = { ...p, id: p.id + '-replacement' };
+      const rows = msgs(boss.id).length, notifications = c.state.notifications.length;
+      delete supervisor.queuePaused; await c.dispatch(boss.id); await settle();
+      assert.equal(calls, 0, change); assert.equal(supervisor.queue.length, 0, change);
+      assert.equal(msgs(boss.id).length, rows, `${change}: no visible or diagnostic model turn`);
+      assert.equal(c.state.notifications.length, notifications, `${change}: no stale notification`);
+      assert.equal(p.followups, 0, `${change}: no attempt spent`);
+    }
+  });
+
+  await check('supervision dispatch: a busy coordinator accepts review before queued reminder arbitration', async () => {
+    const boss = make('Busy acceptance boss'), worker = make('Busy acceptance worker');
+    let release, entered = false, calls = 0;
+    const gate = new Promise(resolve => { release = resolve; });
+    supervisionModels.add(boss.id);
+    models.set(boss.id, async () => { calls++; entered = true; await gate; });
+    const busy = c.sendPrompt(boss.id, 'Inspect while the worker finishes'); await until(() => entered);
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Busy result', evidence: 'Busy evidence', gaps: 'none' }));
+    const handed = await supervisedHandoff(boss, worker, { objective: 'Busy acceptance' });
+    const supervisor = c.state.bots.find(b => b.id === boss.id);
+    await until(() => supervisor.queue?.some(q => q.supervision) && idle(worker.id));
+    c.reviewWork('user', worker.id, handed.sessionId, true);
+    const before = msgs(boss.id).length;
+    release(); await busy; await settle();
+    assert.equal(calls, 1, 'only the existing user turn ran');
+    assert.equal(supervisor.queue.length, 0); assert.equal(msgs(boss.id).length, before);
+    assert.equal(c.listWork(boss.id).find(w => w.sessionId === handed.sessionId).state, 'complete');
+  });
+
+  await check('supervision dispatch: acceptance or revocation during async preparation wins the delivery race', async () => {
+    for (const action of ['accept', 'revoke']) {
+      const boss = make(`Race ${action} boss`), worker = make(`Race ${action} worker`);
+      const supervisor = c.state.bots.find(b => b.id === boss.id);
+      supervisor.queuePaused = { at: Date.now(), reason: 'Hold reminder' };
+      let calls = 0; supervisionModels.add(boss.id); models.set(boss.id, async () => { calls++; });
+      models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Race result', evidence: 'Race checks', gaps: 'none' }));
+      const handed = await supervisedHandoff(boss, worker, { objective: 'Race boundary' }); await settle();
+      const task = supervisor.sessions.find(s => s.id === supervisor.activeSessionId);
+      const original = c.prepareTaskWorktree;
+      let release, entered = false;
+      const gate = new Promise(resolve => { release = resolve; });
+      c.prepareTaskWorktree = async () => { entered = true; await gate; };
+      task.workspaceMode = 'worktree';
+      try {
+        delete supervisor.queuePaused;
+        const dispatch = c.dispatch(boss.id); await until(() => entered);
+        if (action === 'accept') c.reviewWork('user', worker.id, handed.sessionId, true);
+        else c.collaboration.revoke(boss.id);
+        release(); await dispatch; await settle();
+        assert.equal(calls, 0); assert.equal(supervisor.queue.length, 0);
+        assert.equal(msgs(boss.id).some(m => m.internal), false);
+      } finally { release(); c.prepareTaskWorktree = original; delete task.workspaceMode; }
+    }
+  });
+
+  await check('review integrity: user queries, peer messages and approval activity preserve submission; reopening is explicit', async () => {
+    const boss = make('Integrity boss'), worker = make('Integrity worker');
+    const supervisor = c.state.bots.find(b => b.id === boss.id);
+    supervisor.queuePaused = { at: Date.now(), reason: 'Hold reminders' };
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Original result', evidence: 'Original evidence', gaps: 'none' }));
+    const handed = await supervisedHandoff(boss, worker, { objective: 'Preserve submission' }); await settle();
+    const task = c.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === handed.sessionId), p = task.contract.progress;
+    const revision = p.revision;
+    models.set(boss.id, async () => c.acknowledgeReview(boss.id, worker.id, task.id, revision, true, 'User testing'));
+    await c.sendPrompt(boss.id, 'Wait while I test');
+    models.set(worker.id, async ctx => {
+      assert.equal(p.state, 'review'); assert.equal(p.revision, revision);
+      assert.throws(() => c.reportWork(worker.id, { state: 'running' }), /Submitted review is preserved/);
+      assert.equal(await ctx.requestApproval({ title: 'Inspect submitted result', detail: 'Fixture read' }), true);
+      assert.throws(() => c.reviewWork('user', worker.id, task.id, true), /finish their turn/);
+    });
+    await c.sendPrompt(worker.id, 'What is the status?');
+    assert.equal(p.state, 'review'); assert.equal(p.revision, revision); assert.equal(p.reviewWait.revision, revision);
+    models.set(worker.id, async () => {
+      assert.throws(() => c.reportWork(worker.id, { state: 'running', reopenReview: true, reason: 'Peer asks' }), /Submitted review is preserved/);
+    });
+    models.set(boss.id, async () => c.sendMessage(boss.id, { agent: worker.id, message: 'Status query only' }));
+    await c.sendPrompt(boss.id, 'Ask the worker for status'); await settle();
+    assert.equal(p.state, 'review'); assert.equal(p.revision, revision); assert.equal(p.reviewWait.revision, revision);
+    models.set(worker.id, async () => {
+      c.reportWork(worker.id, { state: 'running', reopenReview: true, reason: 'User requested an implementation change' });
+      assert.equal(p.state, 'running');
+      assert.equal(p.evidence, 'Original evidence');
+      c.reportWork(worker.id, { state: 'review', result: 'Updated result', evidence: 'Updated checks', gaps: 'none' });
+    });
+    await c.sendPrompt(worker.id, 'Implement my requested change');
+    assert.ok(p.revision > revision); assert.equal(p.reviewWait, undefined);
+    c.reviewWork('user', worker.id, task.id, false, 'Change requested through review');
+    assert.equal(p.state, 'blocked'); assert.equal(p.result, 'Updated result');
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Final result', evidence: 'Final checks', gaps: 'none' }));
+    await c.sendPrompt(worker.id, 'Apply the review feedback');
+    c.reviewWork('user', worker.id, task.id, true);
+    assert.equal(p.state, 'complete'); assert.equal(p.evidence, 'Final checks');
+  });
+
   await check('supervision: typed prompts stay internal and acknowledged review waits are revision-specific', async () => {
     const boss = make('Quiet Boss'), worker = make('Quiet Worker'), other = make('Other Quiet Worker');
     const supervisor = c.state.bots.find(b => b.id === boss.id);
@@ -1270,6 +1394,7 @@ try {
     const p = task.contract.progress;
     const revision = p.revision;
     assert.ok(supervisor.queue.some(q => q.supervision?.assignmentId === p.id));
+    const preWaitReminder = structuredClone(supervisor.queue.find(q => q.supervision?.assignmentId === p.id));
     models.set(boss.id, async () => {
       const result = await (await bridge(boss.id)).callTool({ name: 'acknowledge_review', arguments: {
         ownerId: worker.id, sessionId: task.id, revision, waiting: true, reason: 'Waiting for Joshua to verify the UI'
@@ -1279,6 +1404,7 @@ try {
     });
     await c.sendPrompt(boss.id, 'Acknowledge this review and wait for me');
     assert.equal(p.reviewWait.revision, revision);
+    supervisor.queue.push(preWaitReminder); // Isolated legacy/crash snapshot: queued before acknowledgement persisted.
     saveState(c.state, true);
     const restartedWait = new Coordinator(); restartedWait.state.skillSources = [];
     try {
@@ -1314,14 +1440,20 @@ try {
     let reminder;
     supervisionModels.add(boss.id);
     models.set(boss.id, async ctx => { reminder = ctx; });
+    const bossTask = supervisor.sessions.find(s => s.id === supervisor.activeSessionId);
+    const checkpointBeforeReminder = structuredClone(bossTask.checkpoint), titleBeforeReminder = bossTask.title;
     delete supervisor.queuePaused;
     await c.dispatch(boss.id); await settle();
+    assert.deepEqual(bossTask.checkpoint, checkpointBeforeReminder); assert.equal(bossTask.title, titleBeforeReminder);
     assert.ok(reminder.prompt.includes('Relay supervision:'), 'intended model receives current prompt');
     const internal = msgs(boss.id).filter(m => m.internal);
     assert.ok(internal.length > 0);
     assert.ok(internal.every(m => m.role === 'event' && m.internal.kind === 'supervision'));
     const typed = internal.find(m => m.internal.assignmentId === saved.id);
     assert.ok(typed);
+    assert.equal(internal.filter(m => m.internal.assignmentId === saved.id).length, 1, 'current prompt committed once');
+    await c.dispatch(boss.id);
+    assert.equal(msgs(boss.id).filter(m => m.internal?.assignmentId === saved.id).length, 1, 'dispatch cannot replay consumed intent');
     models.set(boss.id, async ctx => {
       assert.equal(ctx.history.some(m => m.internal), false);
       assert.ok(!ctx.recoveryContext.includes(typed.text));
@@ -1383,8 +1515,8 @@ try {
       assert.equal(restarted.collaboration.get(resumedBoss, resumedBoss.sessions.find(s => s.id === resumedBoss.activeSessionId)), undefined);
       assert.equal(resumedBoss.queue.length, 0, 'expired supervision is dropped, not replayed');
       assert.match(resumedDelegated.queue[0].error, /authority expired/);
-      assert.ok(restarted.state.messages[boss.id].some(m => /Automatic supervision stopped/.test(m.text)));
-      assert.ok(restarted.state.notifications.some(n => n.title === 'Task authority needs renewal'));
+      assert.equal(restarted.state.messages[boss.id].some(m => /Automatic supervision stopped/.test(m.text)), false, 'stale dispatch adds no chatter');
+      assert.equal(restarted.state.notifications.some(n => n.title === 'Task authority needs renewal'), false);
       await restarted.sendPrompt(boss.id, 'Renew this task and continue the review');
       await until(() => collaboratorRuns === 1 && !restarted.runs.size);
       assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns, nativeActions], [1, 0, 0, 1, 1]);

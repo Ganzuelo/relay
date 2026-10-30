@@ -19,9 +19,11 @@ export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCode
 export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};
 `;
 await build({
-  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export {loadState,saveState} from './src/main/store'; export * from './src/shared/workLifecycle'; export * from './src/main/sessions'; export * from './src/shared/agentPhase';", resolveDir: process.cwd() },
+  stdin: { contents: "export {openaiAdapter as actualApiAdapter} from './src/main/adapters/openai-compatible'; export {Coordinator} from './src/main/coordinator'; export {RelayMcp} from './src/main/mcp'; export {loadState,saveState} from './src/main/store'; export * from './src/shared/workLifecycle'; export * from './src/main/sessions'; export * from './src/shared/agentPhase';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external',
   plugins: [{ name: 'offline', setup(b) {
+    b.onResolve({ filter: /^openai$/ }, () => ({ path: 'openai-sdk', namespace: 'offline' }));
+    b.onLoad({ filter: /^openai-sdk$/, namespace: 'offline' }, () => ({ contents: 'export default class OpenAI { responses = { create: async params => { globalThis.__apiPayload = params; return (async function*(){ yield {type: "response.output_text.delta", delta: "API fixture result"}; })(); } }; }', loader: 'js' }));
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'offline' }));
     b.onResolve({ filter: /^\.\/adapters\/(codex|claude-code|anthropic|openai-compatible)$/ }, () => ({ path: 'adapters', namespace: 'offline' }));
     b.onLoad({ filter: /.*/, namespace: 'offline' }, args => ({ contents: args.path === 'electron'
@@ -30,7 +32,7 @@ await build({
 });
 const require = createRequire(import.meta.url);
 
-const { Coordinator, loadState, saveState, projectWorkMessages, workConversation, boundedHistory, recentExcerpts } = require(path.join(dir, 'test.cjs'));
+const { actualApiAdapter, Coordinator, loadState, saveState, projectWorkMessages, workConversation, boundedHistory, recentExcerpts } = require(path.join(dir, 'test.cjs'));
 const c = new Coordinator(); c.state.skillSources = [];
 const boss = c.createBot({ name: 'Bandit', runtime: 'codex' });
 const worker = c.createBot({ name: 'Rusty', runtime: 'codex' });
@@ -106,6 +108,14 @@ try {
     text: `Rusty: Lifecycle status fix \u2014 blocked. Preserve this blocker`, createdAt: Date.now() });
   assert.equal(indicators(project(worker.id, legacyBlocked))[0].workLifecycle.state, 'blocked');
   assert.ok(project(worker.id, legacyBlocked).some(m => m.id === `work:${legacyProgress.id}:11:${worker.id}`));
+  const legacyComplete = structuredClone(legacyBlocked);
+  const completedOwner = legacyComplete.bots.find(b => b.id === worker.id), completed = completedOwner.sessions[0].contract.progress;
+  Object.assign(completed, { state: 'complete', reason: 'Accepted after review', revision: 12 });
+  for (const id of [worker.id, boss.id]) legacyComplete.messages[id].push({ id: `work:${completed.id}:12:${id}`, botId: id,
+    sessionId: id === worker.id ? session.id : boss.activeSessionId, role: 'event',
+    text: 'Rusty: Lifecycle status fix \u2014 complete. Accepted after review', createdAt: Date.now() });
+  assert.equal(indicators(project(worker.id, legacyComplete))[0].workLifecycle.state, 'complete');
+  assert.equal(project(worker.id, legacyComplete).some(m => !m.workIndicator && m.id === `work:${completed.id}:12:${worker.id}`), false);
   console.log('ok - exact generated legacy fixture folds; authored, ambiguous, wrong-session, denied and card records survive; stored data unchanged');
 
   // Explicitly reporting the same waiting text is substantive, even after an automatic wait.
@@ -120,9 +130,11 @@ try {
   c.reportWork(worker.id, { state: 'review', result: 'Implemented', evidence: 'Regression', gaps: 'none' });
   c.runs.delete(worker.id);
   c.reviewWork('user', worker.id, session.id, true);
-  for (const state of ['error', 'review', 'complete']) assert.ok(project(worker.id).some(m => !m.workIndicator && m.workLifecycle?.state === state));
+  assert.ok(project(worker.id).some(m => !m.workIndicator && m.workLifecycle?.state === 'error'));
+  for (const state of ['review', 'complete']) assert.equal(project(worker.id).some(m => !m.workIndicator && m.workLifecycle?.state === state), false);
+  assert.equal(workConversation(messages(worker.id), c.state.bots, c.state.messages).some(m => ['review', 'complete'].includes(m.workLifecycle?.state)), false);
   assert.equal(indicators(project(worker.id))[0].workLifecycle.state, 'complete');
-  console.log('ok - explicit wait, denied approval, blocker, error, review and completion stay visible; indicator follows substantive state');
+  console.log('ok - explicit waits, blockers and errors stay visible; automatic review/completion fold into status and leave conversational history');
 
   // Concurrent assignments on the same supervisor task and distinct task sessions never share a key.
   const second = c.createBot({ name: 'Bluey', runtime: 'codex' });
@@ -178,6 +190,27 @@ try {
   assert.doesNotMatch(recentExcerpts(snapshot.messages[worker.id], 'Rusty'), /Waiting for user approval/);
   console.log('ok - five adapter-native cycles; actual stateful adapter history, API history and recovery excerpts omit routine transitions');
 
+  // The real coordinator's non-stateful path and real API adapter, with only the vendor SDK transport mocked.
+  const internalApi = { id: 'api-internal-fixture', botId: adapterWorker.id, sessionId: adapterSession.id, role: 'user',
+    text: 'INTERNAL API HISTORY SECRET', createdAt: Date.now(), internal: { kind: 'supervision', assignmentId: 'adapter-cycles', revision: 1 } };
+  messages(adapterWorker.id).push(internalApi);
+  const adapterFor = c.adapterFor;
+  let apiContext;
+  c.adapterFor = () => ({ run: async ctx => {
+    apiContext = ctx;
+    await actualApiAdapter.run({ ...ctx, provider: { kind: 'openai', defaultModel: 'offline-model' }, apiKey: 'offline-fixture' });
+  } });
+  try {
+    await c.sendPrompt(adapterWorker.id, 'Current API prompt must arrive exactly once');
+    const payload = globalThis.__apiPayload;
+    assert.equal(payload.input.filter(m => m.content === 'Current API prompt must arrive exactly once').length, 1);
+    assert.doesNotMatch(JSON.stringify(payload), /INTERNAL API HISTORY SECRET|Waiting for user approval/);
+    assert.equal(apiContext.history.some(m => m.internal || m.workLifecycle), false);
+    assert.doesNotMatch(apiContext.recoveryContext, /INTERNAL API HISTORY SECRET|Waiting for user approval/);
+    assert.equal(messages(adapterWorker.id).some(m => m.id === internalApi.id), true, 'raw evidence retained');
+  } finally { c.adapterFor = adapterFor; }
+  console.log('ok - real non-stateful coordinator/API adapter sends current prompt once; vendor payload and recovery omit internal history');
+
   // Cancellation preserves the expired approval card and the substantive stopped-run report.
   globalThis.__modelRun = async ctx => { await ctx.requestApproval({ title: 'Cancel action', detail: 'Hold' }); };
   const cancelWorker = c.createBot({ name: 'Cancel worker', runtime: 'codex' });
@@ -211,6 +244,15 @@ try {
 
   // Pass a production-derived fixture to the real ChatView renderer test.
   fs.writeFileSync(path.join(root, 'work-lifecycle-render-fixture.json'), JSON.stringify(snapshot));
+  const visual = structuredClone(snapshot);
+  for (const bot of visual.bots) bot.status = 'idle';
+  visual.messages[worker.id].push({ id: 'authored-complete-lookalike', botId: worker.id, sessionId: session.id, role: 'assistant',
+    text: 'Rusty: Lifecycle status fix \u2014 complete. Accepted after review', createdAt: Date.now() });
+  for (const id of [worker.id, boss.id]) visual.messages[id].push(...messages(id).filter(m => m.workLifecycle && ['review', 'complete'].includes(m.workLifecycle.state)));
+  visual.bots.find(b => b.id === worker.id).queue = [{ id: 'internal-queue-fixture', botId: worker.id, sessionId: session.id, configuration: session.configuration,
+    text: 'Relay supervision: INTERNAL QUEUE PAYLOAD task IDs acceptance evidence gaps coordinator instructions', mentions: [], createdAt: Date.now(),
+    supervision: { assignmentId: 'approval-cycles', revision: 10 } }];
+  fs.writeFileSync(path.join(root, 'supervision-render-fixture.json'), JSON.stringify(visual));
   console.log('PASS lifecycle coordinator, legacy projection, persistence and model-context regressions');
 } finally {
   c.closeMemory();

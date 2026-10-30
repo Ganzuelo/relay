@@ -1,7 +1,9 @@
 import type { Bot, Message, WorkLifecycle } from './types';
 
 export const routineWorkTransition = (w: WorkLifecycle) =>
-  (w.cause === 'approval-wait' && w.state === 'waiting') || (w.cause === 'approval-resume' && w.state === 'running');
+  (w.cause === 'approval-wait' && w.state === 'waiting') || (w.cause === 'approval-resume' && w.state === 'running')
+  || ['queued', 'running', 'review', 'complete', 'idle-unfinished'].includes(w.state)
+  || (w.state === 'waiting' && w.cause !== 'explicit-report');
 
 /** Read-only projection. Raw revision events remain in state.messages for diagnostics and reload. */
 function classify(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Map<Message, WorkLifecycle> {
@@ -24,7 +26,7 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
       const w = m.workLifecycle;
       if (m.sessionId === w.targetSessionId && m.id === `work:${w.assignmentId}:${w.revision}:${m.botId}`
         && Number.isSafeInteger(w.revision) && w.revision > 0
-        && ['approval-wait', 'approval-resume', 'explicit-report', 'lifecycle'].includes(w.cause)) found.set(m, w);
+        && ['approval-wait', 'approval-resume', 'explicit-report', 'lifecycle', 'review-decision'].includes(w.cause)) found.set(m, w);
       continue;
     }
     // Legacy rows have no cause. Only a proven automatic approval pair is folded. No text-only matching.
@@ -38,7 +40,7 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
     const revision = Number(match[2]), prefix = `${owner.name}: ${c.deliverable} \u2014 `;
     const waiting = m.text === prefix + 'waiting. Waiting for user approval';
     if (!waiting && m.text !== prefix + 'running') {
-      // A corroborated latest substantive event can update the indicator, but is never hidden.
+      // Corroborate the latest generated event against the saved contract. Blockers/errors remain visible.
       if (revision === p.revision && !['waiting', 'running'].includes(p.state)
         && m.text === prefix + p.state + (p.reason ? `. ${p.reason}` : '')) {
         found.set(m, { assignmentId: p.id, ownerId: owner.id, ownerSessionId: session.id, targetSessionId: targetSession,
@@ -76,22 +78,24 @@ export function workConversation(messages: Message[], bots: Bot[], history: Reco
 
 export function projectWorkMessages(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {
   const classified = classify(messages, bots, history);
-  const groups = new Map<string, { latest: Message; transitions: Message[] }>();
+  const groups = new Map<string, { latest: Message; anchor?: Message; transitions: Message[] }>();
   const key = (m: Message, w: WorkLifecycle) => JSON.stringify([w.assignmentId, w.ownerId, w.ownerSessionId, m.botId, w.targetSessionId]);
   for (const [m, w] of classified) {
     const k = key(m, w), group = groups.get(k);
-    if (!group) groups.set(k, { latest: m, transitions: [m] });
-    else { group.transitions.push(m); if (w.revision > classified.get(group.latest)!.revision) group.latest = m; }
+    if (!group) groups.set(k, { latest: m, anchor: routineWorkTransition(w) ? m : undefined, transitions: [m] });
+    else {
+      group.transitions.push(m);
+      if (w.revision > classified.get(group.latest)!.revision) group.latest = m;
+      if (routineWorkTransition(w) && (!group.anchor || w.revision > classified.get(group.anchor)!.revision)) group.anchor = m;
+    }
   }
   const out: Message[] = [];
-  const emitted = new Set<string>();
   for (const m of messages) {
     if (m.internal) continue;
     const w = classified.get(m);
     if (!w || !routineWorkTransition(w)) { out.push(m); continue; }
     const k = key(m, w), group = groups.get(k)!;
-    if (emitted.has(k)) continue;
-    emitted.add(k);
+    if (m !== group.anchor) continue;
     const latest = group.latest;
     out.push({ ...latest, id: `work-status:${k}`, role: 'event', workLifecycle: classified.get(latest),
       workIndicator: { transitions: group.transitions.slice().sort((a, b) => classified.get(a)!.revision - classified.get(b)!.revision)
