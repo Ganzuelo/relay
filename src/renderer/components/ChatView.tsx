@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Attachment, Bot, HandoffInfo, Message, SkillInfo, TaskWorkspaceChanges, WorkContract } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, Message, SkillInfo, TaskWorkspaceChanges } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
@@ -144,7 +144,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
     // Consecutive agent messages are one row (Grok Bot's agent-comm group); the agent's own text is never in it.
     if (m.role === 'peer') {
       const group = [m];
-      // A handoff keeps its own row (and checkpoint card); the report that answers it starts the next one.
+      // A handoff keeps its own row; the report that answers it starts the next one.
       for (let next = entries[i + 1]; !m.peer?.handoff && next?.kind === 'message' && next.message.role === 'peer' && !next.message.peer?.handoff; next = entries[i + 1]) { group.push(next.message); i++; }
       prevTs = group.at(-1)!.createdAt;
       items.push(<AgentCommRow key={m.id} messages={group} bot={bot} state={state} onOpenBot={onOpenBot} onOpenPair={openPair} />);
@@ -355,51 +355,9 @@ function PeerLine({ message: m, bot, state, onOpenPair, run, active = false }: {
 }
 
 /**
- * One agent asking another, in the asking agent's chat: "Messaged ● X" with X's progress, then "Message from ● X"
- * once the reply is in. When `x.handoff` is present, also renders a structured Handoff Card with checkpoint details,
- * shared folders, and a quick button to jump to the target agent.
- */
-/** What the handoff made the receiving agent responsible for, and what the sender kept. */
-function HandoffOwnership({ contract, state }: { contract: WorkContract; state: AppState }) {
-  const name = (id?: string) => !id ? undefined : id === 'user' ? (state.settings.userName || 'You') : state.bots.find(b => b.id === id)?.name ?? 'A removed agent';
-  const ticket = contract.ticketId ? state.tickets.find(t => t.id === contract.ticketId) : undefined;
-  return (
-    <div className="handoff-card__meta handoff-card__ownership">
-      <span className="handoff-card__pill"><b>Owner:</b> {name(contract.ownerId)}{ticket ? ` · ${ticket.key}` : ''}</span>
-      {contract.coordinatorId && <span className="handoff-card__pill"><b>Coordinator:</b> {name(contract.coordinatorId)}</span>}
-      <span className="handoff-card__pill" title={contract.scope}><b>Scope:</b> {contract.scope}</span>
-      {contract.retained && <span className="handoff-card__pill" title={contract.retained}><b>Kept by sender:</b> {contract.retained}</span>}
-      {contract.acceptance && <span className="handoff-card__pill" title={contract.acceptance}><b>Done when:</b> {contract.acceptance}</span>}
-    </div>
-  );
-}
-
-/** The checkpoint of a handed-off task, under the line that sent it. */
-function HandoffCard({ handoff, name, state, onOpen, onConversation }: { handoff: HandoffInfo; name: string; state: AppState; onOpen?: () => void; onConversation(): void }) {
-  return (
-    <div className="handoff-card">
-      <div className="handoff-card__head">
-        <span className="handoff-card__badge"><Icon name="arrow-left-right" size={12} /> Task handoff</span>
-        <div className="handoff-card__actions">
-          {onOpen && <button type="button" className="handoff-card__btn" onClick={onOpen}>Open @{name}</button>}
-          <button type="button" className="handoff-card__btn" onClick={onConversation}>Conversation</button>
-        </div>
-      </div>
-      {handoff.checkpoint.objective && <div className="handoff-card__objective">{handoff.checkpoint.objective}</div>}
-      {handoff.contract && <HandoffOwnership contract={handoff.contract} state={state} />}
-      <div className="handoff-card__meta">
-        {handoff.checkpoint.remaining && <span className="handoff-card__pill" title={handoff.checkpoint.remaining}><b>Next:</b> {handoff.checkpoint.remaining}</span>}
-        {handoff.checkpoint.files && <span className="handoff-card__pill" title={handoff.checkpoint.files}><b>Files:</b> {handoff.checkpoint.files}</span>}
-        {!!handoff.folders?.length && <span className="handoff-card__pill" title={handoff.folders.join(', ')}><Icon name="folder" size={11} /> Shared folder access</span>}
-      </div>
-    </div>
-  );
-}
-
-/**
  * Consecutive messages between this agent and others, as one centred line (Grok Bot's agent-comm group). The text
- * opens in the pair view. A handoff keeps its checkpoint card; a sent message shows the other agent's state until
- * it answers.
+ * opens in the pair view. A handoff is a line like any other ("Handed off task to ● X"); its checkpoint and ownership
+ * are in the pair view and the receiving task. A sent message shows the other agent's state until it answers.
  */
 function AgentCommRow({ messages, bot, state, onOpenBot, onOpenPair }: { messages: Message[]; bot: Bot; state: AppState; onOpenBot(id: string): void; onOpenPair(peer: AgentRef, focus?: string): void }) {
   const summary = agentCommSummary(messages);
@@ -419,7 +377,7 @@ function AgentCommRow({ messages, bot, state, onOpenBot, onOpenPair }: { message
   const [lead, ...rest] = label.split(` ${nameOf(target)}`);
   const peers = summary.kind === 'single' ? [summary.peer] : summary.peers;
   return (
-    <div className={'exchange-line' + (failed.length ? ' is-error' : '') + (handoff ? ' is-handoff' : '')}>
+    <div className={'exchange-line' + (failed.length ? ' is-error' : '')}>
       <div className="exchange-line__group">
         <button className="exchange-line__row" onClick={() => onOpenPair(target, messages[0].peer!.messageId)} aria-label={`${label}${status ? `, ${status}` : ''}. Open the conversation between ${bot.name} and ${nameOf(target)}`}>
           {summary.kind === 'single'
@@ -430,9 +388,6 @@ function AgentCommRow({ messages, bot, state, onOpenBot, onOpenPair }: { message
         </button>
         {status === 'needs your approval' && waited && <button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(waited.id)} aria-label={`Review ${waited.name}'s request`}>Review</button>}
       </div>
-      {handoff?.peer?.handoff && <HandoffCard handoff={handoff.peer.handoff} name={nameOf(handoff.peer.agent)} state={state}
-        onOpen={handoff.peer.direction === 'out' && state.bots.some(b => b.id === handoff.peer!.agent.id) ? () => onOpenBot(handoff.peer!.agent.id) : undefined}
-        onConversation={() => onOpenPair(handoff.peer!.agent, handoff.peer!.messageId)} />}
       {failed.map(m => <div key={m.id + ':error'} className="event-line pair-msg__error">Couldn’t deliver to {nameOf(m.peer!.agent)}: {m.peer!.error}</div>)}
     </div>
   );
@@ -446,7 +401,7 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
   const label = (lead: string) => `${lead}. Open the conversation between ${asker} and ${name}`;
   const handoff = x.handoff;
   return (
-    <div className={'exchange-line' + (failed ? ' is-error' : '') + (handoff ? ' is-handoff' : '')}>
+    <div className={'exchange-line' + (failed ? ' is-error' : '')}>
       <div className="exchange-line__group">
         <button className="exchange-line__row" onClick={() => onOpenPair(x.agent, m.id + ':request')} aria-label={label(failed ? `Couldn't get an answer from ${name}` : `${handoff ? 'Handed off task to' : 'Messaged'} ${name}${status ? `, ${status}` : ''}`)}>
           <span>{failed ? 'Couldn’t get an answer from' : handoff ? 'Handed off task to' : 'Messaged'}</span><LineAgent state={state} agent={x.agent} />
@@ -456,7 +411,6 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
         </button>
         {needsYou && peer && <button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)} aria-label={`Review ${name}'s request`}>Review</button>}
       </div>
-      {handoff && <HandoffCard handoff={handoff} name={name} state={state} onOpen={peer && (() => onOpenBot(peer.id))} onConversation={() => onOpenPair(x.agent, m.id + (done ? ':reply' : ':request'))} />}
       {done && (
         <button className="exchange-line__row is-reply" onClick={() => onOpenPair(x.agent, m.id + ':reply')} aria-label={label(`${handoff ? 'Report from' : 'Message from'} ${name}`)}>
           <span>{handoff ? 'Report from' : 'Message from'}</span><LineAgent state={state} agent={x.agent} />
