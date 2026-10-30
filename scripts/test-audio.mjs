@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
+import dns from 'node:dns';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -94,9 +95,25 @@ const mp3 = (n = 4096, seed = 0) => Buffer.concat([Buffer.from('ID3\x04\x00\x00\
 // ---- 2. Address and URL policy ----
 {
   for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '198.18.0.1',
-    '::', '::1', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', '::ffff:10.0.0.1', '2001:db8::1', 'not-an-ip'])
+    '::', '::1', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', '::ffff:10.0.0.1', '2001:db8::1', 'not-an-ip',
+    // Native v6 must be global unicast (2000::/3) outside special-purpose ranges.
+    'fec0::1', 'fec0::', 'feff:ffff::1', 'febf::1', '::2', '100::1', '1fff::1', '4000::1', 'e000::1', '64:ff9b:1::a00:1',
+    '2001::1', '2001:0:4136:e378::1', '2001:2::1', '2001:10::1', '2001:1ff:ffff::1', '2002:c0a8:101::1', '3fff::1', '3fff:fff::1'])
     assert.equal(A.isPrivateAddress(ip), true, ip);
-  for (const ip of ['142.250.80.16', '8.8.8.8', '172.32.0.1', '2607:f8b0:4004:c07::80', '2a00:1450:4001:82b::2010']) assert.equal(A.isPrivateAddress(ip), false, ip);
+  // Adjacent public controls just outside each blocked range.
+  for (const ip of ['142.250.80.16', '8.8.8.8', '172.32.0.1', '2607:f8b0:4004:c07::80', '2a00:1450:4001:82b::2010',
+    '2000::1', '2001:200::1', '2001:4860:4860::8888', '2001:db9::1', '2003::1', '3ffe::1', '3fff:1000::1', '2c0f:fb50:4002::1'])
+    assert.equal(A.isPrivateAddress(ip), false, ip);
+  assert.throws(() => A.checkAudioUrl('https://[fec0::1]/a.mp3'), /private/);
+  // DNS answers: one site-local answer among public ones rejects the name; all-public answers pass through.
+  const realLookup = dns.lookup;
+  const answers = { 'site-local.test': [{ address: '2607:f8b0::1', family: 6 }, { address: 'fec0::1', family: 6 }], 'public.test': [{ address: '2607:f8b0::1', family: 6 }] };
+  dns.lookup = (host, opts, cb) => answers[host] ? cb(null, answers[host]) : realLookup(host, opts, cb);
+  const lookup = host => new Promise(resolve => A.publicLookup(host, { all: true }, (err, list) => resolve({ err, list })));
+  try {
+    assert.match((await lookup('site-local.test')).err?.message ?? '', /private/);
+    assert.deepEqual((await lookup('public.test')).list, answers['public.test']);
+  } finally { dns.lookup = realLookup; }
   for (const [url, why] of [['http://storage.googleapis.com/a.mp3', /HTTPS/], ['https://user:pw@cdn.example/a.mp3', /credentials/], ['https://cdn.example:8443/a.mp3', /standard HTTPS port/],
     ['https://localhost/a.mp3', /private/], ['https://printer.local/a.mp3', /private/], ['https://10.0.0.5/a.mp3', /private/], ['https://[::1]/a.mp3', /private/], ['https://[::ffff:127.0.0.1]/a.mp3', /private/],
     ['https://169.254.169.254/latest/meta-data', /private/], ['file:///C:/Windows/win.ini', /HTTPS/], ['not a url', /valid URL/]])
@@ -131,7 +148,23 @@ const routes = {
   '/loop': res => { res.writeHead(302, { Location: '/loop' }); res.end(); },
   '/to-http': res => { res.writeHead(302, { Location: 'http://audio.test/ok.mp3' }); res.end(); },
   '/to-metadata': res => { res.writeHead(302, { Location: 'https://169.254.169.254/latest' }); res.end(); },
+  '/to-site-local': res => { res.writeHead(302, { Location: 'https://[fec0::1]/a.mp3' }); res.end(); },
+  '/to-site-local-name': res => { res.writeHead(302, { Location: 'https://site-local.test/a.mp3' }); res.end(); },
+  // Endless bodies on a redirect or error status: the client must hang up rather than drain them.
+  '/redirect-flood': res => flood(res, 302, { Location: '/ok.mp3' }),
+  '/error-flood': res => flood(res, 500, {}),
 };
+const floods = [];
+function flood(res, status, headers) {
+  const state = { closed: false }; floods.push(state);
+  res.writeHead(status, headers);
+  const chunk = Buffer.alloc(64 * 1024);
+  res.on('close', () => { state.closed = true; });
+  const push = () => { while (!state.closed && res.write(chunk)); if (!state.closed) res.once('drain', push); };
+  push();
+  setTimeout(() => res.destroy(), 10_000).unref();
+}
+const hungUp = async state => { for (let i = 0; i < 50 && !state.closed; i++) await new Promise(r => setTimeout(r, 20)); return state.closed; };
 const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => { hits.push({ url: req.url, headers: req.headers }); (routes[req.url.split('?')[0]] ?? (r => { r.writeHead(404); r.end(); }))(res); });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
@@ -156,6 +189,16 @@ try {
   await assert.rejects(testFetch(`${base}/loop`), /redirected too many times/);
   await assert.rejects(testFetch(`${base}/to-http`), /HTTPS/);
   await assert.rejects(testFetch(`${base}/to-metadata`), /private/);
+  await assert.rejects(testFetch(`${base}/to-site-local`), /private/);
+  {
+    const realLookup = dns.lookup;
+    dns.lookup = (host, opts, cb) => host === 'site-local.test' ? cb(null, [{ address: 'fec0::1', family: 6 }]) : realLookup(host, opts, cb);
+    try { await assert.rejects(testFetch(`${base}/to-site-local-name`), /private/); } finally { dns.lookup = realLookup; }
+  }
+  assert.equal((await testFetch(`${base}/redirect-flood`)).mime, 'audio/mpeg');
+  assert.ok(await hungUp(floods[0]), 'redirect body is not drained');
+  await assert.rejects(testFetch(`${base}/error-flood`), /answered 500/);
+  assert.ok(await hungUp(floods[1]), 'error body is not drained');
   const stop = new AbortController(); const pending = testFetch(`${base}/slow`, { signal: stop.signal }); setTimeout(() => stop.abort(), 50);
   await assert.rejects(pending, /stopped/);
   // Production policy end to end: the same loopback server is refused at DNS time, before any request is sent.

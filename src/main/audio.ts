@@ -54,10 +54,12 @@ export function isPrivateAddress(ip: string): boolean {
   const words = expandV6(lower);
   if (!words) return true;
   const [a, b] = words;
-  if (words.every(w => w === 0) || (words.slice(0, 7).every(w => w === 0) && words[7] === 1)) return true; // :: and ::1
-  if (a === 0 && b === 0) return true; // other ::/32 forms, including hex-written IPv4-compatible/mapped addresses
-  if (a === 0x64 && b === 0xff9b) return true; // NAT64 written in hex
-  return (a & 0xfe00) === 0xfc00 || (a & 0xffc0) === 0xfe80 || (a & 0xff00) === 0xff00 || (a === 0x2001 && b === 0x0db8) || a === 0x2002;
+  // Only global unicast (2000::/3) is public; this excludes ::, ::1, hex-written mapped/NAT64 forms, ULA, link-local,
+  // deprecated site-local (fec0::/10), multicast and every unassigned range.
+  if ((a & 0xe000) !== 0x2000) return true;
+  // Special-purpose ranges inside 2000::/3: IETF protocol assignments incl. Teredo/benchmarking/ORCHID (2001::/23),
+  // documentation (2001:db8::/32, 3fff::/20) and 6to4 (2002::/16), which can embed private IPv4.
+  return (a === 0x2001 && b < 0x0200) || (a === 0x2001 && b === 0x0db8) || a === 0x2002 || (a === 0x3fff && b < 0x1000);
 }
 function expandV6(ip: string): number[] | undefined {
   const [head, tail, extra] = ip.split('::');
@@ -127,12 +129,12 @@ export async function fetchAudio(raw: string, opts: FetchOptions = {}): Promise<
     }).catch(e => { throw new Error(signal.aborted ? (timeout.aborted ? 'The audio download timed out.' : 'The audio download was stopped.') : (e as Error).message || 'The audio download failed.'); });
     const status = res.statusCode ?? 0;
     if (status >= 300 && status < 400 && res.headers.location) {
-      res.resume();
+      res.destroy(); // don't read a body that maxBytes doesn't bound
       if (hop >= MAX_REDIRECTS) throw new Error('The audio link redirected too many times.');
       url = check(new URL(res.headers.location, url).toString());
       continue;
     }
-    if (status !== 200) { res.resume(); throw new Error(status === 403 || status === 410 ? 'The audio link has expired or is no longer accessible.' : `The audio server answered ${status}.`); }
+    if (status !== 200) { res.destroy(); throw new Error(status === 403 || status === 410 ? 'The audio link has expired or is no longer accessible.' : `The audio server answered ${status}.`); }
     const declared = Number(res.headers['content-length']);
     if (declared > maxBytes) { res.destroy(); throw new Error(`The audio file is larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`); }
     const type = String(res.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
