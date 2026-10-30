@@ -208,6 +208,7 @@ export interface WorkLifecycle {
   cause: WorkTransitionCause;
 }
 export interface WorkProgress {
+  reviewWait?: { revision: number; reason: string; supervisorSessionId: string };
   cause?: WorkTransitionCause;
   id: string;
   state: WorkState;
@@ -696,6 +697,8 @@ export interface ApprovalInfo {
 }
 
 export interface Message {
+  /** Trusted producer metadata; never inferred from authored text. */
+  internal?: { kind: 'supervision'; assignmentId: string; revision: number };
   attachments?: Attachment[];
   id: string;
   botId: string;

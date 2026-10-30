@@ -25,5 +25,10 @@ export function progressInput(input: WorkProgressInput): WorkProgressInput {
 export function transitionProgress(progress: WorkProgress, state: WorkState, reason?: string, now = Date.now(), cause: WorkTransitionCause = 'lifecycle'): boolean {
   if (progress.state === state && progress.reason === reason && (cause !== 'explicit-report' || progress.cause === cause)) return false;
   Object.assign(progress, { state, reason, cause, revision: progress.revision + 1, updatedAt: now, nextCheckAt: now + SUPERVISION_INTERVAL });
+  delete progress.reviewWait;
+  if (state === 'review' && cause === 'explicit-report') {
+    progress.followups = 0;
+    delete progress.escalated;
+  }
   return true;
 }

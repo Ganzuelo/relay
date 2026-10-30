@@ -1571,7 +1571,7 @@ export class Coordinator implements AgentToolHost {
         const ticket = contract?.ticketId ? this.tickets.find(contract.ticketId) : undefined;
         if (!contract || contract.coordinatorId !== botId || contract.progress!.supervisorSessionId !== item.sessionId
           || (contract.ticketId && (!ticket || ticket.assigneeId !== contract.ownerId || ticketClosed(ticket.status) || !this.agentTickets().includes(ticket)))
-          || contract.progress!.revision !== ref.revision || !['idle-unfinished', 'error', 'review'].includes(contract.progress!.state)) {
+          || contract.progress!.revision !== ref.revision || contract.progress!.reviewWait?.revision === ref.revision || !['idle-unfinished', 'error', 'review'].includes(contract.progress!.state)) {
           bot.queue = bot.queue!.filter(q => q.id !== item.id);
           this.putBot(bot); saveState(this.state, true);
           return;
@@ -1665,6 +1665,22 @@ export class Coordinator implements AgentToolHost {
     if (opts.initiation === 'user' && activeSession(bot).contract?.progress?.state === 'complete') this.startTask(botId, false, 'Previous assignment completed');
     const session = activeSession(bot);
     if (session.workspaceMode === 'worktree') await this.prepareTaskWorktree(bot, session);
+    // Preparation can yield. Recheck durable reminder validity at the execution boundary.
+    if (opts.queuedId) {
+      const item = bot.queue?.find(q => q.id === opts.queuedId), ref = item?.supervision;
+      if (ref) {
+        const contract = this.state.bots.flatMap(b => b.sessions ?? []).map(s => s.contract).find(c => c?.progress?.id === ref.assignmentId);
+        const p = contract?.progress, ticket = contract?.ticketId ? this.tickets.find(contract.ticketId) : undefined;
+        if (!p || contract?.coordinatorId !== botId || p.supervisorSessionId !== session.id || p.revision !== ref.revision
+          || p.reviewWait?.revision === ref.revision || !['idle-unfinished', 'error', 'review'].includes(p.state)
+          || (contract?.ticketId && (!ticket || ticket.assigneeId !== contract.ownerId || ticketClosed(ticket.status) || !this.agentTickets().includes(ticket)))
+          || !this.collaboration.get(bot, session)) {
+          bot.queue = bot.queue!.filter(q => q.id !== opts.queuedId);
+          this.putBot(bot); saveState(this.state, true);
+          return { outcome: 'done', reply: '' };
+        }
+      }
+    }
     if (delegation) { this.collaboration.delegate(delegation.source, bot, session); this.stopRevokedCollaboration(); }
     if (session.contract?.ticketId && !this.agentTickets().some(t => t.id === session.contract!.ticketId)) throw new Error('This task belongs to a private or removed ticket board.');
     const inheritedInitiation = ['peer', 'handoff', 'supervision', 'delegation'].includes(opts.initiation);
@@ -1706,6 +1722,7 @@ export class Coordinator implements AgentToolHost {
         if (index !== 0 || bot.queuePaused || bot.queueEditing) throw new Error('The queue changed before delivery.');
         const [item] = queue.splice(index, 1), list = this.state.messages[botId] ??= [];
         if (item.supervision || item.initiation === 'delegation') message.role = 'event';
+        if (item.supervision) message.internal = { kind: 'supervision', ...item.supervision };
         list.push(message);
         try { saveState(this.state, true); }
         catch (e) { list.pop(); queue.splice(index, 0, item); throw e; }
@@ -1821,6 +1838,7 @@ export class Coordinator implements AgentToolHost {
       : incoming.length
         ? `${asYou} ${listNames(senders.map(name => ({ id: name, name })))}, ${senders.length > 1 ? 'other agents' : 'another agent'} on your Relay team, sent you ${incoming.length > 1 ? 'these messages' : 'this message'} while working for ${user}. ${User} reads this chat: everything you write here goes to ${user}, not to ${senders.length > 1 ? 'them' : senders[0]}. ${relay ? `To answer ${senders.length > 1 ? 'an agent' : senders[0]}, call send_message; don't reply to a message that needs no answer.` : `Relay sends your reply to ${senders.length > 1 ? 'them' : senders[0]}.`}\n\n${text}`
         : text;
+    if (opts.initiation === 'supervision') prompt += '\n\nThis is an internal coordination prompt. Use acknowledge_review with the exact ownerId/sessionId/revision from list_work and waiting=true when you acknowledge a review and explicitly wait on the user. Do not post this prompt or repeat unchanged status in chat. Preserve substantive results, blockers and actual approval requests.';
     if (mentions.length && relay) {
       prompt += `\n\n[Relay: the user @mentioned ${mentions.map(m => m.name).join(', ')}. Message them with the send_message tool. Write each message as yourself, addressing that agent as "you" — not in the third person. Give them the context they need since they can't see this chat. Their replies arrive later as new messages, so tell ${user} who you asked and finish your turn.]`;
     }
@@ -1949,6 +1967,25 @@ export class Coordinator implements AgentToolHost {
     }));
   }
 
+  acknowledgeReview(agentId: string, ownerId: string, sessionId: string, revision: number, waiting: boolean, reason: string) {
+    const run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted) throw new Error('An active run is required.');
+    const owner = this.bot(ownerId), session = owner.sessions?.find(s => s.id === sessionId), c = session?.contract, p = c?.progress;
+    if (!c || !p || c.coordinatorId !== agentId || ownerId === agentId
+      || p.supervisorSessionId !== activeSession(this.bot(agentId)).id) throw new Error('Only the assigned coordinator task can acknowledge this review.');
+    if (!this.collaboration.get(this.bot(agentId), activeSession(this.bot(agentId)))) throw new Error('Task authority expired.');
+    if (p.state !== 'review' || p.revision !== revision) throw new Error('The submitted review revision changed. Inspect list_work again.');
+    if (c.ticketId) {
+      const ticket = this.agentTicket(c.ticketId);
+      if (ticket.assigneeId !== ownerId || ticketClosed(ticket.status)) throw new Error('The linked ticket changed owner or is closed.');
+    }
+    if (typeof waiting !== 'boolean' || typeof reason !== 'string' || !reason.trim() || reason.length > 4000) throw new Error('Provide waiting and a reason of 1–4,000 characters.');
+    if (waiting) p.reviewWait = { revision, reason: reason.trim(), supervisorSessionId: p.supervisorSessionId! };
+    else { delete p.reviewWait; p.nextCheckAt = Date.now() + SUPERVISION_INTERVAL; p.followups = 0; delete p.escalated; }
+    this.putBot(owner); saveState(this.state, true);
+    return waiting ? 'Review acknowledged; reminders paused for this assignment revision while waiting on the user.' : 'Review reminders resumed for this assignment revision.';
+  }
+
   reportWork(agentId: string, input: WorkProgressInput) {
     if (!this.runs.has(agentId) || this.runs.get(agentId)!.abort.signal.aborted) throw new Error('An active run is required.');
     const owner = this.bot(agentId), session = activeSession(owner), contract = session.contract;
@@ -2007,6 +2044,7 @@ export class Coordinator implements AgentToolHost {
       if (orphaned)
         this.workState(owner, session, 'idle-unfinished', 'Relay restarted before this assignment finished. Review before resuming; no worker command was replayed.');
       if (this.runs.has(owner.id) || !['idle-unfinished', 'error', 'review'].includes(p.state)) continue;
+      if (p.reviewWait?.revision === p.revision) continue;
       if (!startup && p.followups > 0 && now < p.nextCheckAt) continue;
       const supervisor = this.state.bots.find(b => b.id === c.coordinatorId && b.id !== owner.id);
       if (supervisor?.queue?.some(q => q.supervision?.assignmentId === p.id)) continue;
@@ -2289,8 +2327,12 @@ export class Coordinator implements AgentToolHost {
 
   /** The active task's work contract as context lines, with the linked ticket's current scope when it has one. */
   private ownershipLines(bot: Bot, session: TaskSession): string[] | undefined {
-    if (!session.contract) return undefined;
-    return contractLines(session.contract, id => this.nameOf(id), id => this.tickets.find(id)?.key, bot.id);
+    const waits = this.listWork(bot.id).filter(w => w.ownerId !== bot.id && w.reviewWait?.revision === w.revision
+      && w.reviewWait.supervisorSessionId === session.id).slice(0, 100)
+      .map(w => ({ ownerId: w.ownerId, sessionId: w.sessionId, revision: w.revision, reason: w.reviewWait!.reason }));
+    const lines = session.contract ? contractLines(session.contract, id => this.nameOf(id), id => this.tickets.find(id)?.key, bot.id) : [];
+    if (waits.length) lines.push(`Reviews explicitly waiting on the user: ${JSON.stringify(waits)}. If the current user reply resolves a listed wait, use acknowledge_review with waiting=false for that exact ownerId/sessionId/revision. Leave unrelated waits paused. New evidence revisions automatically resume reminders.`);
+    return lines.length ? lines : undefined;
   }
 
   listTickets(agentId: string, f: { project?: string; status?: TicketStatus; assignee?: string; label?: string; text?: string } = {}) {

@@ -43,7 +43,7 @@ export interface RunContext {
 }
 
 /** Relay MCP tool names as each runtime exposes them. */
-export const RELAY_TOOLS = ['environment_status', 'environment_exec', 'list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'render_ui', 'show_table', 'show_form', 'list_agents', 'send_message', 'handoff_task', 'notify_user', 'use_folder', 'list_project_tasks', 'manage_project_task', 'list_tickets', 'list_work', 'report_work', 'list_routines', 'manage_routine', 'remember', 'recall', 'update_memory', 'forget_memory', 'rate_memory'];
+export const RELAY_TOOLS = ['environment_status', 'environment_exec', 'list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'render_ui', 'show_table', 'show_form', 'list_agents', 'send_message', 'handoff_task', 'notify_user', 'use_folder', 'list_project_tasks', 'manage_project_task', 'list_tickets', 'list_work', 'report_work', 'acknowledge_review', 'list_routines', 'manage_routine', 'remember', 'recall', 'update_memory', 'forget_memory', 'rate_memory'];
 
 export const withRelayInstructions = (base: string | undefined, ctx: RunContext) =>
   [base, ctx.relay?.instructions].filter(Boolean).join('\n\n') || undefined;

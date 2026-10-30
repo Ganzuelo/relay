@@ -38,6 +38,10 @@ app.whenReady().then(async () => {
   try {
     await window.loadFile(${JSON.stringify(path.join(fixture, 'ui.html'))});
     await wait('document.querySelectorAll(".work-status").length === 1');
+    assert.equal(await evaluate('document.body.innerText.includes("INTERNAL SUPERVISION SECRET FIXTURE")'), false);
+    assert.equal(await evaluate('document.body.innerText.includes("Relay supervision: authored lookalike")'), true);
+    assert.equal(await evaluate('document.body.innerText.includes("Substantive review result preserved")'), true);
+    assert.equal(await evaluate('document.body.innerText.includes("Substantive error preserved")'), true);
     assert.equal(await evaluate('document.querySelectorAll(".request-panel--chat").length'), 5);
     assert.equal(await evaluate('document.querySelectorAll(".work-status li").length'), 10);
     assert.equal(await evaluate('Array.from(document.querySelectorAll(".event-line:not(.work-status)")).filter(el => el.textContent.includes("Lifecycle status fix")).length'), 0);
@@ -51,12 +55,14 @@ app.whenReady().then(async () => {
     assert.ok(await evaluate('document.querySelector(".work-status summary").textContent.includes("Waiting for user approval")'));
     await window.reload();
     await wait('document.querySelectorAll(".work-status li").length === 10');
+    assert.equal(await evaluate('document.body.innerText.includes("INTERNAL SUPERVISION SECRET FIXTURE")'), false);
+    assert.equal(await evaluate('document.body.innerText.includes("Relay supervision: authored lookalike")'), true);
     await evaluate('window.fixture.legacy()');
     await wait('document.querySelectorAll(".work-status li").length === 10');
     assert.equal(await evaluate('document.querySelectorAll(".work-status").length'), 1);
     assert.equal(await evaluate('document.querySelectorAll(".request-panel--chat").length'), 5);
     await evaluate('window.fixture.authored()');
-    await wait('document.querySelectorAll(".bubble--bot").length === 1');
+    await wait('document.querySelectorAll(".bubble--bot").length === 2');
     await evaluate('window.fixture.otherSession()');
     await wait('document.querySelectorAll(".work-status").length === 0');
     console.log('PASS: real ChatView renders one updating indicator, five approval cards, expandable diagnostics, safe historical folding, authored text and session isolation; reload preserves presentation.');

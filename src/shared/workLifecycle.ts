@@ -71,7 +71,7 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
 /** Exclude automatic state from adapter input, including stateful adapters' recovery history. */
 export function workConversation(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {
   const classified = classify(messages, bots, history);
-  return messages.filter(m => !m.workIndicator && !(classified.has(m) && routineWorkTransition(classified.get(m)!)));
+  return messages.filter(m => !m.internal && !m.workIndicator && !(classified.has(m) && routineWorkTransition(classified.get(m)!)));
 }
 
 export function projectWorkMessages(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {
@@ -86,6 +86,7 @@ export function projectWorkMessages(messages: Message[], bots: Bot[], history: R
   const out: Message[] = [];
   const emitted = new Set<string>();
   for (const m of messages) {
+    if (m.internal) continue;
     const w = classified.get(m);
     if (!w || !routineWorkTransition(w)) { out.push(m); continue; }
     const k = key(m, w), group = groups.get(k)!;

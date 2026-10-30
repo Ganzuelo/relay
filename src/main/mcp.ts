@@ -32,6 +32,7 @@ export interface UiToolHost {
 export interface AgentToolHost {
   listWork?(agentId: string): unknown;
   reportWork?(agentId: string, input: import('../shared/types').WorkProgressInput): string;
+  acknowledgeReview?(agentId: string, ownerId: string, sessionId: string, revision: number, waiting: boolean, reason: string): string;
   reviewWork?(agentId: string, ownerId: string, sessionId: string, accept: boolean, reason?: string): void;
   environmentStatus?(agentId: string): Promise<unknown>;
   environmentExec?(agentId: string, command: string, timeoutMs?: number): Promise<unknown>;
@@ -194,6 +195,10 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       }, async (p, extra) => { try { return text(await agents.handoffTask!(agentId, p, extra.signal)); } catch (e) { return fail(e); } });
     }
     if (agents.listWork && agents.reportWork && agents.reviewWork) {
+      if (agents.acknowledgeReview) server.registerTool('acknowledge_review', {
+        description: 'Acknowledge a specific submitted assignment/revision and explicitly wait on the user (waiting=true), or resume it after a relevant user answer (waiting=false). Inspect list_work for current ownerId, sessionId and revision. This pauses only unchanged-review reminders, never accepts the work. Unrelated user messages do not resume a wait.',
+        inputSchema: { ownerId: z.string(), sessionId: z.string(), revision: z.number().int().nonnegative(), waiting: z.boolean(), reason: z.string() },
+      }, async p => { try { return text(agents.acknowledgeReview!(agentId, p.ownerId, p.sessionId, p.revision, p.waiting, p.reason)); } catch (e) { return fail(e); } });
       server.registerTool('list_work', {
         description: 'List deliverables you own or supervise, including lifecycle, result, evidence, remaining gaps and follow-up count. Runtime idle does not mean complete.',
         inputSchema: {},

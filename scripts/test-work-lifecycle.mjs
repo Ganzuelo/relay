@@ -190,6 +190,25 @@ try {
   assert.ok(project(cancelWorker.id).some(m => !m.workIndicator && m.workLifecycle?.state === 'blocked'));
   console.log('ok - canceled approval card and actionable stopped-run blocker remain visible');
 
+  // Typed internal provenance survives reload; authored lookalikes and substantive messages remain.
+  const internalRow = { id: 'internal-supervision-fixture', botId: worker.id, sessionId: session.id,
+    role: 'event', text: 'INTERNAL SUPERVISION SECRET FIXTURE', createdAt: Date.now(),
+    internal: { kind: 'supervision', assignmentId: 'approval-cycles', revision: 10 } };
+  snapshot.messages[worker.id].push(internalRow,
+    { ...internalRow, id: 'authored-supervision-lookalike', internal: undefined, role: 'user', text: 'Relay supervision: authored lookalike' },
+    { ...internalRow, id: 'substantive-report', internal: undefined, role: 'assistant', text: 'Substantive review result preserved' },
+    { ...internalRow, id: 'substantive-error', internal: undefined, role: 'error', text: 'Substantive error preserved' });
+  saveState(snapshot, true);
+  const quietReload = loadState();
+  assert.ok(quietReload.messages[worker.id].some(m => m.internal));
+  const quietRows = projectWorkMessages(quietReload.messages[worker.id], quietReload.bots, quietReload.messages);
+  assert.equal(quietRows.some(m => m.internal), false);
+  for (const id of ['authored-supervision-lookalike', 'substantive-report', 'substantive-error']) assert.ok(quietRows.some(m => m.id === id));
+  assert.equal(workConversation(quietReload.messages[worker.id], quietReload.bots, quietReload.messages).some(m => m.internal), false);
+  // Also defend direct API/excerpt callers, independently of the conversation projection.
+  assert.equal(boundedHistory([{ ...internalRow, role: 'user' }], 100000).history.length, 0);
+  assert.equal(recentExcerpts([{ ...internalRow, role: 'user' }], 'Rusty'), '');
+
   // Pass a production-derived fixture to the real ChatView renderer test.
   fs.writeFileSync(path.join(root, 'work-lifecycle-render-fixture.json'), JSON.stringify(snapshot));
   console.log('PASS lifecycle coordinator, legacy projection, persistence and model-context regressions');

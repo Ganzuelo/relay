@@ -1258,6 +1258,85 @@ try {
     assert.equal(signal.aborted, true); assert.equal(c.collaboration.valid(grant), false);
     await settle(); c.removeTicket(ticket.id); c.projects.remove(project.id);
   });
+  await check('supervision: typed prompts stay internal and acknowledged review waits are revision-specific', async () => {
+    const boss = make('Quiet Boss'), worker = make('Quiet Worker'), other = make('Other Quiet Worker');
+    const supervisor = c.state.bots.find(b => b.id === boss.id);
+    supervisor.queuePaused = { at: Date.now(), reason: 'Fixture pause' };
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Implemented', evidence: 'Checks pass', gaps: 'none' }));
+    models.set(other.id, async () => c.reportWork(other.id, { state: 'review', result: 'Other result', evidence: 'Other checks', gaps: 'none' }));
+    const handed = await supervisedHandoff(boss, worker, { objective: 'Quiet review' });
+    await settle();
+    const task = c.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === handed.sessionId);
+    const p = task.contract.progress;
+    const revision = p.revision;
+    assert.ok(supervisor.queue.some(q => q.supervision?.assignmentId === p.id));
+    models.set(boss.id, async () => {
+      const result = await (await bridge(boss.id)).callTool({ name: 'acknowledge_review', arguments: {
+        ownerId: worker.id, sessionId: task.id, revision, waiting: true, reason: 'Waiting for Joshua to verify the UI'
+      } });
+      assert.ok(!result.isError);
+      assert.throws(() => c.acknowledgeReview(boss.id, worker.id, task.id, revision - 1, true, 'Stale'), /revision changed/);
+    });
+    await c.sendPrompt(boss.id, 'Acknowledge this review and wait for me');
+    assert.equal(p.reviewWait.revision, revision);
+    saveState(c.state, true);
+    const restartedWait = new Coordinator(); restartedWait.state.skillSources = [];
+    try {
+      const resumedBoss = restartedWait.state.bots.find(b => b.id === boss.id);
+      const resumedProgress = restartedWait.state.bots.find(b => b.id === worker.id).sessions.find(s => s.id === task.id).contract.progress;
+      assert.equal(resumedProgress.reviewWait.revision, revision);
+      restartedWait.reconcileWork(true);
+      delete resumedBoss.queuePaused;
+      await restartedWait.dispatch(boss.id);
+      assert.equal(resumedBoss.queue.length, 0, 'restart drops reminder queued before the durable wait');
+      assert.equal(resumedProgress.reviewWait.revision, revision);
+      assert.equal(resumedProgress.escalated, undefined, 'a persisted user wait does not escalate on restart');
+    } finally { restartedWait.closeMemory(); }
+    const saved = JSON.parse(JSON.stringify(p));
+    task.contract.progress = saved;
+    c.reconcileWork(true);
+    delete supervisor.queuePaused;
+    await c.dispatch(boss.id); await settle();
+    assert.equal(supervisor.queue.length, 0, 'queued pre-wait reminder is dropped after persisted wait');
+    c.reconcileWork(false, Date.now() + 1_000_000);
+    assert.equal(supervisor.queue.length, 0);
+    models.set(boss.id, async ctx => assert.match(ctx.bot.instructions, /Reviews explicitly waiting on the user/));
+    await c.sendPrompt(boss.id, 'An unrelated question');
+    assert.equal(saved.reviewWait.revision, revision, 'unrelated replies leave wait intact');
+    supervisor.queuePaused = { at: Date.now(), reason: 'Fixture pause' };
+    await supervisedHandoff(boss, other, { objective: 'Independent quiet review' }); await settle();
+    assert.ok(supervisor.queue.some(q => q.supervision?.assignmentId !== saved.id), 'unrelated assignments continue');
+    supervisor.queue = [];
+    models.set(boss.id, async () => c.acknowledgeReview(boss.id, worker.id, task.id, revision, false, 'Joshua verified the UI'));
+    await c.sendPrompt(boss.id, 'I verified that UI; continue its review');
+    assert.equal(saved.reviewWait, undefined);
+    c.reconcileWork(false, Date.now() + 1_000_000);
+    let reminder;
+    supervisionModels.add(boss.id);
+    models.set(boss.id, async ctx => { reminder = ctx; });
+    delete supervisor.queuePaused;
+    await c.dispatch(boss.id); await settle();
+    assert.ok(reminder.prompt.includes('Relay supervision:'), 'intended model receives current prompt');
+    const internal = msgs(boss.id).filter(m => m.internal);
+    assert.ok(internal.length > 0);
+    assert.ok(internal.every(m => m.role === 'event' && m.internal.kind === 'supervision'));
+    const typed = internal.find(m => m.internal.assignmentId === saved.id);
+    assert.ok(typed);
+    models.set(boss.id, async ctx => {
+      assert.equal(ctx.history.some(m => m.internal), false);
+      assert.ok(!ctx.recoveryContext.includes(typed.text));
+    });
+    await c.sendPrompt(boss.id, 'Check context after supervision');
+    supervisor.queuePaused = { at: Date.now(), reason: 'Fixture pause' };
+    models.set(boss.id, async () => c.acknowledgeReview(boss.id, worker.id, task.id, revision, true, 'Wait for another check'));
+    await c.sendPrompt(boss.id, 'Wait again');
+    models.set(worker.id, async () => c.reportWork(worker.id, { state: 'review', result: 'Updated implementation', evidence: 'New evidence', gaps: 'none' }));
+    await c.sendPrompt(worker.id, 'Add the new evidence');
+    assert.ok(saved.revision > revision);
+    assert.equal(saved.reviewWait, undefined, 'new evidence invalidates old wait');
+    console.log('ok - real MCP acknowledgement, durable wait, queued race, independent work, relevant resume, typed delivery and history exclusion');
+  });
+
   await check('review P1: full coordinator restart and durable supervision/delegation queues cannot mint authority or execute until user renewal', async () => {
     await settle(); c.closeMemory();
     const previousProfile = globalThis.__rolesProfile;

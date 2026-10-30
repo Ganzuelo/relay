@@ -84,7 +84,7 @@ export function engineOf(config: string): string {
  * speaker ("User", the agent's name) rather than "assistant", so a later model doesn't read them as its own words. */
 export function recentExcerpts(messages: Message[], agentName: string, limit = 6000): string {
   const parts: string[] = []; let used = 0;
-  for (const m of messages.filter(m => ['user', 'assistant', 'tool', 'peer'].includes(m.role)).slice().reverse()) {
+  for (const m of messages.filter(m => !m.internal && ['user', 'assistant', 'tool', 'peer'].includes(m.role)).slice().reverse()) {
     const part = m.role === 'tool' ? `${agentName} used ${m.tool?.name}: ${m.tool?.detail}`
       : m.role === 'peer' ? `${peerLabel(m, agentName)}: ${m.text}`
       : `${m.role === 'user' ? (m.fromAgent?.name ?? 'User') : agentName}: ${m.text}`;
@@ -111,7 +111,7 @@ function peerLabel(m: Message, agentName: string): string {
 export function boundedHistory(messages: Message[], budget: number, agentName = 'You'): { history: Message[]; limited: boolean } {
   // API models only know user and assistant turns: an agent message becomes a labelled note in a user turn.
   const eligible = messages.flatMap(m => m.role === 'peer' && m.peer ? [{ ...m, role: 'user' as const, text: `[${peerLabel(m, agentName)}] ${m.text}` }] : [m])
-    .filter(m => (m.role === 'user' || m.role === 'assistant') && (m.text.trim() || m.attachments?.length));
+    .filter(m => !m.internal && (m.role === 'user' || m.role === 'assistant') && (m.text.trim() || m.attachments?.length));
   const cost = (m: Message) => m.text.length + (m.attachments ?? []).reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
   let used = 0; let start = eligible.length;
   while (start > 0 && used + cost(eligible[start - 1]) <= budget) used += cost(eligible[--start]);
