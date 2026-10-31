@@ -20,7 +20,7 @@ export const codexAdapter=adapter,codexChatAdapter=adapter,claudeCodeAdapter=ada
 export const detectCodex=async()=>({available:true}),detectClaudeCode=detectCodex;
 export const readOpenAIAccount=async()=>({signedIn:false}),readClaudeAccount=readOpenAIAccount,signInOpenAI=readOpenAIAccount,signOutOpenAI=readOpenAIAccount,addOpenAIAccount=readOpenAIAccount,selectOpenAIAccount=readOpenAIAccount,cancelOpenAISignIn=()=>{};`;
 await build({
-  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export * as leases from './src/main/projectLeases';", resolveDir: process.cwd() },
+  stdin: { contents: "export {Coordinator} from './src/main/coordinator'; export * as leases from './src/main/projectLeases'; export * as risk from './src/main/risk';", resolveDir: process.cwd() },
   outfile: path.join(dir, 'test.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external', logLevel: 'error',
   plugins: [{ name: 'offline', setup(b) {
     b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'offline' }));
@@ -30,7 +30,7 @@ await build({
       : stub }));
   } }],
 });
-const { Coordinator, leases } = createRequire(import.meta.url)(path.join(dir, 'test.cjs'));
+const { Coordinator, leases, risk } = createRequire(import.meta.url)(path.join(dir, 'test.cjs'));
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 const repo = path.join(outside, 'repo'); fs.mkdirSync(repo);
@@ -196,6 +196,25 @@ try {
   c.runs.set(plain.id, { ...fakeRun, id: 'plain-run', taskSessionId: task(plain).id, collaboration: c.collaboration.root(plain, task(plain), []) });
   await assert.rejects(c.delegateTask(plain.id, { agent: 'Bee', objective: 'Nowhere' }), /project task/);
   c.runs.delete(plain.id);
+  // Instruction-file policy: the project setting resolves for its instruction files only,
+  // and the shared decision denies (never), forces a prompt (ask) or leaves edits alone (allow).
+  const policyRoot = task(auto).workspace.executionPath;
+  project.instructionFilePolicy = 'never';
+  assert.equal(c.instructionEditPolicy(auto, path.join(policyRoot, 'AGENTS.md')), 'never');
+  assert.equal(c.instructionEditPolicy(auto, path.join(policyRoot, 'docs', 'CLAUDE.md')), 'never', 'nested instruction files count');
+  assert.equal(c.instructionEditPolicy(auto, path.join(policyRoot, 'src', 'readme.md')), undefined, 'other files are not governed');
+  assert.equal(c.instructionEditPolicy(auto, path.join(outside, 'AGENTS.md')), undefined, 'files outside the project are not governed');
+  project.instructionFilePolicy = 'ask';
+  assert.equal(c.instructionEditPolicy(auto, path.join(policyRoot, 'CLAUDE.md')), 'ask');
+  project.instructionFilePolicy = 'ask'; // restore the fixture default for later checks
+  assert.equal(risk.instructionEditDecision('never', 'Edit', { file_path: path.join(policyRoot, 'AGENTS.md') }), 'deny');
+  assert.equal(risk.instructionEditDecision('ask', 'Write', { file_path: path.join(policyRoot, 'CLAUDE.md') }), 'ask');
+  assert.equal(risk.instructionEditDecision('allow', 'Edit', { file_path: path.join(policyRoot, 'AGENTS.md') }), undefined);
+  assert.equal(risk.instructionEditDecision('never', 'Read', { file_path: path.join(policyRoot, 'AGENTS.md') }), undefined, 'reading is not editing');
+  assert.equal(risk.instructionEditDecision('never', 'Bash', { command: 'sed -i s/a/b/ AGENTS.md' }), 'deny');
+  assert.equal(risk.instructionEditDecision('ask', 'Bash', { command: 'echo rules > CLAUDE.md' }), 'ask');
+  assert.equal(risk.instructionEditDecision('never', 'Bash', { command: 'cat AGENTS.md' }), undefined, 'reading by shell is not editing');
+  assert.equal(risk.instructionEditDecision('never', 'Bash', { command: 'echo hi > readme.md' }), undefined);
   // Boundary: a tampered workspace outside Relay's store fails closed.
   const rogue = agent('Rogue', 'auto');
   await c.startProjectTask(project.id, rogue.id);

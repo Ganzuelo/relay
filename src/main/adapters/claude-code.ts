@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { RELAY_TOOLS, withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
-import { autoApprovalReason, OUTSIDE_FOLDER, suggestedFolder, writeTarget } from '../risk';
+import { autoApprovalReason, instructionEditDecision, instructionWriteTarget, OUTSIDE_FOLDER, suggestedFolder, writeTarget } from '../risk';
 import { SETUP_TOOL_NAMES } from '../setup';
 import { trustedReadInput } from '../projectTrust';
 import { anthropicContent } from '../attachments';
@@ -12,6 +12,7 @@ const RENDER_UI = 'mcp__relay__render_ui';
 /** How often a streaming view is re-parsed and redrawn. */
 const UI_DRAFT_MS = 120;
 /** Chat agents can look things up (forecasts, hours, prices), like ChatGPT-account agents with Codex web search. */
+// No native image capability is declared for Claude Code: the Anthropic Messages API accepts image input but has no image-generation endpoint, so Relay never routes images natively here.
 const CHAT_TOOLS = ['WebSearch', 'WebFetch'];
 
 // The SDK is ESM-only; load it lazily from the CommonJS main bundle.
@@ -132,8 +133,16 @@ async function runClaude(ctx: RunContext, mode: 'agent' | 'chat') {
           ? trustedReadInput(toolName, input, bot.cwd || process.cwd(), ctx.projectReadAllowed)
           : undefined;
         if (trusted && !ctx.signal.aborted) return { behavior: 'allow', updatedInput: trusted };
+        // Project instruction-file policy: "never" refuses the edit outright; "ask" prompts even in Auto.
+        const editTarget = instructionWriteTarget(toolName, input);
+        const policyDecision = editTarget ? instructionEditDecision(ctx.instructionEditPolicy?.(editTarget), toolName, input) : undefined;
+        if (policyDecision === 'deny') {
+          return { behavior: 'deny', message: `${editTarget} is an instruction file, and this project's settings say agents may never edit AGENTS.md or CLAUDE.md there. Ask the user to change the file or the project setting.` };
+        }
         // Auto: everything runs except risky commands and writes outside the working folder.
-        const risk = bot.permissions === 'auto' ? autoApprovalReason(toolName, input, ctx.writableFolders?.() ?? [bot.cwd]) : undefined;
+        const risk = policyDecision === 'ask'
+          ? `edits an instruction file (${editTarget}), and this project asks before AGENTS.md or CLAUDE.md changes`
+          : bot.permissions === 'auto' ? autoApprovalReason(toolName, input, ctx.writableFolders?.() ?? [bot.cwd]) : undefined;
         if (bot.permissions === 'auto' && !risk) return { behavior: 'allow', updatedInput: input };
         const target = risk === OUTSIDE_FOLDER ? writeTarget(toolName, input) : undefined;
         const ok = await ctx.requestApproval({

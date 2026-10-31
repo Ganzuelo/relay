@@ -6,12 +6,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withRelayInstructions, type Adapter, type RunContext } from './types';
 import type { AccountStatus, RuntimeAvailability } from '../../shared/types';
-import { insideFolder, OUTSIDE_FOLDER, riskyCommand, suggestedFolder } from '../risk';
+import { insideFolder, instructionEditDecision, OUTSIDE_FOLDER, riskyCommand, suggestedFolder } from '../risk';
 import { openAIAccounts } from '../openaiAccounts';
 import type { RuntimeCredentials } from '../openaiAuth';
 import { startChatGPTTransport, type ChatGPTTransport } from '../chatgptTransport';
 import { codexExecutable, codexLaunch } from '../codexLaunch';
 import { attachmentText, attachmentPath } from '../attachments';
+import { observeNativeImage } from '../../shared/image';
 
 type Json = Record<string, any>;
 type Listener = (method: string, params: Json, id?: number | string) => void;
@@ -97,6 +98,11 @@ class AppServer {
   }
 }
 
+/** Native image generation this runtime declares: the app-server protocol's imageGeneration item. */
+export const CODEX_IMAGE_CAPABILITY: import('../../shared/capabilities').CapabilityRoute = {
+  id: 'native:codex', kind: 'image-generation', via: 'native-runtime', provider: 'openai', service: 'ChatGPT (Codex)',
+  evidence: 'Codex app-server imageGeneration ThreadItem (generate-ts, codex-cli 0.166).',
+};
 const servers = new Map<string, AppServer>();
 export function closeCodexServers() { for (const server of servers.values()) server.close(); servers.clear(); }
 async function acquireServer(registrationId?: string) {
@@ -133,6 +139,7 @@ function describeItem(item: Json): { name: string; detail: string } | null {
     case 'fileChange': return { name: 'Edited files', detail: (item.changes ?? []).map((c: Json) => c.path).join(', ') };
     case 'mcpToolCall': return { name: `${item.server} · ${item.tool}`, detail: JSON.stringify(item.arguments ?? {}).slice(0, 300) };
     case 'webSearch': return { name: 'Searched the web', detail: item.query ?? '' };
+    case 'imageGeneration': return { name: 'Generated image', detail: 'ChatGPT (Codex) · native image generation' };
     default: return null;
   }
 }
@@ -208,6 +215,8 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
     if (!ctx.ephemeral) ctx.emit({ type: 'session', ref: threadId, binding });
   }
 
+  // Actual capability probe: never infer native image support from the model name.
+  server.request('modelProvider/capabilities/read', {}, 10000).then((caps: Json) => { if (caps && caps.imageGeneration === false) ctx.emit({ type: 'notice', text: 'This ChatGPT connection does not expose native image generation. Relay will route image requests through generate_image instead of assuming the model can make images.' }); }).catch(() => {});
   let turnId: string | undefined;
   let lastWasText = false;
   let cleanup = () => {};
@@ -233,6 +242,10 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
           ctx.emit({ type: 'text-delta', text: params.delta }); lastWasText = true; break;
         case 'item/started': case 'item/completed': {
           if (params.item.type === 'contextCompaction' && method === 'item/completed') ctx.emit({ type: 'context', compacted: true });
+          if (params.item.type === 'imageGeneration') {
+            const observed = observeNativeImage(params.item);
+            if (observed) ctx.emit({ type: 'image', id: params.item.id, service: 'ChatGPT (Codex)', chatModel: bot.model || ctx.provider?.defaultModel || undefined, image: observed });
+          }
           const d = describeItem(params.item);
           if (!d) break;
           if (lastWasText) { ctx.emit({ type: 'text-break' }); lastWasText = false; }
@@ -247,7 +260,18 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
             break;
           }
           const isCmd = method.includes('commandExecution');
-          const risk = bot.permissions !== 'auto' ? undefined
+          // Project instruction-file policy: "never" declines the change; "ask" prompts even in Auto.
+          const changeTargets = isCmd ? [] : [...(Array.isArray(params.changes) ? params.changes.map((c: Json) => c?.path) : []), params.grantRoot].filter((v): v is string => typeof v === 'string');
+          const policyDecision = isCmd
+            ? instructionEditDecision(params.command ? ctx.instructionEditPolicy?.(params.command.split(/\s+/).find((w: string) => /(AGENTS|CLAUDE)\.md$/i.test(w)) ?? '') : undefined, 'Bash', { command: params.command ?? '' })
+            : changeTargets.map(target => instructionEditDecision(ctx.instructionEditPolicy?.(target), 'Write', { file_path: target })).find(d => d);
+          if (policyDecision === 'deny') {
+            if (id !== undefined) server.respond(id, { decision: 'decline' });
+            ctx.emit({ type: 'notice', text: 'Declined: this project\u2019s settings say agents may never edit AGENTS.md or CLAUDE.md there.' });
+            break;
+          }
+          const risk = policyDecision === 'ask' ? 'edits an instruction file (AGENTS.md or CLAUDE.md), and this project asks before such changes'
+            : bot.permissions !== 'auto' ? undefined
             : isCmd ? (params.command ? riskyCommand(params.command) : "runs a command Codex didn't show")
             : params.grantRoot && !(ctx.writableFolders?.() ?? [bot.cwd]).some(f => insideFolder(f, params.grantRoot)) ? OUTSIDE_FOLDER : undefined;
           if (bot.permissions === 'auto' && !risk) {
@@ -302,6 +326,8 @@ async function runCodexTurn(ctx: RunContext, mode: 'agent' | 'chat', server: App
 
 export const codexAdapter = makeCodexAdapter('agent');
 export const codexChatAdapter = makeCodexAdapter('chat');
+codexAdapter.capabilities = [CODEX_IMAGE_CAPABILITY];
+codexChatAdapter.capabilities = [CODEX_IMAGE_CAPABILITY];
 codexAdapter.listModels = listCodexModels;
 codexChatAdapter.listModels = listCodexModels;
 

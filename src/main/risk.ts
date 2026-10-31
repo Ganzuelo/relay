@@ -49,6 +49,39 @@ export function writeTarget(toolName: string, input: Record<string, unknown>): s
   return WRITE_TOOLS.has(toolName) ? [input.file_path, input.notebook_path].find((v): v is string => typeof v === 'string') : undefined;
 }
 
+const INSTRUCTION_FILES = new Set(['agents.md', 'claude.md']);
+
+/** Whether a path names an instruction file (AGENTS.md / CLAUDE.md, at any depth). */
+export function isInstructionFile(target: string): boolean {
+  return INSTRUCTION_FILES.has(path.basename(target.replace(/[\\/]+$/, '')).toLowerCase());
+}
+
+/**
+ * The instruction file this call would edit, if any: write tools on an instruction file,
+ * or a shell command that writes to one (redirect, in-place edit, move/copy onto, delete).
+ * Reads (`cat`, grep) do not count.
+ */
+export function instructionWriteTarget(toolName: string, input: Record<string, unknown>): string | undefined {
+  const file = writeTarget(toolName, input);
+  if (file && isInstructionFile(file)) return file;
+  if (typeof input.command !== 'string') return undefined;
+  const command = input.command;
+  const name = /(^|[\s"'`])((?:[\w@.~-]+[\\/])*AGENTS\.md|(?:[\w@.~-]+[\\/])*CLAUDE\.md)\b/i.exec(command)?.[2];
+  if (!name) return undefined;
+  const writes = />\s*\S|>>|\bsed\s+(-\w*\s+)*-\w*i|\btee\b|\brm\b|\bmv\b|\bcp\b|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item/i.test(command);
+  return writes ? name : undefined;
+}
+
+/**
+ * What a project's instruction-file policy (Allow / Ask first / Never for AGENTS.md and
+ * CLAUDE.md edits) does to this call: 'deny' refuses outright, 'ask' always prompts even
+ * in Auto, and undefined lets the call follow the usual permission rules.
+ */
+export function instructionEditDecision(policy: 'allow' | 'ask' | 'never' | undefined, toolName: string, input: Record<string, unknown>): 'deny' | 'ask' | undefined {
+  if (!policy || policy === 'allow') return undefined;
+  if (!instructionWriteTarget(toolName, input)) return undefined;
+  return policy === 'never' ? 'deny' : 'ask';
+}
 /** Why a Claude Code tool call needs approval in Auto mode, or undefined when it can go ahead. */
 export function autoApprovalReason(toolName: string, input: Record<string, unknown>, folders: (string | undefined)[]): string | undefined {
   if (typeof input.command === 'string') return riskyCommand(input.command);

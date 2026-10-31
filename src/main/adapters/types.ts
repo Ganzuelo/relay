@@ -36,6 +36,8 @@ export interface RunContext {
   writableFolders?(): string[];
   /** Live application-owned project consent; directory trust never authorizes shell execution. */
   projectReadAllowed?(target: string): boolean;
+  /** The active task's project policy for editing AGENTS.md/CLAUDE.md ('allow' | 'ask' | 'never'), or undefined when the target is not governed. */
+  instructionEditPolicy?(target: string): import('../../shared/types').InstructionFilePolicy | undefined;
   provider?: ProviderConfig;
   apiKey?: string;
   /** Relay's own tools (skills, later handoffs), for runtimes that can connect to an MCP server. */

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleDecision, RoleInput, RoleTemplate, RelayNotification, RuntimeKind, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
-import type { Project, ProjectWorkspace, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
+import type { InstructionFilePolicy, Project, ProjectWorkspace, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES, ticketClosed } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
@@ -40,7 +40,7 @@ import { accentHex, previewHtml, UI_INSTRUCTIONS, validateForm, validateTable, v
 import { RoutineService } from './routines';
 import { IntegrationBlocked, ProjectService, isolatesAgentTasks, projectLocation } from './projects';
 import { acquireProjectLease, claimAreasFromText, leaseAvailable, normalizeClaimAreas, reconcileProjectLeases, releaseProjectLease, PROJECT_LEASE_TTL_MS } from './projectLeases';
-import { insideFolder, suggestedFolder, tooBroad } from './risk';
+import { insideFolder, isInstructionFile, suggestedFolder, tooBroad } from './risk';
 import { realFolderPath } from './paths';
 import { resolveAttachments } from './attachments';
 import { AudioService } from './audio';
@@ -937,6 +937,23 @@ export class Coordinator implements AgentToolHost {
     session.claims = normalized;
     this.putBot(bot); saveState(this.state, true);
     return `Claimed ${normalized.join(', ')} for this task. Other tasks work in parallel outside those areas; a task claiming an overlap waits. Claims are logical ownership, not a filesystem lock: stay inside them, and call claim_areas again before editing anywhere else.`;
+  }
+
+  /**
+   * The instruction-file policy governing `target` for this task's project, or undefined when
+   * the target is not an AGENTS.md/CLAUDE.md inside that project. Bare filenames (shell edits
+   * in the working folder) count as the project's when the task is project-bound.
+   */
+  instructionEditPolicy(bot: Bot, target: string): InstructionFilePolicy | undefined {
+    if (!isInstructionFile(target)) return undefined;
+    const session = activeSession(bot);
+    const project = this.trustedTaskProject(bot) ?? (session.projectId ? this.state.projects.find(p => p.id === session.projectId) : undefined);
+    if (!project || project.location) return undefined;
+    if (path.isAbsolute(target)) {
+      const roots = [project.folderTrust?.root, session.workspace?.executionPath].filter(Boolean) as string[];
+      if (!roots.some(root => insideFolder(root, target))) return undefined;
+    }
+    return project.instructionFilePolicy;
   }
 
   /** Creates (or re-validates) the active task's worktree before a run. Read-only agents read the shared checkout instead. */
@@ -2175,6 +2192,7 @@ export class Coordinator implements AgentToolHost {
         apiKey: kind ? getKey(kind) : undefined,
         writableFolders: () => this.writableFolders(bot),
         projectReadAllowed: target => this.trustedProjectRead(bot, target),
+        instructionEditPolicy: target => this.instructionEditPolicy(bot, target),
         requestApproval: ({ title, detail, folder }) => new Promise<boolean>((resolve, reject) => {
           if (run.collaboration && !this.collaboration.valid(run.collaboration)) { reject(new Error('Task collaboration was revoked.')); return; }
           const requestId = randomUUID();
@@ -3145,11 +3163,12 @@ export class Coordinator implements AgentToolHost {
     const isolated = worktree && project ? `This task works in its own Git worktree of ${project.name}: ${worktree.executionPath}, on branch ${worktree.branch}, started from commit ${worktree.baseCommit!.slice(0, 7)}. That branch is a separate checkout. Make every change there, not in the shared checkout ${project.folderTrust!.root} (you may read it). Test your changes, then commit them on ${worktree.branch}. Relay merges that branch into ${into} after review; it does not push. Never push, merge or switch branches. ${user} reviews before that merge. Dependencies such as node_modules are not copied into the worktree; install them there before building or testing.` : '';
     const session = activeSession(bot);
     const claims = worktree && project && session.projectId ? `This task claims ${this.taskClaimAreas(bot, session).join(', ') || 'the whole project'} in ${project.name}. Other tasks may work in parallel outside claimed areas. Claims are logical ownership, not a filesystem lock: stay inside yours, and call claim_areas before editing anywhere else.` : '';
-    if (bot.permissions !== 'auto') return [isolated, claims, project
+    const instructionPolicy = project ? `Editing AGENTS.md or CLAUDE.md in ${project.name}: ${project.instructionFilePolicy === 'never' ? 'never allowed for agents; leave those files alone and tell the user if they need a change' : project.instructionFilePolicy === 'ask' ? 'ask the user first; Relay will prompt before such an edit' : 'allowed under the usual permission rules'}.` : '';
+    if (bot.permissions !== 'auto') return [isolated, claims, instructionPolicy, project
       ? `For this task, you may read files in the trusted project ${project.name} folder ${project.folderTrust!.root} without asking. Relay handles approval for edits and commands; read-only stays read-only. Trust is checked live and may be revoked.`
       : ''].filter(Boolean).join(' ');
     const [own, ...extra] = this.writableFolders(bot);
-    return [isolated, claims, `Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${user}.`,
+    return [isolated, claims, instructionPolicy, `Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${user}.`,
       'When a task\'s files are somewhere else (for example a repository the user or another agent names), call the Relay tool use_folder with that folder before you edit anything, so the user approves it once instead of every change.'].filter(Boolean).join(' ');
   }
 
