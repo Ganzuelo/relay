@@ -16,15 +16,15 @@ The dialog also takes the name, icon and color, an optional repository link, and
 
 The **Projects** section sits below the agents. Each row has a square tile (the project's icon in its color), the name and a subtitle that summarises live tasks ("No active tasks" when nothing is running, "Folder not found" in the error color when the folder is missing). The tile's dot is green while an agent works on a project task and amber when one needs approval. Rows with live tasks expand to list them; clicking a task opens that agent's chat.
 
-Pinned projects come first, then the rest by the latest activity of agents on their tasks. The right-click menu (or Shift+F10) has Pin/Unpin, Rename, Change icon…, Start task (disabled while project execution is gated), Open folder and Remove project…. Removing a project never touches the folder or Git. Code: `src/renderer/components/Projects.tsx`, `src/shared/projectActivity.ts`.
+Pinned projects come first, then the rest by the latest activity of agents on their tasks. The right-click menu (or Shift+F10) has Pin/Unpin, Rename, Change icon…, Start task (starts a task for the primary agent; needs a trusted local folder and an agent), Open folder and Remove project…. Removing a project never touches the folder or Git. Code: `src/renderer/components/Projects.tsx`, `src/shared/projectActivity.ts`.
 
 ## Project page
 
-The header shows the tile (click to change icon and color), the name and the folder path, with a server icon for remote projects. Its actions are **Edit project**, **Instructions** and **Open folder**. A missing local folder offers **Locate folder…** and **Remove** instead, and a remote project shows its connection status.
+The header shows the tile (click to change icon and color), the name and the folder path, with a server icon for remote projects. Its actions are **Open folder** for a local project, the connection status for a remote project, or **Locate folder…** and **Remove** when the folder is missing. **Project settings** (the gear, always last) replaces the page body with settings; the header stays. A trusted local project shows no trust warning. An untrusted, out-of-date, or missing folder shows one callout, and the gear is marked when it needs attention.
 
-**Instructions** opens a dialog with the project instructions and whether agents may edit the folder's AGENTS.md and CLAUDE.md. Agents read the instructions whenever they work in the project.
+Settings is one column of the same cards used in Settings: **General**, **Instructions**, **Folder access** (local), **Coding tasks** (local), **Agent access** (remote), **Sites**, and **Remove**. Name, folder, and SSH details save together; instructions save on their own; site links save on their own. Icon, trust, worktree isolation, and agent access apply immediately. Leaving settings with unsaved edits asks before discarding them. The repository shown on the project is the folder's Git remote, or a link saved earlier. Project settings does not edit a repository URL.
 
-Below the header come the project's [modules](#modules), then **Agent sessions** (agent tasks in this project), then **Agent access** for remote projects.
+Below the header, the overview keeps the project's [modules](#modules) and **Agent sessions**.
 
 ## Modules
 
@@ -32,7 +32,7 @@ The project page is made of modules the user adds: **Repository**, **Docs**, **T
 
 - **Data stays where it was.** Modules only decide what the page shows and hold their own settings. The repository link, deployment links and connections, and tickets keep their own storage, so removing a module hides it and adding it back restores everything.
 - **Older projects** (no `modules` field) show all four, as the page did before. The field is written the first time the user changes the list, and other edits leave it unset.
-- **New projects** start with Repository when the folder is a Git repository or a repository link was given, and with nothing otherwise. Adding a repository link to a project later brings the Repository module in.
+- **New projects** start with Repository when the folder is a Git repository or a repository link was given, and with nothing otherwise. The Repository module reads that folder; Project settings does not ask for a repository URL.
 
 ### Repository
 
@@ -61,7 +61,7 @@ Reads recent activity once when it opens and on Refresh. Each deployment shows i
 
 Create Project and Edit Project accept an optional repository link independently of the folder and clone workflow. Relay detects a provider from the URL, allows a manual provider override for self-hosted services, and shows a local provider icon with the repository name. Unknown hosts use a generic icon. Cursor Codebase URL display is based on the supplied `/codebase/owner/repo` pattern; clone/authentication support is not inferred.
 
-Older projects with no saved repository metadata continue to use their folder's Git origin. Explicitly clearing the repository link suppresses that fallback. Saving a repository link never changes Git remotes or clones code. Create project pre-fills the link from a local folder's origin; Edit project only offers it, so saving other changes never pins the origin. Suggestions never overwrite edits or read remote SSH paths through the local filesystem.
+Older projects with no saved repository metadata continue to use their folder's Git origin. Explicitly clearing the repository link suppresses that fallback. Saving a repository link never changes Git remotes or clones code. Create project leaves repository metadata unset so the project follows its folder origin. Project settings does not edit a repository URL, so saving other settings never pins that origin. Suggestions never overwrite edits or read remote SSH paths through the local filesystem.
 
 A project can save multiple independent deployment links, each with its provider, label, optional environment and optional dashboard URL. Saved links work without provider authentication. Vercel and GitHub Pages status connections use separate token credentials kept in Relay's encrypted key store, rather than project metadata. Status is read once when the Deployments module opens and again on Refresh, never polled; it describes the provider's deployment or publishing state, not live-site uptime. Failed refreshes show an explicit connection error and retain a clearly stale last successful result when available.
 
@@ -85,11 +85,11 @@ Remote paths are never passed to local folder openers, local Git/doc readers, or
 
 ## Editing projects
 
-Open a project and select **Edit project** to change its name, local/remote folder or repository link; a remote project can also **Test connection** there. Local folders support a directory picker. Location changes are blocked while affected agents are working. Existing workspace records and files are preserved; new local tasks use the new location, and SSH commands default to the updated remote folder. No files are moved.
+Open a project and select **Project settings**. **General** changes the name and local or remote folder; a remote project can also **Test connection** there. **Sites** changes deployment links. Local folders support a directory picker. Location changes are blocked while affected agents are working. Existing workspace records and files are preserved; new local tasks use the new location, and SSH commands default to the updated remote folder. No files are moved. Saving a different local folder asks whether to trust the new location; **Not now** keeps the new folder and leaves it untrusted.
 
 ## Execution and workspaces
 
-Project execution is gated: the coordinator refuses to run a task attached to a project ("Project execution is not enabled yet"), so **Start task** stays disabled and the sidebar's live dots and task rows stay empty in real use. They are derived from `TaskSession.projectId` and agent status, and covered by tests with sample tasks. Until reviewed merges, any task with a Git worktree branch counts as "ready to review" once its agent stops. `ProjectService.touch` updates `lastActivityAt`, but nothing calls it yet. Until then agents reach a project folder through `use_folder`.
+Project execution is enabled for trusted local projects: **Start task** starts a fresh task for the primary agent, ticket tasks for a trusted local project bind to it on delivery, and both run through the lease and boundary checks below. A ticket for an untrusted or remote project still runs as ordinary work, with the folder named in its brief. Remote projects still refuse (local execution only). The sidebar's live dots and task rows are derived from `TaskSession.projectId` and agent status. Any task with a Git worktree branch counts as "ready to review" once its agent stops, and running a project task calls `ProjectService.touch`. Agents can still reach a project folder through `use_folder`, without these guarantees. Verification: `npm run test:project-execution` (real Git, stubbed runtimes; live Claude Code/Codex boundary runs remain unverified).
 
 What's built:
 
@@ -101,11 +101,11 @@ What's built:
 - Non-Git writing assignments require serialized mode. Read-only assignments do not create branches/worktrees.
 - Canonical repository identity is shared across its worktrees and subfolder projects. Concurrent preparation of the same task is deduplicated. Invalid paths, branch changes, unrecorded leftover worktrees, unborn repositories and missing committed subfolders fail closed.
 
-The service prepares workspaces only. It does **not** implement a writer scheduler, an OS write sandbox or merge ownership.
+The service prepares workspaces only. Writer scheduling lives in the coordinator: one writer lease per repository (`src/main/projectLeases.ts`, persisted in state, renewed while its run is live), so a second writer waits with a chat note and readers never wait. Startup drops every persisted lease (no run survives a restart) and keeps worktrees for recovery. Before delivery the coordinator verifies the task's boundary itself (trusted folder, worktree inside Relay's store, writable folders inside the boundary); vendor runtimes are not OS-sandboxed by this check, which is why writers serialize. Merges stay user-only from Review (the user is the integration owner), and conflicts keep the worktree. This is not an OS write sandbox.
 
 Next stages:
 
-1. Writer leases, stop/restart reconciliation and adapter boundary verification. Runtimes with unverified boundaries serialize project writers; cwd alone is not isolation.
+1. Writer leases, stop/restart reconciliation and adapter boundary verification. **Done** (`npm run test:project-execution`): leases serialize writers per repository, startup reconciles orphaned leases, and the coordinator verifies the execution boundary before delivery; cwd alone is still not treated as isolation.
 2. Structured project/task delegation, live activity and atomic area claims.
 3. Grouped agent/project `@` mentions and instruction-file policy enforcement. (The sidebar, creation and project page from this stage are built.)
 4. One integration owner per repository, reviewed merges, conflicts and retained-workspace recovery.

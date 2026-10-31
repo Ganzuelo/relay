@@ -14,6 +14,7 @@ import { attachContextMenu } from './contextMenu';
 import { closeCodexServers } from './adapters/codex';
 import { importAttachments, attachmentPreview } from './attachments';
 import { audioSchemePrivileges, handleAudioScheme } from './audio';
+import { imageSchemePrivileges, handleImageScheme } from './image';
 import { registerEnvironmentFileIpc } from './sandbox/fileIpc';
 import { AgentEnvironments } from './sandbox/environments';
 import { SandboxService } from './sandbox/service';
@@ -46,7 +47,7 @@ function migrateFromGrokClone() {
   }
 }
 migrateFromGrokClone();
-registerUiScheme(audioSchemePrivileges()); // must happen before 'ready'
+registerUiScheme(audioSchemePrivileges(), imageSchemePrivileges()); // must happen before 'ready'
 // Its own taskbar identity on Windows, so the taskbar shows Relay's icon instead of grouping it under electron.exe.
 const APP_ID = 'dev.relay.desktop';
 const ICON = path.join(__dirname, '../../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -169,12 +170,28 @@ function registerIpc() {
     fs.copyFileSync(file.path, picked.filePath);
     return true;
   });
+  handle('retryImage', (botId, messageId, imageId) => coordinator.images.retry(botId, messageId, imageId));
+  handle('downloadImage', async (botId, messageId, imageId) => {
+    const file = coordinator.images.file(botId, messageId, imageId);
+    const picked = await dialog.showSaveDialog(win!, { title: 'Download image', defaultPath: file.name });
+    if (picked.canceled || !picked.filePath) return false;
+    fs.copyFileSync(file.path, picked.filePath);
+    return true;
+  });
+  handle('downloadImageUrl', async (url: string) => {
+    const file = await coordinator.images.remoteFile(url);
+    const picked = await dialog.showSaveDialog(win!, { title: 'Download image', defaultPath: file.name });
+    if (picked.canceled || !picked.filePath) return false;
+    fs.writeFileSync(picked.filePath, file.bytes);
+    return true;
+  });
   handle('sendPrompt', (id, text, mentions, attachments) => coordinator.sendPrompt(id, text, mentions, attachments));
   handle('submitPrompt', (id, text, mentions, attachments) => coordinator.submitPrompt(id, text, mentions, undefined, attachments));
   handle('queueCommand', (id, command) => coordinator.queueCommand(id, command));
   handle('interrupt', id => coordinator.interrupt(id));
   handle('resetSession', id => coordinator.resetSession(id));
   handle('startTask', (...args) => coordinator.startTask(...args as Parameters<Coordinator['startTask']>));
+  handle('startProjectTask', (projectId, botId) => coordinator.startProjectTask(projectId, botId));
   handle('setTaskProject', (botId, projectId, mode) => coordinator.setTaskProject(botId, projectId, mode));
   handle('taskWorkspaceChanges', botId => coordinator.taskWorkspaceChanges(botId));
   handle('mergeTaskWorkspace', botId => coordinator.mergeTaskWorkspace(botId));
@@ -369,6 +386,7 @@ app.whenReady().then(async () => {
   coordinator = new Coordinator(options => dialog.showMessageBox(options));
   handleUiScheme(id => coordinator.findUiView(id), botId => coordinator.uiAccent(botId));
   handleAudioScheme();
+  handleImageScheme();
   const mcp = new RelayMcp(coordinator.skills, coordinator.connections, coordinator.ui, coordinator, coordinator.memoryTools, coordinator.setupTools);
   await mcp.start();
   coordinator.setMcp(mcp);

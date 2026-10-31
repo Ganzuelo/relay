@@ -46,6 +46,7 @@ interface Props {
   missingFolders: Set<string>;
   onOpenProject(id: string): void;
   onOpenTask(task: ProjectTask): void;
+  onStartProjectTask(project: import('../../shared/types').Project): void;
   /** The Tickets page (tickets across projects) is open. */
   ticketsSelected: boolean;
   onOpenTickets(): void;
@@ -54,7 +55,7 @@ interface Props {
 
 type RowMenu = { botId: string; anchor: HTMLElement; point: { x: number; y: number } };
 
-export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask, ticketsSelected, onOpenTickets, onNewTicket }: Props) {
+export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onSettings, onMarkUnread, onChoosePrimary, selectedProjectId, missingFolders, onOpenProject, onOpenTask, onStartProjectTask, ticketsSelected, onOpenTickets, onNewTicket }: Props) {
   // Grok Bot: pinned agents sit in a compact tile grid (primary is auto-pinned); everyone else is a recency list.
   const primary = state.settings.primaryAgentId;
   const pins = state.settings.pinnedAgentIds ?? [];
@@ -198,7 +199,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
           {state.bots.length === 0 && <p className="sidebar__hint">No agents yet. Press + to create one.</p>}
         </nav>
         </SidebarSection>
-        <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} />
+        <ProjectsSection state={state} selectedProjectId={selectedProjectId} missing={missingFolders} onOpenProject={onOpenProject} onOpenTask={onOpenTask} onStartProjectTask={onStartProjectTask} />
       </div>
       {adding && <Menu anchor={adding} placement="below-start" onClose={() => setAdding(null)} items={[
         { icon: 'bot', label: 'New agent', onSelect: onNewAgent },

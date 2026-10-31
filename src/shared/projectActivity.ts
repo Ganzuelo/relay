@@ -74,4 +74,4 @@ export function agentProject(state: Pick<AppState, 'projects'>, bot: Bot): Proje
   return projectId ? state.projects.find(p => p.id === projectId) : undefined;
 }
 
-export const START_TASK_HINT = 'Project tasks unlock once writer scheduling ships';
+export const START_TASK_HINT = 'Starts a task for your primary agent in this project';

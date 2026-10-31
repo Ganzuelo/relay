@@ -285,7 +285,7 @@ export interface TaskSession {
   projectId?: string;
   /** A trusted local project the user chose for this task. Its folder trust applies only while that trust stays valid. */
   trustedProjectId?: string;
-  /** 'worktree': the task works in its own Git worktree of the trusted project (created on its first run) instead of the shared checkout. */
+  /** 'worktree': the task works in its own Git worktree of the trusted project (created on its first run) instead of the shared checkout. Absent means the shared checkout, unless the project isolates coding tasks. */
   workspaceMode?: 'worktree';
   workspace?: ProjectWorkspace;
   /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
@@ -294,6 +294,35 @@ export interface TaskSession {
   requestedBy?: AgentRef & { exchangeId?: string; handoff?: boolean };
   /** Ownership of the deliverable this task works on. Carried into continuations. */
   contract?: WorkContract;
+  /**
+   * Open combine-plan for the primary agent. Replies stay here until every recipient has answered
+   * or the hold expires, then Relay resumes this task. A user message consumes it.
+   */
+  plan?: CoordinationPlan;
+}
+/** Replies the primary is combining. Process authority is separate and is not stored here. */
+export interface CoordinationPlan {
+  id: string;
+  /** What the combined answer is for. */
+  goal: string;
+  /** Recipients that have not answered. One entry per agent; `messageId` is the outbound ask. */
+  outstanding: { agentId: string; messageId: string }[];
+  /** Recipient copies of replies kept off the wake path until the plan resumes. */
+  held: { agentId: string; messageId: string; copyId: string }[];
+  /** Replies already included in a resume, kept so a continuation still has them. */
+  shown?: { agentId: string; messageId: string; copyId: string }[];
+  /** Resume with whatever has arrived once this time is reached. */
+  holdUntil: number;
+  /** Automatic continuations already used for the current wake. */
+  reentries: number;
+  /** `wait_for_user` or a stop. Silence does not resume; a full set of replies still can, unless stopped. */
+  blockedOnUser?: boolean;
+  /** The user stopped the run. Held replies wait for the user's next message. */
+  stopped?: boolean;
+  /** Resume as soon as this agent is idle. */
+  wake?: boolean;
+  /** The last resume stopped unfinished and may run once more. */
+  reentry?: boolean;
 }
 
 export type InstructionFilePolicy = 'allow' | 'ask' | 'never';
@@ -341,6 +370,13 @@ export interface Project {
   createdAt: number;
   /** Ticket key prefix (REL in REL-42), 2–5 capital letters; set when the project gets its first ticket. */
   ticketPrefix?: string;
+  /**
+   * When true, each coding task gets its own branch and worktree. False shares the project folder.
+   * Absent on a project loaded before this setting: on for a local Git folder, off otherwise.
+   */
+  isolateAgentTasks?: boolean;
+  /** Local branch task work merges into. Recorded explicitly; never taken from the checkout at merge time. */
+  integrationBranch?: string;
 }
 /** Projects saved before colors stored a tint index; each maps to the nearest agent color. */
 export const LEGACY_PROJECT_TINTS: AvatarColor[] = ['black', 'blue', 'cyan', 'green', 'yellow', 'orange', 'magenta', 'violet'];
@@ -439,7 +475,7 @@ export interface GitChange { path: string; from?: string; kind: 'modified' | 'ad
 /** A Markdown file in the project: in its root or in a docs-like folder. `path` is relative, with forward slashes. */
 export interface ProjectDoc { path: string; title: string; modifiedAt: number }
 export type ProjectInput = Pick<Project, 'name' | 'path' | 'instructions' | 'instructionFilePolicy'> & Partial<Pick<Project, 'icon' | 'color' | 'location' | 'repository' | 'deploymentLinks' | 'modules'>>;
-export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned'>>;
+export type ProjectPatch = Partial<ProjectInput & Pick<Project, 'pinned' | 'isolateAgentTasks' | 'integrationBranch'>>;
 /** A project as listed for the sidebar, with whether its folder is still on disk. */
 export interface ProjectInfo extends Project { folderMissing: boolean; folderTrustValid: boolean }
 /** What a task's worktree changed relative to the commit it started from, for review before merging. */
@@ -451,8 +487,12 @@ export interface TaskWorkspaceChanges {
   commits: number;
   /** Tracked files that differ from the base, committed or not. */
   files: { status: string; path: string }[];
-  /** New files the agent hasn't committed; merging commits them. */
+  /** New files the agent hasn't committed. Merging does not commit them. */
   untracked: string[];
+  /** Uncommitted or untracked work is still in the worktree. */
+  dirty: boolean;
+  /** The project's recorded integration branch, shown before anything is merged. */
+  integrationBranch: string;
   diff: string;
   diffTruncated: boolean;
 }
@@ -567,7 +607,7 @@ export interface SetupProposal {
 /** What the user approved, after editing the proposal card. */
 export interface SetupApproval { role: string; instructions: string; skillKeys: string[] }
 
-export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'peer' | 'memory' | 'question' | 'setup' | 'audio';
+export type MessageRole = 'user' | 'assistant' | 'event' | 'tool' | 'approval' | 'error' | 'skill' | 'ui' | 'table' | 'form' | 'agent' | 'peer' | 'memory' | 'question' | 'setup' | 'audio' | 'image';
 
 // ---- Relay Memory: facts agents save and recall across chats, tasks and runtimes (memory.db). ----
 
@@ -700,7 +740,7 @@ export interface ApprovalInfo {
 
 export interface Message {
   /** Trusted producer metadata; never inferred from authored text. */
-  internal?: { kind: 'supervision'; assignmentId: string; revision: number };
+  internal?: { kind: 'supervision'; assignmentId: string; revision: number } | { kind: 'coordination'; planId: string };
   attachments?: Attachment[];
   id: string;
   botId: string;
@@ -739,6 +779,8 @@ export interface Message {
   setup?: SetupProposal;
   /** role 'audio': generated audio from a connector, played from Relay's local copy. */
   audio?: import('./audio').AudioCard;
+  /** role 'image': a generated image from a connector, shown from Relay's local copy. */
+  image?: import('./image').ImageCard;
 }
 
 export type MuseProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
@@ -887,9 +929,20 @@ export interface RelayNotification {
   approval?: ApprovalInfo;
 }
 
+/** One writing task per repository at a time. Keyed by the workspace resourceKey in AppState.projectLeases. */
+export interface ProjectWriterLease {
+  projectId: string;
+  resourceKey: string;
+  botId: string;
+  sessionId: string;
+  acquiredAt: number;
+  expiresAt: number;
+}
 export interface AppState {
   notifications: RelayNotification[];
   projects: Project[];
+  /** Live writer leases for project execution; reconciled on startup and while runs are live. */
+  projectLeases?: Record<string, ProjectWriterLease>;
   /** Saved in tickets.json, not state.json. */
   tickets: Ticket[];
   routines: Routine[];
@@ -1007,12 +1060,18 @@ export interface RelayApi {
   retryAudioTake(botId: string, messageId: string, takeId: string): Promise<void>;
   /** Saves a copy of a ready audio take where the user chooses; false when they cancel. */
   downloadAudioTake(botId: string, messageId: string, takeId: string): Promise<boolean>;
+  retryImage(botId: string, messageId: string, imageId: string): Promise<void>;
+  downloadImage(botId: string, messageId: string, imageId: string): Promise<boolean>;
+  /** Downloads a linked image in a message (validated in the main process) where the user chooses. */
+  downloadImageUrl(url: string): Promise<boolean>;
   sendPrompt(botId: string, text: string, mentions?: string[], attachmentIds?: string[]): Promise<void>;
   submitPrompt(botId: string, text: string, mentions?: string[], attachmentIds?: string[]): Promise<void>;
   queueCommand(botId: string, command: QueueCommand): Promise<void>;
   interrupt(botId: string): Promise<void>;
   resetSession(botId: string): Promise<void>;
   startTask(botId: string, carryContext: boolean): Promise<void>;
+  /** User-only: start a fresh task for an agent in a trusted local project (project execution). */
+  startProjectTask(projectId: string, botId: string): Promise<{ sessionId: string }>;
   /** User-only: binds the agent's current task to a trusted local project, or clears the binding with null. */
   setTaskProject(botId: string, projectId: string | null, mode?: 'shared' | 'worktree'): Promise<void>;
   taskWorkspaceChanges(botId: string): Promise<TaskWorkspaceChanges>;

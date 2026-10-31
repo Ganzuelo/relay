@@ -24,11 +24,11 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Preserve agent conversations and work across configuration changes. Design only; see [agent-continuity-plan.md](agent-continuity-plan.md).
 
 ### Projects ([projects.md](projects.md))
-- [ ] Writer leases, stop/restart reconciliation and adapter boundary verification; runtimes with unverified boundaries serialize project writers. Until then project execution stays gated and Start task stays disabled.
-- [ ] Structured project/task delegation, live project activity and area claims.
+- [x] Writer leases, stop/restart reconciliation and adapter boundary verification; runtimes with unverified boundaries serialize project writers. Project execution is enabled and Start task works for trusted local projects (2026-10-31, `npm run test:project-execution`).
+- [ ] Structured project/task delegation and atomic area claims (live project activity shipped with execution; the writer lease is the repository-level claim).
 - [ ] `@project` mentions in the composer (one `@` menu with Agents and Projects); AGENTS.md/CLAUDE.md upkeep policy enforcement (the Allow / Ask / Never setting is saved but not enforced).
-- [ ] One integration owner per repository: review & merge step, conflicts, retained-workspace recovery.
-- [ ] Call `ProjectService.touch` when a project task changes state, once execution is enabled.
+- [x] One integration owner per repository: the user reviews & merges from Review; conflicts and retained-workspace recovery keep the worktree (2026-10-31).
+- [x] Call `ProjectService.touch` when a project task changes state (2026-10-31).
 - [ ] Remote projects: general file browsing and full remote execution.
 - [ ] Live account check for Vercel and GitHub Pages status connections (only injected responses so far).
 - [ ] Later: project memory scope and per-project connectors.

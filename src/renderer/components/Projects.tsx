@@ -1,6 +1,6 @@
-import { ProjectFolderAccess } from './ProjectFolderAccess';
+import { useProjectFolderTrust } from './ProjectFolderAccess';
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import type { AppState, InstructionFilePolicy, McpConnection, Project, ProjectInput, ProjectModule, ProjectPatch, SshConnection, SshHostKey } from '../../shared/types';
+import type { AppState, Project, ProjectInput, ProjectModule, ProjectPatch, SshConnection, SshHostKey } from '../../shared/types';
 import { projectModules } from '../../shared/projectModules';
 import { resolveRepository } from '../../shared/repository';
 import { sshServerFromConnection } from '../../shared/sshConnection';
@@ -11,7 +11,7 @@ import { BotAvatar } from './BotAvatar';
 import { ColorSwatches } from './ColorPicker';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './Modal';
-import { Callout, Select } from './controls';
+import { Callout } from './controls';
 import { SidebarSection } from './SidebarSection';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { ProjectDocs, ProjectGitSection, useProjectGit } from './ProjectPanels';
@@ -20,17 +20,20 @@ import { AddModule, ModuleMenu } from './ProjectModules';
 import { SshFields, type SshServer } from './SshFields';
 import { SshConnectionDialog } from './SshConnections';
 import { RemoteFolderBrowser } from './RemoteFolderBrowser';
-import { ConnectionAccess, ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
-import { RepositoryFields, checkedRepository } from './ProjectRepository';
-import { DeploymentFields, ProjectDeployments, checkedDeployments } from './ProjectDeployments';
-
-const POLICIES: { value: InstructionFilePolicy; label: string }[] = [
-  { value: 'ask', label: 'Ask first' },
-  { value: 'allow', label: 'Allow' },
-  { value: 'never', label: 'Never' },
-];
+import { ConnectionBadge, ConnectionProblem, HostKeyConfirm } from './McpConnections';
+import { ProjectDeployments } from './ProjectDeployments';
+import { ProjectSettings, createProjectSaveQueue, type ProjectSettingsFocus } from './ProjectSettings';
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+let projectLeaveGuard: (() => Promise<boolean>) | null = null;
+/** Resolves false when project settings still has edits the user chose to keep. */
+export function confirmLeaveProjectPage(): Promise<boolean> {
+  return projectLeaveGuard ? projectLeaveGuard() : Promise.resolve(true);
+}
+function setProjectLeaveGuard(guard: (() => Promise<boolean>) | null) {
+  projectLeaveGuard = guard;
+}
 const folderName = (folder: string) => folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
 
 /** Projects whose folder is no longer on disk; rechecked when projects change and when the window regains focus. */
@@ -82,9 +85,10 @@ interface SectionProps {
   missing: Set<string>;
   onOpenProject(id: string): void;
   onOpenTask(task: ProjectTask): void;
+  onStartProjectTask(project: Project): void;
 }
 
-export function ProjectsSection({ state, selectedProjectId, missing, onOpenProject, onOpenTask }: SectionProps) {
+export function ProjectsSection({ state, selectedProjectId, missing, onOpenProject, onOpenTask, onStartProjectTask }: SectionProps) {
   const projects = sortProjects(state, state.projects);
   const [expanded, toggle] = useExpanded();
   const [menu, setMenu] = useState<RowMenu | null>(null);
@@ -107,7 +111,7 @@ export function ProjectsSection({ state, selectedProjectId, missing, onOpenProje
     { icon: project.pinned ? 'pin-off' : 'pin', label: project.pinned ? 'Unpin' : 'Pin', onSelect: () => { api().updateProject(project.id, { pinned: !project.pinned }); } },
     { icon: 'pencil', label: 'Rename', onSelect: () => setRenaming(project.id) },
     { icon: 'palette', label: 'Change icon…', onSelect: () => menu && setPicking({ projectId: project.id, anchor: menu.anchor }) },
-    { icon: 'pencil-square', label: 'Start task', disabled: true, hint: START_TASK_HINT },
+    { icon: 'pencil-square', label: 'Start task', disabled: !!project.location || missing.has(project.id) || !project.folderTrust || state.bots.length === 0, hint: project.location ? 'Remote project execution is not enabled yet' : missing.has(project.id) ? 'Folder not found' : !project.folderTrust ? 'Trust the folder first' : state.bots.length === 0 ? 'Create an agent first' : START_TASK_HINT, onSelect: () => onStartProjectTask(project) },
     { icon: 'folder-open', label: 'Open folder', disabled: missing.has(project.id), hint: missing.has(project.id) ? 'Folder not found' : undefined,
       onSelect: () => { api().openProjectFolder(project.id).catch(() => {}); } },
     { separator: true },
@@ -284,132 +288,11 @@ function IconPopover({ anchor, icon, color, onChange, onClose }: { anchor: HTMLE
 }
 
 /** Restyles a saved project from the sidebar or its page; each pick saves straight away. */
-function ProjectIconPopover({ project, anchor, onClose }: { project: Project | undefined; anchor: HTMLElement; onClose(): void }) {
+function ProjectIconPopover({ project, anchor, onClose, save }: { project: Project | undefined; anchor: HTMLElement; onClose(): void; save?(patch: Pick<ProjectPatch, 'icon' | 'color'>): Promise<unknown> }) {
   useEffect(() => { if (!project) onClose(); }, [project, onClose]);
   if (!project) return null;
   return <IconPopover anchor={anchor} icon={project.icon} color={project.color} onClose={onClose}
-    onChange={patch => { api().updateProject(project.id, patch).catch(() => {}); }} />;
-}
-
-/** Project instructions and whether agents may edit the folder's AGENTS.md/CLAUDE.md, opened from the page header. */
-function InstructionsDialog({ project, onClose }: { project: Project; onClose(): void }) {
-  const [instructions, setInstructions] = useState(project.instructions);
-  const [policy, setPolicy] = useState(project.instructionFilePolicy);
-  const [error, setError] = useState('');
-  const changed = instructions.trim() !== project.instructions || policy !== project.instructionFilePolicy;
-  const save = () => api().updateProject(project.id, { instructions, instructionFilePolicy: policy }).then(onClose, e => setError(cleanError(e)));
-  return (
-    <Modal className="confirm-dialog project-dialog project-instructions" onClose={onClose} ariaLabel={`${project.name} instructions`}>
-      <h2 className="confirm-dialog__title">Project instructions</h2>
-      <p className="text-secondary project-instructions__lede">Agents read these whenever they work in {project.name}, on top of the folder’s own AGENTS.md or CLAUDE.md.</p>
-      <textarea className="field field--area project-instructions__text" aria-label="Project instructions" value={instructions} maxLength={8000} autoFocus
-        placeholder="What agents should know when working in this folder" onChange={e => setInstructions(e.target.value)} />
-      <div className="settings-row project-instructions__policy">
-        <span className="settings-row__stack">
-          <span>Edit AGENTS.md and CLAUDE.md</span>
-          <span className="text-secondary">Whether agents may change the instruction files in this folder.</span>
-        </span>
-        <Select ariaLabel="Edit AGENTS.md and CLAUDE.md" value={policy} options={POLICIES} onChange={v => setPolicy(v as InstructionFilePolicy)} />
-      </div>
-      {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
-      <div className="confirm-dialog__actions">
-        <button className="pill-button" onClick={onClose}>Cancel</button>
-        <button className="pill-button pill-button--primary" disabled={!changed} onClick={save}>Save</button>
-      </div>
-    </Modal>
-  );
-}
-
-function ProjectLocationDialog({ project, connection, onClose }: { project: Project; connection?: McpConnection; onClose(): void }) {
-  const [repository, setRepository] = useState(project.repository);
-  const [deploymentLinks, setDeploymentLinks] = useState(project.deploymentLinks ?? []);
-  const [server, setServer] = useState<SshServer>(connection?.ssh ?? { host: '' });
-  const [name, setName] = useState(project.name);
-  const [folder, setFolder] = useState(project.path);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [hostKey, setHostKey] = useState<{ host: string; keys: SshHostKey[] } | null>(null);
-  // Which action resumes once the user trusts a new server.
-  const [afterTrust, setAfterTrust] = useState<'save' | 'test'>('save');
-  const [browsing, setBrowsing] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null);
-  const serverChanged = !!connection && JSON.stringify(server) !== JSON.stringify(connection.ssh);
-  const validateRemote = () => {
-    if (!connection) throw new Error('The SSH connection for this project is unavailable.');
-    if (!server.host.trim()) throw new Error('Enter the remote server host.');
-    if (server.port !== undefined && (!Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) throw new Error('Enter an SSH port between 1 and 65535.');
-    if (!/^(\/|~\/|~$)/.test(folder.trim())) throw new Error('Enter a remote folder, such as ~/projects/app or /srv/app.');
-  };
-  const save = async () => {
-    setSaving(true); setError(''); setHostKey(null);
-    try {
-      const metadata: ProjectPatch = {};
-      if (JSON.stringify(repository) !== JSON.stringify(project.repository)) metadata.repository = checkedRepository(repository);
-      if (JSON.stringify(deploymentLinks) !== JSON.stringify(project.deploymentLinks ?? [])) metadata.deploymentLinks = checkedDeployments(deploymentLinks);
-      let path = folder;
-      if (project.location) {
-        validateRemote();
-        // A new server or folder is checked on the server first, so a typo never gets saved.
-        if (serverChanged || folder !== project.path) {
-          const check = await api().checkSshProject(server, folder);
-          if ('hostKey' in check) { setAfterTrust('save'); setHostKey(check.hostKey); return; }
-          path = check.path;
-        }
-        if (serverChanged) await api().saveMcpConnection({ ...connection!, ssh: server }, connection!.id);
-      }
-      await api().updateProject(project.id, { name, path, ...metadata });
-      if (project.location && connection && (path !== project.path || serverChanged)) void api().testMcpConnection(connection.id).catch(() => {});
-      onClose();
-    }
-    catch (e) { setError(cleanError(e)); } finally { setSaving(false); }
-  };
-  /** Tests the details as typed, saved or not; when they match what's saved, the project's status updates too. */
-  const test = async () => {
-    setTesting(true); setTested(null); setError(''); setHostKey(null);
-    try {
-      validateRemote();
-      const check = await api().checkSshProject(server, folder);
-      if ('hostKey' in check) { setAfterTrust('test'); setHostKey(check.hostKey); return; }
-      setTested({ ok: true, text: `Connected to ${check.path}` });
-      if (!serverChanged && check.path === project.path) void api().testMcpConnection(connection!.id).catch(() => {});
-    }
-    catch (e) { setTested({ ok: false, text: cleanError(e) }); } finally { setTesting(false); }
-  };
-  const trustServer = async (fingerprint: string) => {
-    setSaving(true); setError('');
-    try { await api().trustSshServer(server, fingerprint); setHostKey(null); } catch (e) { setError(cleanError(e)); setSaving(false); return; }
-    setSaving(false);
-    await (afterTrust === 'test' ? test() : save());
-  };
-  const edited = (apply: () => void) => { apply(); setHostKey(null); setTested(null); };
-  return <Modal className="confirm-dialog project-dialog" onClose={onClose} ariaLabel="Edit project">
-    <h2 className="confirm-dialog__title">Edit project</h2>
-    <label className="role-field">Project name<input className="field" aria-label="Project name" value={name} maxLength={40} onChange={e => setName(e.target.value)} /></label>
-    {project.location && <SshFields value={server} onChange={next => edited(() => setServer(next))} disabled={saving || !connection} />}
-    <label className="role-field">{project.location ? 'Remote folder' : 'Project folder'}<input className="field" aria-label="Project location" value={folder} placeholder={project.location ? '~/projects/app' : undefined} onChange={e => { const value = e.target.value; edited(() => setFolder(value)); }} /></label>
-    {hostKey && <Callout tone="warn" title="Confirm this server"><HostKeyConfirm scan={hostKey} busy={saving} onTrust={fp => void trustServer(fp)} /></Callout>}
-    {project.location
-      ? <button className="pill-button" disabled={saving || !connection || !server.host.trim()} onClick={() => setBrowsing(true)}>Browse…</button>
-      : <button className="pill-button" onClick={async () => { const path = await api().chooseDirectory(); if (path) setFolder(path); }}>Browse…</button>}
-    {browsing && <RemoteFolderBrowser server={server} start={folder} onPick={next => edited(() => setFolder(next))} onClose={() => setBrowsing(false)} />}
-    <p className="settings-section__note">{project.location ? 'SSH commands will default to the new remote folder. Files on the server are not moved.' : 'New tasks use the new folder. Existing task workspaces and files stay where they are.'}</p>
-    <RepositoryFields value={repository} onChange={setRepository} disabled={saving} folder={folder} remote={!!project.location} />
-    <DeploymentFields projectId={project.id} value={deploymentLinks} onChange={setDeploymentLinks} disabled={saving} />
-    {tested && !tested.ok && <p className="confirm-dialog__error" role="alert">{tested.text}</p>}
-    {error && <p className="confirm-dialog__error" role="alert">{error}</p>}
-    <div className="confirm-dialog__actions">
-      {project.location && (
-        // The button reports its own result; edits to the server or folder reset it.
-        <button className={'pill-button project-dialog__test' + (tested ? (tested.ok ? ' is-ok' : ' is-error') : '') + (testing ? ' is-busy' : '')} disabled={saving || testing || !connection}
-          title={tested?.ok ? tested.text : undefined} aria-live="polite" onClick={() => void test()}>
-          <Icon name={testing ? 'refresh-cw' : tested ? (tested.ok ? 'circle-check' : 'circle-alert') : 'plug-zap'} size={14} />
-          {testing ? 'Testing…' : tested ? (tested.ok ? 'Connected' : 'Failed') : 'Test connection'}
-        </button>
-      )}
-      <button className="pill-button" onClick={onClose}>Cancel</button><button className="pill-button pill-button--primary" disabled={saving || !name.trim() || !folder.trim()} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</button>
-    </div>
-  </Modal>;
+    onChange={patch => { void (save ? save(patch) : api().updateProject(project.id, patch)).catch(() => {}); }} />;
 }
 
 function RemoveProjectDialog({ project, onClose }: { project: Project; onClose(): void }) {
@@ -793,25 +676,86 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
   const [error, setError] = useState('');
   const [picking, setPicking] = useState<HTMLElement | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [editingLocation, setEditingLocation] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState<ProjectSettingsFocus | null>(null);
+  const [focusTick, setFocusTick] = useState(0);
+  const [discardOpen, setDiscardOpen] = useState(false);
   const remote = project.location?.type === 'ssh';
   const connection = remote ? state.mcpConnections.find(c => c.id === project.location!.connectionId) : undefined;
   const modules = projectModules(project);
   const hasRepository = modules.some(m => m.kind === 'repository');
-  // Git is read for the Repository module, and for linking deployed commits when both modules are on.
   const git = useProjectGit(project.id, folderMissing || !hasRepository);
   const [busy, setBusy] = useState(false);
+  const trust = useProjectFolderTrust(project, folderMissing);
+  const needsAttention = !remote && (folderMissing || trust.checked === false);
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(cleanError(e)); } finally { setBusy(false); } };
   const sshTarget = connection?.ssh ? `${connection.ssh.username ? connection.ssh.username + '@' : ''}${connection.ssh.host}` : 'Remote server';
+  const queue = useRef(createProjectSaveQueue()).current;
+  const dirtyRef = useRef(false);
+  if (!settingsFocus) dirtyRef.current = false;
+  const gearRef = useRef<HTMLButtonElement>(null);
+  const focusRequest = useRef<ProjectSettingsFocus | 'gear' | null>(null);
+  const discardResolve = useRef<((ok: boolean) => void) | null>(null);
+  const commit = (patch: ProjectPatch) => queue(() => api().updateProject(project.id, patch));
   useEffect(() => { setError(''); }, [project.id]);
   // The header badge should show a real result, so an untested connection is checked once when its page opens.
   useEffect(() => { if (connection?.status === 'untested' && connection.enabled) void api().testMcpConnection(connection.id).catch(() => {}); }, [connection?.id]);
 
-  const update = (patch: ProjectPatch) =>
-    api().updateProject(project.id, patch).then(() => { setError(''); return true; }, e => { setError(cleanError(e)); return false; });
+  const askDiscard = () => {
+    if (!dirtyRef.current) return Promise.resolve(true);
+    if (discardResolve.current) {
+      return new Promise<boolean>(resolve => {
+        const previous = discardResolve.current!;
+        discardResolve.current = ok => { previous(ok); resolve(ok); };
+      });
+    }
+    return new Promise<boolean>(resolve => { discardResolve.current = resolve; setDiscardOpen(true); });
+  };
+  const answerDiscard = (ok: boolean) => {
+    setDiscardOpen(false);
+    const resolve = discardResolve.current;
+    discardResolve.current = null;
+    resolve?.(ok);
+  };
+  const openSettings = (focus: ProjectSettingsFocus = 'project-settings-title') => {
+    focusRequest.current = focus;
+    setSettingsFocus(focus);
+    setFocusTick(n => n + 1);
+  };
+  const closeSettings = async () => {
+    if (!(await askDiscard())) return;
+    focusRequest.current = 'gear';
+    setSettingsFocus(null);
+    setFocusTick(n => n + 1);
+  };
+  useLayoutEffect(() => {
+    const target = focusRequest.current;
+    if (!target) return;
+    focusRequest.current = null;
+    if (target === 'gear') { gearRef.current?.focus(); return; }
+    const el = document.getElementById(target);
+    el?.scrollIntoView({ block: 'nearest' });
+    if (el instanceof HTMLElement) el.focus();
+  }, [focusTick]);
+  useEffect(() => {
+    setProjectLeaveGuard(() => askDiscard());
+    return () => setProjectLeaveGuard(null);
+  });
+  useEffect(() => {
+    if (!settingsFocus) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('.menu, .scrim')) return;
+      event.preventDefault();
+      void closeSettings();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
+
+  const update = (patch: ProjectPatch) => commit(patch).then(() => { setError(''); return true; }, e => { setError(cleanError(e)); return false; });
   const setModules = (next: ProjectModule[]) => { void update({ modules: next }); };
   const locate = async () => { const folder = await api().chooseDirectory(); if (folder) await update({ path: folder }); };
+  const settingsLabel = needsAttention ? 'Project settings, needs attention' : 'Project settings';
+  const openGeneral = <button type="button" className="text-button" onClick={() => openSettings('project-settings-general')}>Settings</button>;
 
   return (
     <section className="project-page" aria-label={`${project.name} project`}>
@@ -822,75 +766,92 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
             <h1 className="project-page__name">{project.name}</h1>
             <span className={'project-page__path' + (folderMissing ? ' is-error' : '')}>
               {remote && <span className="project-page__host" aria-label={`Remote server ${sshTarget}`}
-                title={`${sshTarget}\nAgents you allow below can run commands in this folder over SSH. Each command asks for approval.`}><Icon name="server" size={14} /></span>}
+                title={`${sshTarget}\nAgents you allow in Project settings can run commands in this folder over SSH. Each command asks for approval.`}><Icon name="server" size={14} /></span>}
               <span className="project-page__path-text" title={project.path}>{folderMissing ? `Folder not found: ${project.path}` : project.path}</span>
             </span>
           </div>
           <div className="project-page__actions">
-            <button className="icon-button icon-button--small" aria-label="Edit project" title="Edit project" onClick={() => setEditingLocation(true)}>
-              <Icon name="pencil-square" size={14} />
-            </button>
-            <button className={'icon-button icon-button--small' + (project.instructions ? '' : ' is-empty')} aria-label="Instructions" title={project.instructions ? 'Project instructions' : 'No instructions yet'}
-              onClick={() => setEditing(true)}>
-              <Icon name="file-text" size={14} />
-            </button>
             {remote ? (
               connection && <ConnectionBadge connection={connection} />
             ) : folderMissing ? (
               <>
-                <button className="pill-button pill-button--small" onClick={locate}>Locate folder…</button>
-                <button className="pill-button pill-button--small" onClick={() => setRemoving(true)}>Remove</button>
+                <button type="button" className="pill-button pill-button--small" onClick={() => void locate()}>Locate folder…</button>
+                <button type="button" className="pill-button pill-button--small" onClick={() => setRemoving(true)}>Remove</button>
               </>
             ) : (
-              <button className="pill-button pill-button--small" onClick={() => api().openProjectFolder(project.id).catch(e => setError(cleanError(e)))}>
+              <button type="button" className="pill-button pill-button--small" onClick={() => api().openProjectFolder(project.id).catch(e => setError(cleanError(e)))}>
                 <Icon name="folder-open" size={14} />Open folder
               </button>
             )}
+            <button type="button" ref={gearRef} className="icon-button icon-button--small project-page__settings" aria-label={settingsLabel} aria-pressed={settingsFocus !== null} title="Project settings"
+              onClick={() => { if (settingsFocus) void closeSettings(); else openSettings(); }}>
+              <Icon name="settings-gear" size={16} />
+              {needsAttention && <span className="project-page__attention" aria-hidden="true" />}
+            </button>
           </div>
         </header>
         {error && <Callout tone="danger" title="Something went wrong"><p>{error}</p></Callout>}
-        {!remote && <ProjectFolderAccess project={project} folderMissing={folderMissing} />}
-
-
-        {remote && (connection ? <ConnectionProblem connection={connection} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing. Edit the project to set it up again.</p></Callout>)}
-        {modules.map((module, i) => {
-          const menu = <ModuleMenu project={project} modules={modules} index={i} onChange={setModules} />;
-          switch (module.kind) {
-            case 'repository': return folderMissing
-              ? <ProjectGitSection key={'git-' + project.id} menu={menu} project={project} git={{ repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] }} loading={false} onRefresh={() => {}} unavailable="Locate the project folder to read Git history." />
-              : <ProjectGitSection key="repository" menu={menu} project={project} git={git.git} loading={git.loading} onRefresh={git.load} />;
-            case 'deployments': return <ProjectDeployments key={'deployments-' + project.id} menu={menu} project={project} repository={hasRepository ? resolveRepository(project, git.git?.remote?.url) : undefined} />;
-            case 'tickets': return <ProjectTickets key="tickets" menu={menu} state={state} project={project} onOpenAgent={onOpenAgent} />;
-            case 'docs': return <ProjectDocs key={'docs-' + project.id} menu={menu} project={project} folderMissing={folderMissing} />;
-          }
-        })}
-        <AddModule modules={modules} onAdd={kind => setModules([...modules, { kind } as ProjectModule])} />
-
-
-        <div className="settings-section">
-            <ProjectSectionHeader title="Agent sessions" meta={<span className="text-tertiary project-todos__count">{tasks.length}</span>} />
-            <div className="settings-card">
-              {!tasks.length && <div className="settings-row text-tertiary">No agent sessions for this project yet.</div>}
-              {tasks.map(task => (
-                <button key={task.session.id} className="settings-row project-page__task" onClick={() => onOpenTask(task)}>
-                  <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
-                  <span className="settings-row__stack project-page__task-text">
-                    <span className="project-task__title">{task.session.title}</span>
-                    <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}</span>
-                  </span>
-                  {task.status && <span className={'status-dot is-' + task.status} />}
-                </button>
-              ))}
+        {settingsFocus ? (
+          <ProjectSettings state={state} project={project} folderMissing={folderMissing} connection={connection} busy={busy} perform={perform} enqueue={queue} dirtyRef={dirtyRef}
+            tile={<ProjectTile project={project} size={28} />} onChangeIcon={setPicking} onBack={() => void closeSettings()} onRemove={() => setRemoving(true)} />
+        ) : (
+          <>
+            {needsAttention && <Callout tone="warn" title={folderMissing ? 'Folder not found' : project.folderTrust ? 'Confirm this folder again' : "This folder isn't trusted"}>
+              <p>{folderMissing ? 'Locate the folder to keep using this project.' : project.folderTrust ? 'Trust no longer matches this folder.' : 'Trust it before agents work here without asking.'}</p>
+              <div className="project-page__callout-actions">
+                {folderMissing
+                  ? <button type="button" className="pill-button pill-button--small" onClick={() => void locate()}>Locate folder…</button>
+                  : <button type="button" className="pill-button pill-button--small" disabled={trust.busy || trust.checked === null} aria-label={`Trust folder for ${project.name}`} onClick={() => void trust.trust()}>Trust folder…</button>}
+                <button type="button" className="pill-button pill-button--small" onClick={() => openSettings(folderMissing ? 'project-settings-general' : 'project-settings-folder')}>Settings</button>
+              </div>
+            </Callout>}
+            {remote && (connection ? <ConnectionProblem connection={connection} action={openGeneral} /> : <Callout tone="danger" title="Connection unavailable"><p>The SSH connection for this project is missing.</p>{openGeneral}</Callout>)}
+            {modules.map((module, i) => {
+              const menu = <ModuleMenu project={project} modules={modules} index={i} onChange={setModules} />;
+              const configure = () => openSettings('project-settings-links');
+              switch (module.kind) {
+                case 'repository': return folderMissing
+                  ? <ProjectGitSection key={'git-' + project.id} menu={menu} project={project} git={{ repo: false, uncommitted: 0, branches: [], branchCount: 0, recent: [] }} loading={false} onRefresh={() => {}} unavailable="Locate the project folder to read Git history." />
+                  : <ProjectGitSection key="repository" menu={menu} project={project} git={git.git} loading={git.loading} onRefresh={git.load} />;
+                case 'deployments': return <ProjectDeployments key={'deployments-' + project.id} menu={menu} project={project} repository={hasRepository ? resolveRepository(project, git.git?.remote?.url) : undefined} onConfigure={configure} />;
+                case 'tickets': return <ProjectTickets key="tickets" menu={menu} state={state} project={project} onOpenAgent={onOpenAgent} />;
+                case 'docs': return <ProjectDocs key={'docs-' + project.id} menu={menu} project={project} folderMissing={folderMissing} />;
+                default: {
+                  const unexpected: never = module;
+                  return unexpected;
+                }
+              }
+            })}
+            <AddModule modules={modules} onAdd={kind => setModules([...modules, { kind } as ProjectModule])} />
+            <div className="settings-section">
+              <ProjectSectionHeader title="Agent sessions" meta={<span className="text-tertiary project-todos__count">{tasks.length}</span>} />
+              <div className="settings-card">
+                {!tasks.length && <div className="settings-row text-tertiary">No agent sessions for this project yet.</div>}
+                {tasks.map(task => (
+                  <button key={task.session.id} className="settings-row project-page__task" onClick={() => onOpenTask(task)}>
+                    <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
+                    <span className="settings-row__stack project-page__task-text">
+                      <span className="project-task__title">{task.session.title}</span>
+                      <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}</span>
+                    </span>
+                    {task.status && <span className={'status-dot is-' + task.status} />}
+                  </button>
+                ))}
+              </div>
             </div>
-        </div>
-        {remote && <section className="settings-section project-page__remote" aria-label="Remote project connection">
-          {connection ? <ConnectionAccess state={state} connection={connection} busy={busy} perform={perform} projectOverview /> : <><ProjectSectionHeader title="Agent access" /><div className="settings-card"><div className="settings-row text-tertiary">Reconnect this server in Edit project to manage agent access.</div></div></>}
-        </section>}
+          </>
+        )}
       </div>
-      {editingLocation && <ProjectLocationDialog key={project.id} project={project} connection={connection} onClose={() => setEditingLocation(false)} />}
-      {editing && <InstructionsDialog project={project} onClose={() => setEditing(false)} />}
-      {picking && <ProjectIconPopover project={project} anchor={picking} onClose={() => setPicking(null)} />}
+      {picking && <ProjectIconPopover project={project} anchor={picking} onClose={() => setPicking(null)} save={patch => commit(patch)} />}
       {removing && <RemoveProjectDialog project={project} onClose={() => setRemoving(false)} />}
+      {discardOpen && <Modal className="confirm-dialog" ariaLabel="Discard changes?" onClose={() => answerDiscard(false)}>
+        <h2 className="confirm-dialog__title">Discard changes?</h2>
+        <p className="confirm-dialog__text">Project settings has unsaved changes.</p>
+        <div className="confirm-dialog__actions">
+          <button type="button" className="pill-button" autoFocus onClick={() => answerDiscard(false)}>Keep editing</button>
+          <button type="button" className="pill-button pill-button--danger" onClick={() => answerDiscard(true)}>Discard</button>
+        </div>
+      </Modal>}
     </section>
   );
 }

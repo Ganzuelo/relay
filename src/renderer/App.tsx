@@ -14,7 +14,7 @@ import { ConnectDialog, type ConnectView } from './components/ConnectApps';
 import { SkillBrowser, SkillViewer } from './components/Skills';
 import { Onboarding } from './components/Onboarding';
 import { PrimaryAgentDialog } from './components/PrimaryAgent';
-import { ProjectPage, useMissingFolders } from './components/Projects';
+import { ProjectPage, confirmLeaveProjectPage, useMissingFolders } from './components/Projects';
 import { matchesShortcut, QuickCapture, TicketsPage } from './components/Tickets';
 import { ApprovalModal } from './components/Notifications';
 import type { ProjectTask } from '../shared/projectActivity';
@@ -79,10 +79,18 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  const openBot = useCallback((id: string) => { setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); setTicketsPage(false); }, []);
-  const openProject = useCallback((id: string) => { setProjectId(id); setNewChat(false); setCreating(null); setTicketsPage(false); }, []);
-  const openTickets = useCallback(() => { setTicketsPage(true); setProjectId(null); setNewChat(false); setCreating(null); }, []);
+  const openBot = useCallback((id: string) => { void confirmLeaveProjectPage().then(ok => { if (!ok) return; setSelectedId(id); setNewChat(false); setCreating(null); setKeptUnread(null); setProjectId(null); setTicketsPage(false); }); }, []);
+  const projectIdRef = useRef<string | null>(null);
+  projectIdRef.current = projectId;
+  const openProject = useCallback((id: string) => { void (async () => { if (id !== projectIdRef.current && !(await confirmLeaveProjectPage())) return; setProjectId(id); setNewChat(false); setCreating(null); setTicketsPage(false); })(); }, []);
+  const openTickets = useCallback(() => { void confirmLeaveProjectPage().then(ok => { if (!ok) return; setTicketsPage(true); setProjectId(null); setNewChat(false); setCreating(null); }); }, []);
   // A task row opens its agent's chat at that task; switching only applies to a different, idle task.
+  const startProjectTask = useCallback((p: Project) => {
+    if (!state) return;
+    const botId = (state.settings.primaryAgentId && state.bots.some(b => b.id === state.settings.primaryAgentId) ? state.settings.primaryAgentId : state.bots[0]?.id);
+    if (!botId) return;
+    api().startProjectTask(p.id, botId).then(() => openBot(botId), () => openBot(botId));
+  }, [state, openBot]);
   const openTask = useCallback((task: ProjectTask) => {
     if (task.bot.activeSessionId !== task.session.id && task.bot.status === 'idle') api().switchTask(task.bot.id, task.session.id).catch(() => {});
     openBot(task.bot.id);
@@ -114,7 +122,7 @@ export function App() {
     const key = (e: KeyboardEvent) => {
       if (matchesShortcut(e, captureShortcut.current)) { e.preventDefault(); openCapture(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); setOverlay({ kind: 'search' }); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); setNewChat(true); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); void confirmLeaveProjectPage().then(ok => { if (ok) setNewChat(true); }); }
       if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); setOverlay({ kind: 'settings' }); }
     };
     document.addEventListener('keydown', key);
@@ -144,10 +152,10 @@ export function App() {
         <div className="titlebar" aria-hidden />
       <Sidebar state={state} selectedId={newChat || creating || project || ticketsPage ? null : selectedId} onSelect={openBot}
         ticketsSelected={ticketsPage && !newChat && !creating} onOpenTickets={openTickets} onNewTicket={openCapture}
-        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { setProjectId(null); setTicketsPage(false); setNewChat(false); setCreating({ name: '' }); }}
+        onSearch={() => setOverlay({ kind: 'search' })} onNewAgent={() => { void confirmLeaveProjectPage().then(ok => { if (!ok) return; setProjectId(null); setTicketsPage(false); setNewChat(false); setCreating({ name: '' }); }); }}
         onSettings={() => setOverlay({ kind: 'settings' })}
         onMarkUnread={id => { setKeptUnread(id); api().updateBot(id, { unread: true }); }} onChoosePrimary={setPrimaryDialog}
-        selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} />
+        selectedProjectId={newChat || creating ? null : project?.id ?? null} missingFolders={missingFolders} onOpenProject={openProject} onOpenTask={openTask} onStartProjectTask={startProjectTask} />
       <main className="main">
         {ticketsPage && !creating && !newChat ? (
           <TicketsPage state={state} onOpenAgent={openBot} onCapture={openCapture} />
