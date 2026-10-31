@@ -134,6 +134,18 @@ export function loadState(): AppState {
   }
 }
 
+/** Renames a finished temp file into place, retrying briefly when Windows reports the destination busy (a scanner or reader holding it for a moment). */
+function renameIntoPlace(tmp: string, dest: string) {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(tmp, dest); return; }
+    catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '') || attempt >= 12) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
+    }
+  }
+}
+
 let saveTimer: NodeJS.Timeout | undefined;
 export function saveState(state: AppState, immediate = false) {
   const write = () => {
@@ -141,7 +153,7 @@ export function saveState(state: AppState, immediate = false) {
     const tmp = statePath() + '.tmp';
     // Tickets live in tickets.json (saveTickets).
     fs.writeFileSync(tmp, JSON.stringify({ ...state, tickets: undefined }), { flush: true });
-    fs.renameSync(tmp, statePath());
+    renameIntoPlace(tmp, statePath());
   };
   clearTimeout(saveTimer);
   if (immediate) write(); else saveTimer = setTimeout(write, 400);
@@ -177,7 +189,7 @@ export function saveTickets(file: TicketFile) {
   fs.mkdirSync(dir(), { recursive: true });
   const tmp = ticketsPath() + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(file), { flush: true });
-  fs.renameSync(tmp, ticketsPath());
+  renameIntoPlace(tmp, ticketsPath());
 }
 
 function readSecrets(): Record<string, string> {
