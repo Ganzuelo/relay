@@ -17,6 +17,10 @@ export type ToolStackEntry = { kind: 'message'; message: Message } | { kind: 'st
 export function toolStacks(messages: Message[], peerAnchors: Set<string>): ToolStackEntry[] {
   const entries: ToolStackEntry[] = [];
   for (const message of messages) {
+    // Older chats persisted redundant connector permission notices as ordinary events.
+    // Keep storage intact; only omit the exact legacy format from the transcript.
+    if (!peerAnchors.has(message.id) && message.role === 'event' && !message.workIndicator
+      && /^Used [^\r\n]+: [A-Za-z0-9_.-]+ \(always allowed\)$/.test(message.text)) continue;
     if (!peerAnchors.has(message.id) && message.role === 'tool' && !visibleTool(message)) continue;
     if (!peerAnchors.has(message.id) && visibleTool(message) && (message.tool?.status === 'done' || message.tool?.status === 'running')) {
       const last = entries.at(-1);

@@ -332,7 +332,6 @@ export class ConnectionService {
     let signal: AbortSignal;
     if (this.granted(bot, id, tool)) {
       signal = this.host.runSignal(agentId);
-      this.host.notice(agentId, `Used ${c.name}: ${name} (always allowed)`);
     } else {
       const remember = tool.readOnlyHint === true ? () => this.grant(agentId, id, name) : undefined;
       const target = c.transport === 'ssh' ? `SSH server: ${c.ssh?.username ? c.ssh.username + '@' : ''}${c.ssh?.host}${c.ssh?.port ? ':' + c.ssh.port : ''}\n` : '';

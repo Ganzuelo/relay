@@ -12,6 +12,15 @@ const message = (role, extra = {}) => ({ id: String(++i), botId: 'a', role, text
 const tool = (status = 'done', extra = {}) => message('tool', { tool: { name: 'Edit', detail: 'file.ts', status }, ...extra });
 const group = messages => toolStacks(messages, new Set());
 const first = tool(), second = tool();
+const legacy = message('event', { text: 'Used ElevenLabs: creative_get_flow_run_status (always allowed)' });
+const saved = JSON.parse(JSON.stringify([first, legacy, second, {...legacy, id:'poll-2'}]));
+assert.deepEqual(group(saved), [{kind:'stack',messages:[first,second]}], 'saved polling notices disappear without duplicate actions or broken grouping');
+assert.equal(saved.length,4,'saved history is not mutated');
+for (const extra of [{role:'assistant'}, {role:'user'}, {role:'error'}, {role:'approval'}, {text:legacy.text+' failed'}, {text:'Other event'}, {workIndicator:{transitions:[]}}]) {
+  const keep = {...legacy,...extra};
+  assert.equal(group([keep]).length,1,'unrelated text, errors, approvals and work events remain visible');
+}
+assert.equal(toolStacks([legacy],new Set([legacy.id])).length,1,'peer anchors remain visible');
 assert.deepEqual(group([first, second])[0].messages, [first, second], 'completed cards retain order and content');
 for (const boundary of [message('assistant'), message('user'), message('approval'), message('question'), message('event'), tool('error')]) {
   const result = group([first, boundary, second]);

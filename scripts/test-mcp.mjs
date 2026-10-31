@@ -56,12 +56,15 @@ try {
  approve=false;await c.sendPrompt(a.id,'write_note');assert.equal(fixture.stats.writes,0);assert.equal(result.isError,true);
  approve=true;c.updateBot(a.id,{permissions:'read-only'});await c.sendPrompt(a.id,'write_note');assert.equal(fixture.stats.writes,0);assert.match(JSON.stringify(result),/read-only/);
  c.updateBot(a.id,{permissions:'standard'});await c.sendPrompt(a.id,'write_note');assert.equal(fixture.stats.writes,1);
- // Always allow: offered only for read-only tools; skips later prompts for that agent+tool but leaves a chat line.
+ // Always allow: offered only for read-only tools; repeated calls skip prompts without transcript notices.
  assert.deepEqual([offered[0],offered[1]],[true,false],'Always allow offered for read-only echo, not write_note');
  assert.ok(offered.slice(1).every(o=>o===false),'write tools never offer Always allow');
  remember=true;let n=approvals;await c.sendPrompt(a.id,'echo');assert.equal(approvals,n+1);assert.deepEqual(a.appGrants[connection.id],['echo']);
  remember=false;n=approvals;const calls=fixture.stats.calls;await c.sendPrompt(a.id,'echo');assert.equal(approvals,n,'no prompt once always allowed');assert.equal(fixture.stats.calls,calls+1);
- assert.ok(c.state.messages[a.id].some(m=>m.role==='event'&&/Fixture service: echo \(always allowed\)/.test(m.text)));
+ for(let poll=0;poll<3;poll++) await c.sendPrompt(a.id,'echo');
+ assert.equal(approvals,n,'repeated allowed polling never asks again');
+ assert.equal(fixture.stats.calls,calls+4,'all repeated calls execute');
+ assert.equal(c.state.messages[a.id].filter(m=>m.role==='event'&&/Fixture service: echo \(always allowed\)/.test(m.text)).length,0,'no redundant connector notices');
  assert.throws(()=>c.updateBot(a.id,{appGrants:{[connection.id]:['write_note']}}),/task controls/,'renderer cannot grant directly');
  n=approvals;await c.sendPrompt(a.id,'write_note');assert.equal(approvals,n+1,'writes still ask');
  c.connections.resetGrants(a.id,connection.id);assert.equal(a.appGrants[connection.id],undefined);

@@ -17,7 +17,9 @@ async function main() {
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
     import {ToolActivityLine, ToolOutline} from './src/renderer/components/ToolActivity';
-    import {toolStacks} from './src/shared/toolStacks';
+    import {toolStacks as savedToolStacks} from './src/shared/toolStacks';
+    // Simulate reloaded history with a legacy notice after every connector poll.
+    const toolStacks=(messages,anchors)=>savedToolStacks(messages.flatMap(m=>[m,{id:m.id+':notice',role:'event',text:'Used ElevenLabs: creative_get_flow_run_status (always allowed)',createdAt:m.createdAt}]),anchors);
     const initial = Array.from({length: 3}, (_, i) => ({id:'tool-'+i,botId:'test',role:'tool',text:'',createdAt:i+1,runId:'run',sessionId:'task',tool:{name:i===2?'Shell':'Read',detail:i===2?'npm run build':'src/file-'+i+'.ts',status:i===2?'running':'done',output:i===2?undefined:'file contents '+i}}));
     function Fixture() {
       const [messages,setMessages]=useState(initial), [open,setOpen]=useState(null), [task,setTask]=useState('first');
@@ -44,10 +46,12 @@ async function main() {
   await wait(()=>evaluate('Boolean(document.querySelector(".tool-activity__link"))'),'activity line');
   assert.equal(await evaluate('document.querySelectorAll(".tool-activity__link").length'),1,'running and completed actions share a compact line');
   assert.equal(await evaluate('Boolean(document.querySelector(".tool-deck"))'),false);
+  assert.equal(await evaluate('document.querySelectorAll(".transcript__inner > p").length'),0,'saved notices create no transcript rows');
   await evaluate('document.querySelector(".tool-activity__link").focus()');await click('.tool-activity__link');
   await wait(()=>evaluate('document.querySelectorAll(".tool-outline__row").length===3'),'outline rows');
   assert.equal(await evaluate('document.activeElement.className'),'tool-outline__close');
   assert.equal(await evaluate('document.querySelectorAll(".tool-outline [aria-label=Running]").length'),1);
+  const normal=await send('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(dir,'normal.png'),Buffer.from(normal.data,'base64'));
   await click('[data-tool-id="tool-2"] summary');
   await evaluate('window.fixture.complete()');
   await wait(()=>evaluate('document.querySelector("[data-tool-id=tool-2] .tool-outline__detail").textContent.includes("BUILD PASSED")'),'live output');
