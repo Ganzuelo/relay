@@ -54,8 +54,15 @@ Relay:
 - Settings `primaryAgentId`, `primaryDelegation` (default on), `primaryIntroSeen`. Intro shows once when onboarded, 2+ agents and no primary; afterwards from Settings > General > Primary agent (Change / Set up + "Delegate without asking" toggle) or the Details tab ("Make primary agent"; on the primary: "Replace with a different agent", no Delete). Create makes "Relay Agent" (black blob).
 - Sidebar: a gold role chip (reads "Primary" without a role) and the primary pinned first. (The earlier star badge was removed.)
 - The primary gets coordinator instructions (break work into parts, delegate by role, combine results, say who did what). With delegation on, its `send_message` calls to unmentioned agents need no approval (`initiatedBy: 'primary'`); other agents still ask.
-- To split work, the primary sends one message per agent and finishes its turn. Replies that arrive while it's busy are delivered together in one turn, where it combines them.
-- Not built: proactive check-ins. Scheduled routines now exist ([routines.md](routines.md)) but don't drive check-ins yet.
+- To split work, the primary sends one message per agent and finishes its turn. That opens a coordination plan on the task: the goal, who has not replied, and the replies held so far. Relay does not start the primary for the first reply. It resumes that same task once every reply is in, or 90 seconds after the last ask, whichever comes first. The resume prompt is internal (hidden from the chat and from later model history). The primary stays quiet unless it has the combined answer, or it calls `wait_for_user` when it needs the user. If that resume stops with people still out and without `wait_for_user`, Relay runs it once more. A user message consumes the plan. Stopping the run holds any further resume until the user sends a message. Replies that arrive while the primary is already busy are still delivered together.
+- Scheduled routines exist ([routines.md](routines.md)) and do not drive check-ins. The plan above is what resumes the primary without a user prompt.
+
+## Project mentions
+
+- The same `@` menu lists **Agents and Projects** together (projects show a folder icon, "Project · {path}"). Project and agent names share one namespace in Relay — neither may reuse the other's name — so `@Name` is never ambiguous.
+- Picking a project inserts `@Name ` like an agent mention, and the sent bubble draws it as a dotted-underline chip. One project per message.
+- On send, if the task is not already in that project, Relay binds it first (`setTaskProject`: folder trust + worktree mode) and only then submits, so the run gets the project's worktree, area claim and boundary checks from the first turn. An untrusted or remote project fails the send with that reason, and the draft is kept.
+- Binding through the composer (a project mention or **Work in…**) now also sets project scheduling (`TaskSession.projectId`), so composer-bound tasks show in the project's live activity and claim areas, not only Start-task and ticket tasks.
 
 ## Rules
 

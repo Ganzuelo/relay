@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Attachment, Bot, Message, SkillInfo, TaskWorkspaceChanges } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, Message, Project, SkillInfo, TaskWorkspaceChanges } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
 import { Attachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { displayTool, ToolActivityLine, ToolOutline } from './ToolActivity';
-import { MAX_MENTIONS, mentionedAgents, mentionQuery, mentionSegments, rankMentions } from '../../shared/mentions';
+import { MAX_MENTIONS, mentionedAgents, mentionedProjects, mentionQuery, mentionSegments, projectMentionSegments, rankMentions } from '../../shared/mentions';
 import { ATTACH_USAGE, commandsFor, leadingCommandToken, parseSlashCommand, rankCommands, slashQuery, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../../shared/commands';
 import { SkillProposalCard } from './Skills';
 import { UiViewCard } from './UiView';
 import { FormCardView, TableCardView } from './DataCards';
 import { AudioCardView } from './AudioCard';
+import { ImageCardView } from './ImageCard';
 import { MemoryCard, MemoryEditor } from './Memory';
 import { Modal } from './Modal';
 import { approvalSummary, RequestPanel } from './RequestPanel';
@@ -23,7 +24,7 @@ import { AskCard, SetupProposalCard } from './SetupCards';
 import { MessageQueue } from './MessageQueue';
 import { agentCommLabel, agentCommSummary, agentPhase, exchangeLine, pairFocus, pairHistory, peerRuns, reportOnExchange, type PeerRun } from '../../shared/agentPhase';
 
-import { projectWorkMessages } from '../../shared/workLifecycle';
+import { primaryWorkMessages, workHistory } from '../../shared/workLifecycle';
 
 const GAP_FOR_TIMESTAMP = 60 * 60 * 1000;
 /** Where the reader was in each chat/task ("agentId:taskId"), for the life of the window. */
@@ -43,7 +44,8 @@ interface Props {
 }
 
 export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, onToggleDetails, state, onViewSkill, onOpenBot, onReviewMemory }: Props) {
-  messages = projectWorkMessages(messages.filter(m => !m.sessionId || m.sessionId === bot.activeSessionId), state.bots, state.messages);
+  const taskMessages = messages.filter(m => !m.sessionId || m.sessionId === bot.activeSessionId);
+  messages = primaryWorkMessages(taskMessages, state.bots, state.messages);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const accent = accentMode === 'blue' ? 'var(--sand-fill-accent-bubble-user)' : accentFill(bot.avatar.color);
@@ -95,9 +97,10 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   const phase = agentPhase(bot, state.bots, messages.some(m => m.streaming));
 
   // The conversation between this agent and another (Grok Bot's bot-to-bot chat), opened from an exchange line.
-  const [pairOpen, setPair] = useState<{ botId: string; peer: AgentRef; focus?: string } | null>(null);
-  const pair = pairOpen?.botId === bot.id ? pairOpen : null;
-  const openPair = (peer: AgentRef, focus?: string) => setPair({ botId: bot.id, peer, focus });
+  const [pairOpen, setPair] = useState<{ place: string; peer: AgentRef; focus?: string } | null>(null);
+  const pair = pairOpen?.place === place ? pairOpen : null;
+  useEffect(() => setPair(null), [place]);
+  const openPair = (peer: AgentRef, focus?: string) => setPair({ place, peer, focus });
   const closePair = () => {
     setPair(null);
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.chat .composer__input')?.focus());
@@ -174,7 +177,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       {/* Stays mounted under the pair view, so closing it returns to the same reading position and draft. */}
       <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller} inert={!!pair}
         onScroll={e => onScroll(e.currentTarget)}>
-        <div className="transcript__inner" ref={inner}>{items}</div>
+        <div className="transcript__inner" ref={inner}>{items}<WorkLinks key={place} bot={bot} messages={taskMessages} state={state} onOpenPair={openPair} onOpenBot={onOpenBot} /></div>
       </div>
       <div className="chat__composer" inert={!!pair}>
         {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
@@ -262,6 +265,8 @@ function MessageItem({ message: m, bot, accent, neutral, state, onViewSkill, onO
       return m.setup ? <SetupProposalCard message={m} bot={bot} /> : null;
     case 'audio':
       return m.audio ? <AudioCardView message={m} bot={bot} /> : null;
+    case 'image':
+      return m.image ? <ImageCardView message={m} bot={bot} /> : null;
   }
 }
 
@@ -303,10 +308,13 @@ function MentionChip({ agent, state, on, text }: { agent: AgentRef; state: AppSt
   );
 }
 
-/** User text with @mentions of agents drawn as chips, as in Grok Bot. */
+/** User text with @mentions of agents drawn as chips, as in Grok Bot. Project mentions get a folder chip. */
 function MentionText({ text, mentions, bot, state }: { text: string; mentions?: AgentRef[]; bot: Bot; state: AppState }) {
-  if (!mentions?.length) return <>{text}</>;
-  return <>{mentionSegments(text, mentions).map((s, i) => s.agent ? <MentionChip key={i} agent={s.agent} state={state} on={bot} text={s.text} /> : s.text)}</>;
+  const localProjects = state.projects.filter(p => !p.location);
+  const plain = (value: string, key: string) => projectMentionSegments(value, localProjects).map((s, j) => s.project
+    ? <span key={`${key}-${j}`} className="mention mention--project"><span className="mention__at">@</span>{s.text.slice(1)}</span> : s.text);
+  if (!mentions?.length) return <>{plain(text, 'p')}</>;
+  return <>{mentionSegments(text, mentions).map((s, i) => s.agent ? <MentionChip key={i} agent={s.agent} state={state} on={bot} text={s.text} /> : plain(s.text, `s${i}`))}</>;
 }
 
 /** A small avatar for another agent; an empty placeholder if that agent was deleted. */
@@ -425,11 +433,35 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
  * The conversation between this agent and another (Grok Bot's "Bandit ⇄ Chilli" chat): read-only, every exchange
  * between the two, opened at the message whose line was clicked. Covers the chat until closed (Close chat or Esc).
  */
+function WorkLinks({ bot, messages, state, onOpenPair, onOpenBot }: { bot: Bot; messages: Message[]; state: AppState; onOpenPair(peer: AgentRef): void; onOpenBot(id: string): void }) {
+  const peers = new Map<string, Bot>();
+  for (const m of workHistory(messages, state.bots, state.messages)) {
+    const owner = state.bots.find(b => b.id === m.workLifecycle?.ownerId);
+    const session = owner?.sessions?.find(s => s.id === m.workLifecycle?.ownerSessionId);
+    const peer = owner?.id === bot.id ? state.bots.find(b => b.id === session?.contract?.coordinatorId) : owner;
+    if (peer && peer.id !== bot.id) peers.set(peer.id, peer);
+  }
+  if (!peers.size) return null;
+  return <nav aria-label="Private task history">{[...peers.values()].map(peer => {
+    const needsYou = (state.messages[peer.id] ?? []).some(m => m.role === 'approval' && m.approval?.status === 'pending' && (!m.sessionId || m.sessionId === peer.activeSessionId));
+    return <div className="exchange-line" key={peer.id}><div className="exchange-line__group">
+      <button className="exchange-line__row" onClick={() => onOpenPair(peer)}>Task history with {peer.name}<Icon name="chevron-right" size={12} /></button>
+      {needsYou && <><span className="exchange-line__status is-attention">needs your approval</span><button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)}>Review</button></>}
+    </div></div>;
+  })}</nav>;
+}
+
 function PairView({ bot, peer, focus, state, onClose, onOpenBot }: { bot: Bot; peer: AgentRef; focus?: string; state: AppState; onClose(): void; onOpenBot(id: string): void }) {
   const other = state.bots.find(b => b.id === peer.id);
   const them: AgentRef = { id: peer.id, name: other?.name ?? peer.name };
   const me: AgentRef = { id: bot.id, name: bot.name };
   const history = pairHistory(state.messages, me, them);
+  const updates = workHistory(state.messages[bot.id] ?? [], state.bots, state.messages).filter(m => {
+    const w = m.workLifecycle;
+    const owner = state.bots.find(b => b.id === w?.ownerId);
+    const coordinator = owner?.sessions?.find(s => s.id === w?.ownerSessionId)?.contract?.coordinatorId;
+    return (owner?.id === bot.id && coordinator === peer.id) || (owner?.id === peer.id && coordinator === bot.id);
+  });
   const nameOf = (a: AgentRef) => state.bots.find(b => b.id === a.id)?.name ?? a.name;
   const view = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -496,6 +528,7 @@ function PairView({ bot, peer, focus, state, onClose, onOpenBot }: { bot: Bot; p
       <div className="transcript pair-view__transcript" ref={scroller} role="log" aria-label={`Messages between ${bot.name} and ${them.name}`}>
         <div className="transcript__inner">
           {items.length ? items : <div className="event-line">{bot.name} and {them.name} haven’t messaged each other yet.</div>}
+          {!!updates.length && <details className="event-line work-status"><summary>Task update history</summary><ol aria-label="Assignment transition diagnostics">{updates.map(m => <li key={m.id}><time dateTime={new Date(m.createdAt).toISOString()}>{new Date(m.createdAt).toLocaleTimeString()}</time> {m.text}</li>)}</ol></details>}
         </div>
       </div>
       <div className="pair-view__footer">
@@ -687,7 +720,13 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
   const commands = useMemo(() => commandsFor(canUseSkills(bot, providers) ? skills.filter(skill => skill.status === 'active' && (bot.skills ?? []).includes(skill.id)) : []), [skills, bot, providers]);
   const query = mentionQuery(text, caret);
   const slash = slashQuery(text, caret);
-  const rows = useMemo(() => (query ? rankMentions(agents, query.query).slice(0, 50) : []), [agents, query?.query]);
+  const localProjects = useMemo(() => projects.filter(p => !p.location), [projects]);
+  type MentionRow = { kind: 'agent'; agent: Bot } | { kind: 'project'; project: Project };
+  const mentionCandidates = useMemo(() => [
+    ...agents.map(a => ({ id: a.id, name: a.name, label: a.label, row: { kind: 'agent', agent: a } as MentionRow })),
+    ...localProjects.map(p => ({ id: p.id, name: p.name, label: 'Project', row: { kind: 'project', project: p } as MentionRow })),
+  ], [agents, localProjects]);
+  const rows = useMemo(() => (query ? rankMentions(mentionCandidates, query.query).slice(0, 50).map(c => c.row) : []), [mentionCandidates, query?.query]);
   const slashRows = useMemo(() => (slash ? rankCommands(commands, slash.query).slice(0, 50) : []), [commands, slash?.query]);
   // Names can contain spaces, so the mention list stays open across spaces while something matches; "No matches" only for one word.
   const mentionOpen = !!query && !(dismissed?.kind === 'mention' && dismissed.at === query.start) && (rows.length > 0 || !/\s/.test(query.query));
@@ -695,20 +734,22 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
   const index = Math.min(active, Math.max(rows.length - 1, 0));
   const slashIndex = Math.min(active, Math.max(slashRows.length - 1, 0));
   const mentioned = useMemo(() => mentionedAgents(text, agents), [text, agents]);
+  const projectMentions = useMemo(() => mentionedProjects(text, localProjects), [text, localProjects]);
   const commandToken = leadingCommandToken(text, commands);
   const commandBody = commandToken ? text.slice(commandToken.end) : text;
   useEffect(() => setActive(0), [query?.start, query?.query, slash?.start, slash?.query]);
 
   const trackCaret = () => { const el = ref.current; if (el) setCaret(el.selectionStart ?? el.value.length); };
-  const pick = (agent: Bot) => {
+  const pickName = (name: string) => {
     if (!query) return;
-    const insert = `@${agent.name} `;
+    const insert = `@${name} `;
     const next = text.slice(0, query.start) + insert + text.slice(caret).replace(/^ /, '');
     const at = query.start + insert.length;
     setText(next);
     setCaret(at);
     requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(at, at); } });
   };
+  const pickRow = (row: MentionRow) => pickName(row.kind === 'agent' ? row.agent.name : row.project.name);
   const pickCommand = (command: SlashCommand) => {
     if (!slash) return;
     const insert = `/${command.name} `;
@@ -771,6 +812,21 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
     const t = text.trim();
     if ((!t && !files.length) || sending.current || importPending.current) return;
     if (mentioned.length > MAX_MENTIONS) { setError(`Mention up to ${MAX_MENTIONS} agents in one message.`); return; }
+    if (projectMentions.length > 1) { setError('Mention one project in one message.'); return; }
+    // A @project mention binds this task to that project before the message is submitted,
+    // so the run gets its worktree, area claim and boundary checks from the first turn.
+    const projectMention = projectMentions[0];
+    if (projectMention && taskSession?.projectId !== projectMention.id) {
+      sending.current = true;
+      api().setTaskProject(bot.id, projectMention.id).then(() => { sending.current = false; submit(); },
+        e => { sending.current = false; if (mounted.current) setError(ipcError(e)); });
+      return;
+    }
+    submit();
+  };
+  const submit = () => {
+    const t = text.trim();
+    if ((!t && !files.length) || sending.current || importPending.current) return;
     sending.current = true;
     const submitted = text;
     const submittedFiles = files;
@@ -815,7 +871,7 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
         setActive((index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length);
         return;
       }
-      if ((e.key === 'Enter' || e.key === 'Tab') && rows.length && !e.shiftKey) { e.preventDefault(); pick(rows[index]); return; }
+      if ((e.key === 'Enter' || e.key === 'Tab') && rows.length && !e.shiftKey) { e.preventDefault(); pickRow(rows[index]); return; }
       if (e.key === 'Escape') { e.preventDefault(); setDismissed({ kind: 'mention', at: query!.start }); return; }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
@@ -854,14 +910,22 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
       )}
       {mentionOpen && !slashOpen && (
         <div className="mention-menu" role="listbox" id={listId} aria-label="Mention">
-          {rows.length ? rows.map((a, i) => (
-            <button type="button" key={a.id} id={`${listId}-${i}`} role="option" aria-selected={i === index} tabIndex={-1}
+          {rows.length ? rows.map((row, i) => row.kind === 'project' ? (
+            <button type="button" key={row.project.id} id={`${listId}-${i}`} role="option" aria-selected={i === index} tabIndex={-1}
               className={'mention-menu__row' + (i === index ? ' is-active' : '')}
-              onMouseDown={e => e.preventDefault()} onMouseMove={() => i !== index && setActive(i)} onClick={() => pick(a)}>
-              <BotAvatar bot={a} size={16} />
-              <span className="mention-menu__name">{a.name}</span>
-              {a.label && <span className="mention-menu__sub">{a.label}</span>}
-              {(a.status === 'working' || a.status === 'waiting') && <span className="mention-menu__busy">Busy</span>}
+              onMouseDown={e => e.preventDefault()} onMouseMove={() => i !== index && setActive(i)} onClick={() => pickRow(row)}>
+              <span className="mention-menu__project-icon"><Icon name="folder" size={14} /></span>
+              <span className="mention-menu__name">{row.project.name}</span>
+              <span className="mention-menu__sub">Project · {row.project.path}</span>
+            </button>
+          ) : (
+            <button type="button" key={row.agent.id} id={`${listId}-${i}`} role="option" aria-selected={i === index} tabIndex={-1}
+              className={'mention-menu__row' + (i === index ? ' is-active' : '')}
+              onMouseDown={e => e.preventDefault()} onMouseMove={() => i !== index && setActive(i)} onClick={() => pickRow(row)}>
+              <BotAvatar bot={row.agent} size={16} />
+              <span className="mention-menu__name">{row.agent.name}</span>
+              {row.agent.label && <span className="mention-menu__sub">{row.agent.label}</span>}
+              {(row.agent.status === 'working' || row.agent.status === 'waiting') && <span className="mention-menu__busy">Busy</span>}
             </button>
           )) : (
             <div className="mention-menu__empty">{query!.query.trim() ? `No matches for \u201c${query!.query.trim()}\u201d` : 'Nothing to mention yet'}</div>
@@ -913,10 +977,19 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
           { icon: 'paperclip', label: 'Attach files', disabled: importing, onSelect: () => picker.current?.click() },
           { icon: 'pencil-square', label: 'New task', onSelect: () => api().startTask(bot.id, false), disabled: busy },
-          ...trustedProjects.flatMap(p => [
-            ...(p.id !== taskProject?.id || worktreeMode ? [{ icon: 'folder' as const, label: `Work in ${p.name}`, disabled: busy || !!worktree, onSelect: () => setTaskProject(p.id) }] : []),
-            ...(p.id !== taskProject?.id || !worktreeMode ? [{ icon: 'git-branch' as const, label: `Work in a ${p.name} worktree`, disabled: busy || !!worktree, onSelect: () => setTaskProject(p.id, 'worktree') }] : []),
-          ]),
+          ...trustedProjects.flatMap(p => {
+            const isolate = !p.location && p.isolateAgentTasks !== false;
+            const here = p.id === taskProject?.id;
+            const locked = busy || !!worktree;
+            if (isolate) return [
+              ...(!here || !worktreeMode ? [{ icon: 'git-branch' as const, label: `Work in ${p.name}`, disabled: locked, onSelect: () => setTaskProject(p.id, 'worktree') }] : []),
+              ...(!here || worktreeMode ? [{ icon: 'folder' as const, label: `Work in the shared ${p.name} folder`, disabled: locked, onSelect: () => setTaskProject(p.id, 'shared') }] : []),
+            ];
+            return [
+              ...(!here || worktreeMode ? [{ icon: 'folder' as const, label: `Work in ${p.name}`, disabled: locked, onSelect: () => setTaskProject(p.id, 'shared') }] : []),
+              ...(!here || !worktreeMode ? [{ icon: 'git-branch' as const, label: `Work in a ${p.name} worktree`, disabled: locked, onSelect: () => setTaskProject(p.id, 'worktree') }] : []),
+            ];
+          }),
           ...(onStartHandoff ? [{ icon: 'arrow-left-right' as const, label: 'Hand off task to…', onSelect: onStartHandoff }] : []),
         ]} />
       )}
@@ -952,9 +1025,10 @@ function WorktreeDialog({ bot, busy, onClose }: { bot: Bot; busy: boolean; onClo
         {changes && <div className="role-editor__scroll">
           <p className="role-dialog__note">
             Branch <code>{changes.branch}</code> from <code>{changes.baseCommit.slice(0, 7)}</code>, at <code>{changes.worktreePath}</code>.{' '}
-            {total ? `${total} file${total === 1 ? '' : 's'} changed` : 'No changes yet'}{changes.commits ? `, ${changes.commits} commit${changes.commits === 1 ? '' : 's'}` : ''}.
-            {changes.untracked.length ? ' Merging commits any uncommitted changes first.' : ''}
+            {total ? `${total} file${total === 1 ? '' : 's'} changed` : 'No changes yet'}{changes.commits ? `, ${changes.commits} commit${changes.commits === 1 ? '' : 's'}` : ''}.{' '}
+            {changes.integrationBranch ? <>Merges into <code>{changes.integrationBranch}</code>. Nothing is pushed.</> : 'Set the integration branch on the project page before merging. Relay will not use whichever branch is checked out.'}
           </p>
+          {changes.dirty && changes.integrationBranch && <p className="role-dialog__note" role="status">Commit the remaining changes on {changes.branch}, then merge into {changes.integrationBranch}. The worktree was kept.</p>}
           {!!total && <ul className="worktree-files" aria-label="Changed files">
             {changes.files.map(f => <li key={f.path}><span className="worktree-files__status">{f.status}</span><code>{f.path}</code></li>)}
             {changes.untracked.map(f => <li key={f}><span className="worktree-files__status">new</span><code>{f}</code></li>)}
@@ -968,8 +1042,8 @@ function WorktreeDialog({ bot, busy, onClose }: { bot: Bot; busy: boolean; onClo
             onClick={() => confirmDiscard ? void act('discard') : setConfirmDiscard(true)}>
             {pending === 'discard' ? 'Discarding…' : confirmDiscard ? 'Discard changes for good' : 'Discard'}
           </button>
-          <button type="button" className="pill-button pill-button--primary" disabled={busy || !!pending || !changes} onClick={() => void act('merge')}>
-            {pending === 'merge' ? 'Merging…' : 'Merge into project'}
+          <button type="button" className="pill-button pill-button--primary" disabled={busy || !!pending || !changes || changes.dirty || !changes.integrationBranch} onClick={() => void act('merge')}>
+            {pending === 'merge' ? 'Merging…' : changes?.integrationBranch ? `Merge into ${changes.integrationBranch}` : 'Merge'}
           </button>
         </div>
       </div>

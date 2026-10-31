@@ -17,8 +17,8 @@ const session = { id: 's1', title: 'Fix it', createdAt: now, configuration: '[]'
 const bot = { id: 'b1', name: 'Builder', runtime: 'claude-code', permissions: 'auto', status: 'idle', avatar: { shape: 'circle', color: 'blue' }, createdAt: now, lastActivityAt: now,
   unread: false, sessions: [session], activeSessionId: 's1' };
 const projects = [
-  { id: 'p1', name: 'Repo', path: 'C:\\repo', createdAt: now, folderTrust: trust },
-  { id: 'p2', name: 'Other', path: 'C:\\other', createdAt: now, folderTrust: { ...trust, projectId: 'p2', root: 'C:\\other', selectedPath: 'C:\\other' } },
+  { id: 'p1', name: 'Repo', path: 'C:\\repo', createdAt: now, folderTrust: trust, isolateAgentTasks: true, integrationBranch: 'main' },
+  { id: 'p2', name: 'Other', path: 'C:\\other', createdAt: now, folderTrust: { ...trust, projectId: 'p2', root: 'C:\\other', selectedPath: 'C:\\other' }, isolateAgentTasks: false },
 ];
 await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
 import React from 'react';
@@ -30,12 +30,13 @@ const calls: any[] = [];
 (window as any).calls = calls;
 let mergeResult: any = Promise.resolve('Merged');
 const changes = { branch: ${JSON.stringify(workspace.branch)}, baseCommit: 'abcdef1234567', worktreePath: 'C:\\\\store\\\\x', commits: 1,
-  files: [{ status: 'M', path: 'a.txt' }], untracked: ['b.txt'], diff: 'diff --git a/a.txt b/a.txt\\n-one\\n+two', diffTruncated: false };
+  files: [{ status: 'M', path: 'a.txt' }], untracked: ['b.txt'], dirty: false, integrationBranch: 'main', diff: 'diff --git a/a.txt b/a.txt\\n-one\\n+two', diffTruncated: false };
 (window as any).relay = { listSkills: async () => [], listModels: async () => [], listMcpConnections: async () => [], listProjects: async () => [], listTickets: async () => [], listCommands: async () => [], onEvent: () => () => {},
   taskWorkspaceChanges: async (id: string) => { calls.push(['changes', id]); return changes; },
   mergeTaskWorkspace: (id: string) => { calls.push(['merge', id]); return mergeResult; },
   discardTaskWorkspace: async (id: string) => { calls.push(['discard', id]); return 'Discarded'; },
-  setTaskProject: async (...args: any[]) => { calls.push(['bind', ...args]); } };
+  setTaskProject: async (...args: any[]) => { calls.push(['bind', ...args]); },
+  submitPrompt: async (...args: any[]) => { calls.push(['submit', ...args]); } };
 const root = createRoot(document.getElementById('root')!);
 const render = () => root.render(<ChatView bot={bot} state={{ ...state, bots: [bot] }} messages={[]} accentMode="bot" spellcheck={false} detailsOpen={false}
   onToggleDetails={() => {}} onViewSkill={() => {}} onOpenBot={() => {}} onReviewMemory={() => {}} />);
@@ -43,6 +44,8 @@ const render = () => root.render(<ChatView bot={bot} state={{ ...state, bots: [b
   failMerge() { mergeResult = Promise.reject(new Error('Merging conflicts, so nothing was merged.')); },
   noWorktree() { bot = { ...bot, sessions: [{ ...bot.sessions[0], workspace: undefined }] }; render(); },
   shared() { bot = { ...bot, sessions: [{ ...bot.sessions[0], workspace: undefined, workspaceMode: undefined }] }; render(); },
+  typePrompt(value: string) { const el = document.querySelector('[aria-label=Prompt]') as HTMLTextAreaElement; const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!; set.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); el.setSelectionRange(value.length, value.length); el.dispatchEvent(new Event('select', { bubbles: true })); },
+  clickSend() { (Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Send message') as HTMLButtonElement)?.click(); },
 };
 render();
 ` }, bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', outfile: path.join(fixture, 'ui.js'), logLevel: 'error' });
@@ -67,7 +70,7 @@ app.whenReady().then(async () => {
     await evaluate('document.querySelector(".composer__plus").click()');
     await wait('document.querySelector(".menu")');
     const labels = await evaluate(menuLabels);
-    for (const label of ['Work in Repo', 'Work in Other', 'Work in a Other worktree']) assert.ok(labels.includes(label), label + ' in ' + labels);
+    for (const label of ['Work in the shared Repo folder', 'Work in Other', 'Work in a Other worktree']) assert.ok(labels.includes(label), label + ' in ' + labels);
     assert.ok(!labels.includes('Work in a Repo worktree'), 'current mode is not offered again');
     assert.equal(await evaluate('Array.from(document.querySelectorAll(".menu [role=menuitem], .menu button")).find(b => b.textContent.trim() === "Work in Other").disabled || Array.from(document.querySelectorAll(".menu [role=menuitem], .menu button")).find(b => b.textContent.trim() === "Work in Other").getAttribute("aria-disabled") === "true"'), true);
     await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
@@ -78,8 +81,9 @@ app.whenReady().then(async () => {
     await wait('document.querySelector(".worktree-diff")');
     assert.match(await evaluate('document.querySelector(".worktree-files").textContent'), /a\\.txt[\\s\\S]*b\\.txt/);
     assert.match(await evaluate('document.querySelector(".worktree-diff").textContent'), /\\+two/);
+    assert.match(await evaluate('document.querySelector(".worktree-dialog").textContent'), /Merges into main/);
     await evaluate('window.fixture.failMerge()');
-    await evaluate(button('Merge into project') + '.click()');
+    await evaluate(button('Merge into main') + '.click()');
     await wait('document.querySelector(".worktree-dialog [role=alert]")');
     assert.match(await evaluate('document.querySelector(".worktree-dialog [role=alert]").textContent'), /conflicts/);
 
@@ -98,10 +102,22 @@ app.whenReady().then(async () => {
     await evaluate('window.fixture.shared()');
     await evaluate('document.querySelector(".composer__plus").click()');
     await wait('document.querySelector(".menu")');
-    await clickMenu('Work in a Repo worktree');
+    await clickMenu('Work in Repo');
     await wait('window.calls.some(c => c[0] === "bind")');
     assert.deepEqual(await evaluate('window.calls.find(c => c[0] === "bind")'), ['bind', 'b1', 'p1', 'worktree']);
-    console.log('PASS: real ChatView shows the worktree chip, offers shared and worktree binding per trusted project, reviews files and diff, keeps merge errors in the dialog and needs two clicks to discard.');
+    // One @ menu lists Agents and Projects; picking a project inserts @Name, and sending binds the task to it first.
+    await evaluate('window.fixture.shared()');
+    await evaluate('window.fixture.typePrompt("@Oth")');
+    await wait('document.querySelector(".mention-menu")');
+    assert.match(await evaluate('document.querySelector(".mention-menu").textContent'), /Other[\s\S]*Project/);
+    await evaluate('Array.from(document.querySelectorAll(".mention-menu__row")).find(b => b.textContent.includes("Other")).click()');
+    assert.match(await evaluate('document.querySelector("[aria-label=Prompt]").value'), /^@Other /);
+    await evaluate('window.fixture.typePrompt("@Other fix the thing")');
+    await evaluate('window.fixture.clickSend()');
+    await wait('window.calls.some(c => c[0] === "submit")');
+    assert.deepEqual(await evaluate('window.calls.filter(c => c[0] === "bind").at(-1)'), ['bind', 'b1', 'p2'], 'sending a @project mention binds the task to that project');
+    assert.deepEqual(await evaluate('window.calls.find(c => c[0] === "submit")'), ['submit', 'b1', '@Other fix the thing', [], []]);
+    console.log('PASS: real ChatView shows the worktree chip, offers shared and worktree binding per trusted project, reviews files and diff, keeps merge errors in the dialog, needs two clicks to discard, and binds a task to a @project mention on send.');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 });

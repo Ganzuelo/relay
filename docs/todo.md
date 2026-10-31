@@ -25,8 +25,9 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 
 ### Projects ([projects.md](projects.md))
 - [x] Writer leases, stop/restart reconciliation and adapter boundary verification; runtimes with unverified boundaries serialize project writers. Project execution is enabled and Start task works for trusted local projects (2026-10-31, `npm run test:project-execution`).
-- [ ] Structured project/task delegation and atomic area claims (live project activity shipped with execution; the writer lease is the repository-level claim).
-- [ ] `@project` mentions in the composer (one `@` menu with Agents and Projects); AGENTS.md/CLAUDE.md upkeep policy enforcement (the Allow / Ask / Never setting is saved but not enforced).
+- [ ] Structured project/task delegation (atomic area claims and live project activity shipped 2026-10-31, `npm run test:project-execution`; claims are logical ownership, not filesystem locks).
+- [x] `@project` mentions in the composer (one `@` menu with Agents and Projects; sending binds the task to the project first) (2026-10-31, `npm run test:project-mentions`, worktree UI test).
+- [ ] AGENTS.md/CLAUDE.md upkeep policy enforcement (the Allow / Ask / Never setting is saved but not enforced).
 - [x] One integration owner per repository: the user reviews & merges from Review; conflicts and retained-workspace recovery keep the worktree (2026-10-31).
 - [x] Call `ProjectService.touch` when a project task changes state (2026-10-31).
 - [ ] Remote projects: general file browsing and full remote execution.

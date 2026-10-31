@@ -39,7 +39,7 @@ import { MemoryStore } from './memory';
 import { accentHex, previewHtml, UI_INSTRUCTIONS, validateForm, validateTable, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
 import { IntegrationBlocked, ProjectService, isolatesAgentTasks, projectLocation } from './projects';
-import { acquireProjectLease, leaseAvailable, reconcileProjectLeases, releaseProjectLease, PROJECT_LEASE_TTL_MS } from './projectLeases';
+import { acquireProjectLease, claimAreasFromText, leaseAvailable, normalizeClaimAreas, reconcileProjectLeases, releaseProjectLease, PROJECT_LEASE_TTL_MS } from './projectLeases';
 import { insideFolder, suggestedFolder, tooBroad } from './risk';
 import { realFolderPath } from './paths';
 import { resolveAttachments } from './attachments';
@@ -784,8 +784,10 @@ export class Coordinator implements AgentToolHost {
       if (this.taskWorktree(bot)) throw new Error('Merge or discard this task’s worktree first.');
       if (!session.trustedProjectId) return;
       const name = this.state.projects.find(p => p.id === session.trustedProjectId)?.name ?? 'the project';
+      if (session.projectId === session.trustedProjectId) delete session.projectId;
       delete session.trustedProjectId;
       delete session.workspaceMode;
+      delete session.claims;
       this.revokeCollaboration(botId, session.id);
       this.putBot(bot);
       this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: `This task no longer works in the ${name} folder.` });
@@ -797,7 +799,7 @@ export class Coordinator implements AgentToolHost {
     if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`Trust the ${project.name} folder first, from the project's Folder access.`);
     const resolved = mode ?? (isolatesAgentTasks(project) ? 'worktree' : 'shared');
     if (this.taskWorktree(bot) && (projectId !== session.trustedProjectId || resolved !== 'worktree')) throw new Error('Merge or discard this task’s worktree first.');
-    if (session.trustedProjectId === project.id && (session.workspaceMode === 'worktree') === (resolved === 'worktree')) return;
+    if (session.trustedProjectId === project.id && (session.workspaceMode === 'worktree') === (resolved === 'worktree')) { session.projectId = project.id; this.putBot(bot); return; }
     let integration = project.integrationBranch;
     if (resolved === 'worktree') {
       if (!(await projectLocation(project.path)).repositoryRoot) throw new Error(`${project.name} isn't a Git repository, so it can't have isolated worktrees. Use the shared folder instead.`);
@@ -805,6 +807,8 @@ export class Coordinator implements AgentToolHost {
     }
     if (this.runs.has(botId) || activeSession(bot) !== session) throw new Error('The task changed. Try again.');
     session.trustedProjectId = project.id;
+    if (session.projectId !== project.id) delete session.claims;
+    session.projectId = project.id;
     if (resolved === 'worktree') session.workspaceMode = 'worktree'; else delete session.workspaceMode;
     this.revokeCollaboration(botId, session.id);
     this.putBot(bot);
@@ -818,7 +822,7 @@ export class Coordinator implements AgentToolHost {
    * The task is bound for project scheduling (projectId) and folder trust (trustedProjectId);
    * its worktree, writer lease and boundary checks happen at run start.
    */
-  async startProjectTask(projectId: string, botId: string): Promise<{ sessionId: string }> {
+  async startProjectTask(projectId: string, botId: string, areas?: string[]): Promise<{ sessionId: string }> {
     const project = this.state.projects.find(p => p.id === projectId);
     if (!project) throw new Error('Project not found.');
     if (project.location) throw new Error(`${project.name} is on another computer. Project execution runs local projects only.`);
@@ -828,8 +832,12 @@ export class Coordinator implements AgentToolHost {
     const bot = this.bot(botId);
     const session = activeSession(bot);
     session.projectId = project.id;
+    const claims = normalizeClaimAreas(areas);
+    if (claims.length) session.claims = claims;
     try { await this.setTaskProject(botId, projectId); }
     catch (e) { delete session.projectId; this.putBot(bot); throw e; }
+    session.configuration = configuration(bot, this.state);
+    this.putBot(bot);
     this.projects.touch(project.id);
     return { sessionId: session.id };
   }
@@ -840,7 +848,7 @@ export class Coordinator implements AgentToolHost {
     if (!project) throw new Error('This task\u2019s project no longer exists. Remove the project from this task before running it.');
     if (project.location) throw new Error(`${project.name} is on another computer. Project execution runs local projects only.`);
     if (session.trustedProjectId && session.trustedProjectId !== project.id) throw new Error('This task is bound to a different trusted project. Finish or rebind that work first.');
-    if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`Trust the ${project.name} folder first, from the project's Folder access.`);
+    if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`This task works in a project whose folder is no longer trusted. Trust the ${project.name} folder again, or remove the project from this task.`);
     session.trustedProjectId = project.id;
     if (bot.permissions !== 'read-only' && isolatesAgentTasks(project) && session.workspaceMode !== 'worktree') {
       if (!(await projectLocation(project.path)).repositoryRoot) throw new Error(`${project.name} isn't a Git repository, so it can't have isolated worktrees. Use the shared folder instead.`);
@@ -848,7 +856,6 @@ export class Coordinator implements AgentToolHost {
       if (activeSession(bot) !== session || session.projectId !== project.id) throw new Error('The task changed while its project was being prepared. Send the message again.');
       session.workspaceMode = 'worktree';
     }
-    this.projects.touch(project.id);
   }
 
   /**
@@ -870,29 +877,65 @@ export class Coordinator implements AgentToolHost {
     }
   }
 
-  /** Waits for the repository writer lease, then takes it. Readers never wait. */
+  /**
+   * The areas this task claims while writing: its declared claims, else path-like areas from
+   * its contract/ticket interfaces, else the whole project. Only worktree tasks may claim
+   * less than the whole project; shared-folder tasks always claim everything.
+   */
+  private taskClaimAreas(bot: Bot, session: TaskSession): string[] {
+    if (session.workspaceMode !== 'worktree') return [];
+    if (session.claims?.length) return session.claims;
+    const ticket = session.contract?.ticketId ? this.tickets.find(session.contract.ticketId) : undefined;
+    return claimAreasFromText(session.contract?.interfaces ?? ticket?.interfaces);
+  }
+
+  /** Waits for the task's area claim, then takes it atomically. Readers never wait. */
   private async waitForProjectWriter(bot: Bot, session: TaskSession, project: Project): Promise<string> {
     const resourceKey = session.workspace?.resourceKey ?? (await projectLocation(project.path)).resourceKey;
-    const claim = { projectId: project.id, resourceKey, botId: bot.id, sessionId: session.id };
+    const claim = { projectId: project.id, resourceKey, botId: bot.id, sessionId: session.id, areas: this.taskClaimAreas(bot, session) };
     let announced = false;
     while (!leaseAvailable(this.state, claim)) {
       // A holder with no live run in this process gave up without releasing (pre-run failure);
       // its lease is orphaned after a grace period, while its worktree is always kept.
-      const held = this.state.projectLeases?.[resourceKey];
-      if (held && held.botId !== bot.id && !this.runs.has(held.botId) && Date.now() - held.acquiredAt > 30_000) delete this.state.projectLeases![resourceKey];
+      const held = Object.values(this.state.projectLeases ?? {}).find(l => l.resourceKey === resourceKey && l.botId !== bot.id);
+      if (held && !this.runs.has(held.botId) && Date.now() - held.acquiredAt > 30_000) delete this.state.projectLeases![held.key];
       reconcileProjectLeases(this.state);
       if (leaseAvailable(this.state, claim)) break;
       if (!announced) {
-        const held = this.state.projectLeases?.[resourceKey];
+        const held = Object.values(this.state.projectLeases ?? {}).find(l => l.resourceKey === resourceKey && l.botId !== bot.id);
         const holder = held && this.state.bots.find(b => b.id === held.botId);
-        this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', createdAt: Date.now(), text: `Waiting for ${holder?.name ?? 'another agent'} to finish writing in ${project.name}; this task runs next.` });
+        this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', createdAt: Date.now(), text: `Waiting for ${holder?.name ?? 'another agent'} to finish writing in ${held?.areas?.join(', ') || project.name}; this task runs when its claimed areas are free.` });
         announced = true;
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    acquireProjectLease(this.state, claim);
+    const lease = acquireProjectLease(this.state, claim);
     saveState(this.state, true);
-    return resourceKey;
+    return lease.key;
+  }
+
+  /**
+   * The claim_areas tool: the running task declares the project areas it will write.
+   * Atomic: it fails, changing nothing, when another live task already claims an overlap.
+   * Claims are logical ownership, not a filesystem lock.
+   */
+  claimAreas(agentId: string, areas: string[]): string {
+    const bot = this.bot(agentId);
+    const run = this.runs.get(agentId);
+    if (!run || run.abort.signal.aborted || run.taskSessionId !== bot.activeSessionId) throw new Error('An active run is required.');
+    const session = activeSession(bot);
+    if (!session.projectId) throw new Error('This task is not working in a project. Bind it to a project first.');
+    if (session.workspaceMode !== 'worktree') throw new Error('Only worktree tasks can claim areas; this task shares the project folder, so it claims the whole project.');
+    const normalized = normalizeClaimAreas(areas);
+    if (!normalized.length) throw new Error('Name at least one project-relative area, such as "src/auth".');
+    if (run.projectLeaseKey) {
+      const project = this.state.projects.find(p => p.id === session.projectId)!;
+      // Re-claim under this run's own key: excluded from its own conflict check, so this is atomic.
+      acquireProjectLease(this.state, { projectId: project.id, resourceKey: session.workspace?.resourceKey ?? '', botId: bot.id, sessionId: session.id, areas: normalized });
+    }
+    session.claims = normalized;
+    this.putBot(bot); saveState(this.state, true);
+    return `Claimed ${normalized.join(', ')} for this task. Other tasks work in parallel outside those areas; a task claiming an overlap waits. Claims are logical ownership, not a filesystem lock: stay inside them, and call claim_areas again before editing anywhere else.`;
   }
 
   /** Creates (or re-validates) the active task's worktree before a run. Read-only agents read the shared checkout instead. */
@@ -1468,7 +1511,7 @@ export class Coordinator implements AgentToolHost {
     const isolate = !carryContext && !!bound && bot.permissions !== 'read-only' && isolatesAgentTasks(bound);
     const session: TaskSession = { id: randomUUID(), title: carryContext ? previous.title : 'New task', createdAt: Date.now(),
       parentId: carryContext ? previous.id : undefined, configuration: configuration(bot, this.state), checkpoint,
-      projectId: previous.projectId, trustedProjectId: previous.trustedProjectId, workspaceMode: isolate ? 'worktree' : previous.workspaceMode, workspace: carryContext ? previous.workspace : undefined,
+      projectId: previous.projectId, trustedProjectId: previous.trustedProjectId, workspaceMode: isolate ? 'worktree' : previous.workspaceMode, workspace: carryContext ? previous.workspace : undefined, claims: carryContext ? previous.claims : undefined,
       // A continuation is the same work: ownership and the report owed to the delegating agent carry over.
       ...(carryContext && previous.contract ? { contract: structuredClone(previous.contract) } : {}),
       ...(movedPlan ? { plan: movedPlan } : {}),
@@ -3059,6 +3102,7 @@ export class Coordinator implements AgentToolHost {
     // project's ticket still runs as ordinary work with the folder named in its brief.
     const ticketProject = ticket.projectId ? this.state.projects.find(p => p.id === ticket.projectId) : undefined;
     if (ticketProject && !ticketProject.location && validProjectFolderTrust(ticketProject, ticketProject.folderTrust)) session.projectId = ticketProject.id;
+    if (session.projectId === ticketProject?.id) { const areas = claimAreasFromText(ticket.interfaces); if (areas.length) session.claims = areas; }
     session.contract = this.ticketContract(ticket, bot.id, session.contract);
     this.putBot(bot);
   }
@@ -3098,11 +3142,13 @@ export class Coordinator implements AgentToolHost {
     const user = this.state.settings.userName || 'the user';
     const into = project?.integrationBranch ?? 'the recorded integration branch';
     const isolated = worktree && project ? `This task works in its own Git worktree of ${project.name}: ${worktree.executionPath}, on branch ${worktree.branch}, started from commit ${worktree.baseCommit!.slice(0, 7)}. That branch is a separate checkout. Make every change there, not in the shared checkout ${project.folderTrust!.root} (you may read it). Test your changes, then commit them on ${worktree.branch}. Relay merges that branch into ${into} after review; it does not push. Never push, merge or switch branches. ${user} reviews before that merge. Dependencies such as node_modules are not copied into the worktree; install them there before building or testing.` : '';
-    if (bot.permissions !== 'auto') return [isolated, project
+    const session = activeSession(bot);
+    const claims = worktree && project && session.projectId ? `This task claims ${this.taskClaimAreas(bot, session).join(', ') || 'the whole project'} in ${project.name}. Other tasks may work in parallel outside claimed areas. Claims are logical ownership, not a filesystem lock: stay inside yours, and call claim_areas before editing anywhere else.` : '';
+    if (bot.permissions !== 'auto') return [isolated, claims, project
       ? `For this task, you may read files in the trusted project ${project.name} folder ${project.folderTrust!.root} without asking. Relay handles approval for edits and commands; read-only stays read-only. Trust is checked live and may be revoked.`
       : ''].filter(Boolean).join(' ');
     const [own, ...extra] = this.writableFolders(bot);
-    return [isolated, `Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${user}.`,
+    return [isolated, claims, `Your working folder is ${own}${extra.length ? `; for this task you may also change files in ${extra.join(', ')}` : ''}. You can change files there without asking ${user}.`,
       'When a task\'s files are somewhere else (for example a repository the user or another agent names), call the Relay tool use_folder with that folder before you edit anything, so the user approves it once instead of every change.'].filter(Boolean).join(' ');
   }
 

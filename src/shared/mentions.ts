@@ -60,3 +60,21 @@ export function mentionedAgents(text: string, agents: AgentRef[]): AgentRef[] {
   for (const s of mentionSegments(text, agents)) if (s.agent && !seen.has(s.agent.id)) seen.set(s.agent.id, s.agent);
   return [...seen.values()];
 }
+
+export type ProjectSegment = { text: string; project?: AgentRef };
+
+/**
+ * Splits text into plain runs and `@Name` project mentions. Project and agent names share
+ * one namespace in Relay (neither may reuse the other's name), so the same resolution
+ * rules apply; run this on text with agent mentions already resolved.
+ */
+export function projectMentionSegments(text: string, projects: AgentRef[]): ProjectSegment[] {
+  return mentionSegments(text, projects).map(s => s.agent ? { text: s.text, project: s.agent } : { text: s.text });
+}
+
+/** Distinct projects mentioned in text, in order of first mention. */
+export function mentionedProjects(text: string, projects: AgentRef[]): AgentRef[] {
+  const seen = new Map<string, AgentRef>();
+  for (const s of projectMentionSegments(text, projects)) if (s.project && !seen.has(s.project.id)) seen.set(s.project.id, s.project);
+  return [...seen.values()];
+}

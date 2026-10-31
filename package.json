@@ -32,6 +32,7 @@
     "test:worktree": "node scripts/test-worktree.mjs && node scripts/test-worktree-ui.mjs",
     "test:projects": "node scripts/test-projects.mjs",
     "test:project-execution": "node scripts/test-project-execution.mjs",
+    "test:project-mentions": "node scripts/test-project-mentions.mjs",
     "test:tickets": "node scripts/test-tickets.mjs && node scripts/test-ticket-permissions.mjs",
     "test:tickets-ui": "node scripts/test-tickets-ui.mjs",
     "test:paths": "node scripts/test-paths.mjs",

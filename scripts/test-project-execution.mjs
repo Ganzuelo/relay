@@ -52,19 +52,30 @@ const capture = async b => { const before = globalThis.__captured.length; await 
 const poll = async (fn, timeout = 5000) => { const end = Date.now() + timeout; while (Date.now() < end) { if (fn()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('Timed out waiting'); };
 
 try {
-  // Lease primitives: one writer per repository, release, orphan reconciliation.
-  const state = { bots: [{ id: 'b1', sessions: [{ id: 's1' }] }], projectLeases: {} };
-  const first = leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b1', sessionId: 's1', now: 1000 });
+  // Claim primitives: area normalization/parsing, atomic overlap, release, orphan reconciliation.
+  assert.deepEqual(leases.normalizeClaimAreas(['src\\auth\\', '/docs/', 'src/auth']), ['src/auth', 'docs']);
+  assert.throws(() => leases.normalizeClaimAreas(['../outside']), /inside the project/);
+  assert.throws(() => leases.normalizeClaimAreas(['C:\\outside']), /inside the project/);
+  assert.deepEqual(leases.claimAreasFromText('src/auth, docs/login.md; the API design'), ['src/auth', 'docs/login.md']);
+  assert.equal(leases.areasOverlap([], ['src']), true, 'a root claim overlaps everything');
+  assert.equal(leases.areasOverlap(['src'], ['src/auth']), true);
+  assert.equal(leases.areasOverlap(['src/auth'], ['src/other']), false);
+  const state = { bots: [{ id: 'b1', sessions: [{ id: 's1' }] }, { id: 'b2', sessions: [{ id: 's2' }] }, { id: 'b3', sessions: [{ id: 's3' }] }], projectLeases: {} };
+  const first = leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b1', sessionId: 's1', now: 1000, areas: ['src/auth'] });
   assert.equal(first.resourceKey, 'repo-key');
-  assert.throws(() => leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b2', sessionId: 's2', now: 1001 }), /already writing/);
-  assert.equal(leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b1', sessionId: 's1', now: 1002 }).botId, 'b1', 'the holder can renew');
-  leases.releaseProjectLease(state, 'repo-key', 'b2', 's2');
-  assert.ok(state.projectLeases['repo-key'], 'only the holder releases');
-  leases.releaseProjectLease(state, 'repo-key', 'b1', 's1');
-  assert.equal(state.projectLeases['repo-key'], undefined);
-  state.projectLeases['repo-key'] = { projectId: project.id, resourceKey: 'repo-key', botId: 'gone', sessionId: 'nope', acquiredAt: 1, expiresAt: 2 };
+  assert.equal(first.key, leases.leaseKey('repo-key', 's1'));
+  const parallel = leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b2', sessionId: 's2', now: 1001, areas: ['docs'] });
+  assert.ok(parallel, 'disjoint areas claim atomically in parallel');
+  assert.throws(() => leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b3', sessionId: 's3', now: 1001, areas: ['src'] }), /already writing in src/);
+  assert.equal(leases.acquireProjectLease(state, { projectId: project.id, resourceKey: 'repo-key', botId: 'b1', sessionId: 's1', now: 1002, areas: ['src/auth'] }).botId, 'b1', 'the holder can renew');
+  leases.releaseProjectLease(state, parallel.key, 'b1', 's1');
+  assert.ok(state.projectLeases[parallel.key], 'only the holder releases');
+  leases.releaseProjectLease(state, first.key, 'b1', 's1');
+  leases.releaseProjectLease(state, parallel.key, 'b2', 's2');
+  assert.deepEqual(state.projectLeases, {});
+  state.projectLeases.stale = { key: 'stale', projectId: project.id, resourceKey: 'repo-key', botId: 'gone', sessionId: 'nope', acquiredAt: 1, expiresAt: 2 };
   leases.reconcileProjectLeases(state, 5000);
-  assert.deepEqual(state.projectLeases, {}, 'expired/missing-holder leases are reconciled away');
+  assert.deepEqual(state.projectLeases, {}, 'expired/missing-holder claims are reconciled away');
 
   // Start task: a fresh project task for an agent, bound for project scheduling and folder trust.
   const auto = agent('Builder', 'auto');
@@ -100,6 +111,29 @@ try {
   await p1; await p2;
   assert.equal(globalThis.__captured.length, heldBefore + 2, 'second writer runs after the first finishes');
   assert.ok(!Object.values(c.state.projectLeases ?? {}).length, 'all leases released');
+  // Area claims: disjoint worktree writers run in parallel; an overlapping claim waits.
+  const claimA = agent('ClaimA', 'auto');
+  await c.startProjectTask(project.id, claimA.id, ['src/auth']);
+  const claimB = agent('ClaimB', 'auto');
+  await c.startProjectTask(project.id, claimB.id, ['docs']);
+  const claimC = agent('ClaimC', 'auto');
+  await c.startProjectTask(project.id, claimC.id, ['src']);
+  let releaseClaimHold;
+  globalThis.__hold = new Promise(resolve => { releaseClaimHold = resolve; });
+  const claimBefore = globalThis.__captured.length;
+  const ca = c.execute(claimA.id, 'claim a', { initiation: 'user' });
+  await poll(() => globalThis.__captured.length === claimBefore + 1);
+  const cb = c.execute(claimB.id, 'claim b', { initiation: 'user' });
+  await poll(() => globalThis.__captured.length === claimBefore + 2);
+  assert.equal(Object.values(c.state.projectLeases ?? {}).length, 2, 'disjoint claims run in parallel');
+  const cc = c.execute(claimC.id, 'claim c', { initiation: 'user' });
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(globalThis.__captured.length, claimBefore + 2, 'an overlapping claim waits');
+  globalThis.__hold = null; releaseClaimHold();
+  await ca; await cb; await cc;
+  assert.equal(globalThis.__captured.length, claimBefore + 3, 'the waiting claim runs once the overlap clears');
+  assert.ok(!Object.values(c.state.projectLeases ?? {}).length, 'all claims released');
+  assert.deepEqual(task(claimA).claims, ['src/auth'], 'claims stay on the task for the next run');
 
   // Ticket tasks bind to their project and execute in a worktree.
   const worker = agent('Worker', 'auto');
@@ -111,6 +145,22 @@ try {
   assert.equal(ticketTask.projectId, project.id);
   assert.equal(ticketTask.workspace.mode, 'git-worktree');
 
+  // Composer binding (@project / Work in): setTaskProject binds scheduling, not just trust.
+  const bound = agent('Bound', 'auto');
+  c.startTask(bound.id, false); // sync the fresh session with the permissions set above
+  await c.setTaskProject(bound.id, project.id);
+  assert.equal(task(bound).projectId, project.id, 'binding a task to a project schedules it in that project');
+  const boundCtx = await capture(bound);
+  assert.equal(boundCtx.bot.cwd, task(bound).workspace.executionPath, 'a composer-bound task runs in its worktree');
+  c.runs.set(bound.id, { id: 'fake', taskSessionId: task(bound).id, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(), uiDrafts: [], notifications: 0, memoryWrites: 0, sends: 0, mentioned: new Set() });
+  assert.match(c.claimAreas(bound.id, ['src/api']), /Claimed src\/api/);
+  assert.deepEqual(task(bound).claims, ['src/api'], 'claim_areas records the areas on the task');
+  assert.throws(() => c.claimAreas(bound.id, ['../outside']), /inside the project/);
+  c.runs.delete(bound.id);
+  await c.discardTaskWorkspace(bound.id); // a task with a worktree must merge or discard before unbinding
+  await c.setTaskProject(bound.id, null);
+  assert.equal(task(bound).projectId, undefined, 'unbinding clears project scheduling');
+  assert.equal(task(bound).claims, undefined, 'unbinding clears claims');
   // Boundary: a tampered workspace outside Relay's store fails closed.
   const rogue = agent('Rogue', 'auto');
   await c.startProjectTask(project.id, rogue.id);

@@ -287,6 +287,8 @@ export interface TaskSession {
   trustedProjectId?: string;
   /** 'worktree': the task works in its own Git worktree of the trusted project (created on its first run) instead of the shared checkout. Absent means the shared checkout, unless the project isolates coding tasks. */
   workspaceMode?: 'worktree';
+  /** Project-relative areas this task claims while writing (logical ownership). Absent: the whole project. */
+  claims?: string[];
   workspace?: ProjectWorkspace;
   /** Folders outside the working folder that the user let the agent change for this task (Auto doesn't ask there). */
   folders?: string[];
@@ -931,10 +933,14 @@ export interface RelayNotification {
 
 /** One writing task per repository at a time. Keyed by the workspace resourceKey in AppState.projectLeases. */
 export interface ProjectWriterLease {
+  /** Record key in AppState.projectLeases: one entry per claiming task, not per repository. */
+  key: string;
   projectId: string;
   resourceKey: string;
   botId: string;
   sessionId: string;
+  /** Project-relative areas claimed; absent means the whole project (exclusive). Logical ownership, not a filesystem lock. */
+  areas?: string[];
   acquiredAt: number;
   expiresAt: number;
 }
@@ -1071,7 +1077,7 @@ export interface RelayApi {
   resetSession(botId: string): Promise<void>;
   startTask(botId: string, carryContext: boolean): Promise<void>;
   /** User-only: start a fresh task for an agent in a trusted local project (project execution). */
-  startProjectTask(projectId: string, botId: string): Promise<{ sessionId: string }>;
+  startProjectTask(projectId: string, botId: string, areas?: string[]): Promise<{ sessionId: string }>;
   /** User-only: binds the agent's current task to a trusted local project, or clears the binding with null. */
   setTaskProject(botId: string, projectId: string | null, mode?: 'shared' | 'worktree'): Promise<void>;
   taskWorkspaceChanges(botId: string): Promise<TaskWorkspaceChanges>;

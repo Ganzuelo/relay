@@ -43,7 +43,11 @@ export interface AgentToolHost {
   handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string;
     deliverable?: string; scope?: string; retained?: string; interfaces?: string; acceptance?: string; ticket?: string }, signal?: AbortSignal): Promise<string>;
   setTaskContract?(agentId: string, p: { deliverable?: string; scope?: string; interfaces?: string; acceptance?: string; exception?: string; ticket?: string }): string;
+  claimAreas?(agentId: string, areas: string[]): string;
   notifyUser(agentId: string, message: string): string;
+  /** Routed image generation (see shared/capabilities): explicit provider, native, direct, else ask. */
+  generateImage?(agentId: string, p: { prompt: string; provider?: string; approvedRouteId?: string }): Promise<string>;
+  waitForUser?(agentId: string, reason: string): string;
   useFolder(agentId: string, folder: string, reason: string): Promise<string>;
   listProjectTodos?(agentId: string, project?: string): string;
   manageProjectTodo?(agentId: string, p: { project: string; action: 'add' | 'update' | 'remove'; id?: string; title?: string; notes?: string; status?: TicketStatus; assignee?: string | null; dispatch?: boolean }): string;
@@ -167,7 +171,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       annotations: { readOnlyHint: true },
     }, async () => text(JSON.stringify(agents.listAgents(agentId))));
     server.registerTool('send_message', {
-      description: 'Send a message to another agent on your Relay team. It is one-way: the call returns right away, the other agent reads it in its own turn, and any reply arrives in your chat later as a new message, so finish your turn instead of waiting. Your own text always goes to the user, never to other agents; this tool is the only way to reach them. Write as yourself, addressing that agent as "you", and include the context they need: they can\'t see your chat. Routine contact within trusted authorized task scope needs no contact approval when enabled in Settings. Otherwise new contacts require approval unless mentioned, replying in the current task, or permitted by role. Contact grants no folders, connectors or execution permissions.',
+      description: 'Send a message to another agent on your Relay team. It is one-way: the call returns right away, the other agent reads it in its own turn, and any reply arrives in your chat later as a new message, so finish your turn instead of waiting. When you are the primary agent and this is work you will combine, Relay holds those replies and resumes you once they are all in, or when the wait expires. Your own text always goes to the user, never to other agents; this tool is the only way to reach them. Write as yourself, addressing that agent as "you", and include the context they need: they can\'t see your chat. Routine contact within trusted authorized task scope needs no contact approval when enabled in Settings. Otherwise new contacts require approval unless mentioned, replying in the current task, or permitted by role. Contact grants no folders, connectors or execution permissions.',
       inputSchema: {
         agent: z.string().describe('Agent name (without @) or id from list_agents'),
         message: z.string().describe('The message, written as yourself and addressed to them as "you"'),
@@ -225,10 +229,26 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
         },
       }, async p => { try { return text(agents.setTaskContract!(agentId, p)); } catch (e) { return fail(e); } });
     }
+    if (agents.claimAreas) server.registerTool('claim_areas', {
+      description: 'Claim the project areas this task will write (project-relative paths such as "src/auth"). Other tasks work in parallel outside claimed areas; a task claiming an overlap waits. Claims are logical ownership, not a filesystem lock: stay inside yours and call this before editing anywhere else. Fails, changing nothing, when another live task already claims an overlap.',
+      inputSchema: { areas: z.array(z.string().min(1).max(200)).min(1).max(20).describe('Project-relative folders or files this task will write') },
+    }, async p => { try { return text(agents.claimAreas!(agentId, p.areas)); } catch (e) { return fail(e); } });    if (agents.generateImage) server.registerTool('generate_image', {
+      description: 'Generate an image. This is the only image-generation tool: Relay routes it to the provider the user named, else your runtime native image generation, else a configured direct provider integration. If it answers needs_user_agreement or unavailable, explain the named service and ask the user; only after they agree call again with approvedRouteId. Never use list_app_tools/call_app_tool to generate images, and never retry a failed generation without the user asking.',
+      _meta: { 'anthropic/alwaysLoad': true },
+      inputSchema: {
+        prompt: z.string().describe('What to draw'),
+        provider: z.enum(['openai', 'anthropic', 'xai', 'muse']).optional().describe('Only when the user named a provider: openai for ChatGPT/OpenAI, anthropic for Claude, xai for Grok'),
+        approvedRouteId: z.string().optional().describe('A route id from a needs_user_agreement answer, after the user agreed to that fallback'),
+      },
+    }, async p => { try { return text(await agents.generateImage!(agentId, p)); } catch (e) { return fail(e); } });
     server.registerTool('notify_user', {
       description: "Ping the user in the Relay notification inbox, with a desktop alert when Relay is unfocused. Use it when the user (or an agent on their behalf) asks you to ping, alert or notify them, or when long work they're waiting on finishes. This is the only way to notify the user; don't use other notification tools.",
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
+    if (agents.waitForUser) server.registerTool('wait_for_user', {
+      description: 'While a coordination plan is open, tell Relay you are blocked on the user and should not be resumed until they reply. Use this instead of a status update when other agents are still out and you need a decision. A reason is required.',
+      inputSchema: { reason: z.string().describe('What you need from the user before the plan can continue') },
+    }, async ({ reason }) => { try { return text(agents.waitForUser!(agentId, reason)); } catch (e) { return fail(e); } });
     if (agents.listTickets && agents.manageTicket) {
       server.registerTool('list_tickets', {
         description: "List Relay tickets (stories, bugs, tasks and spikes with keys like REL-12): key, project, type, title, status, priority, labels, assignee and notes. Status inbox means the user hasn't triaged it yet. youManage says whether you keep the tickets.",

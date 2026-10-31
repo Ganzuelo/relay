@@ -832,7 +832,7 @@ export function ProjectPage({ state, project, folderMissing, onOpenTask, onOpenA
                     <BotAvatar bot={task.bot} messages={state.messages[task.bot.id]} size={24} />
                     <span className="settings-row__stack project-page__task-text">
                       <span className="project-task__title">{task.session.title}</span>
-                      <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}</span>
+                      <span className="text-secondary">{task.bot.name} · {task.status ? STATUS_TEXT[task.status] : 'Finished'}{(() => { const claim = Object.values(state.projectLeases ?? {}).find(l => l.sessionId === task.session.id); return claim ? ` · Writing in ${claim.areas?.join(', ') || 'the whole project'}` : ''; })()}</span>
                     </span>
                     {task.status && <span className={'status-dot is-' + task.status} />}
                   </button>
