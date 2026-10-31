@@ -106,7 +106,7 @@ The service prepares workspaces only. Writer scheduling lives in the coordinator
 Next stages:
 
 1. Writer leases, stop/restart reconciliation and adapter boundary verification. **Done** (`npm run test:project-execution`): leases serialize writers per repository, startup reconciles orphaned leases, and the coordinator verifies the execution boundary before delivery; cwd alone is still not treated as isolation.
-2. Structured project/task delegation, live activity and atomic area claims. **Claims and live activity done** (`npm run test:project-execution`); structured project/task delegation remains.
+2. Structured project/task delegation, live activity and atomic area claims. **Done**: an agent on a project task can `delegate_task` to split off a structured subtask (deliverable, scope, interfaces, acceptance, claimed areas) for another agent. The delegator keeps its own task and worktree; the recipient gets a parallel subtask in the same project with its own worktree and claims, a contract linked to the delegating task (`fromSessionId`, shown by `list_work`), and supervision through `report_work`/`review_work`. Folder access is not inherited by subtasks. There is no user-facing delegate dialog yet; users delegate through tickets and Start task.
 3. Grouped agent/project `@` mentions and instruction-file policy enforcement. **`@` mentions done**: one composer menu lists Agents and Projects (project and agent names share one namespace), picking a project inserts `@Name`, and sending binds the task to that project first (see [agent-mentions.md](agent-mentions.md)). Instruction-file policy enforcement remains.
 4. One integration owner per repository, reviewed merges, conflicts and retained-workspace recovery.
 

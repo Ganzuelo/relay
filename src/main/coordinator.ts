@@ -114,6 +114,7 @@ const MEMORY_INSTRUCTIONS = [
 const DELEGATION_INSTRUCTIONS = (user: string) => [
   `Everything you write goes to ${user}; other agents only see what you send them with send_message. Messages are one-way: after sending, tell ${user} who you asked and finish your turn. Replies arrive later as new messages and start a new turn for you. When ${user} asks you to give work to another agent, or the work belongs to that agent, use handoff_task: the receiving agent then owns it, works on it with ${user} in its own chat, and sends you a short report when it is done.`,
   "In a handoff, write what you know that the receiving agent doesn't (the request, constraints, decisions); don't restate its own findings back to it.",
+  "To split project work in parallel, use delegate_task instead: the other agent gets a structured subtask of your project task (own worktree, own claimed areas, deliverable, scope, interfaces, acceptance) and you supervise it with list_work, report_work and review_work. You keep your own task and worktree. Give each subtask disjoint areas so the subtasks can run at the same time.",
 ].join(' ');
 /** Tool names whose detail is a file path (Claude Code file tools, Codex file changes). Commands and tool arguments aren't. */
 const FILE_TOOL = /^(Read|Edit|Write|MultiEdit|NotebookEdit|Edited files|create_file|edit_file|write_file)$/i;
@@ -2284,7 +2285,7 @@ export class Coordinator implements AgentToolHost {
       const c = session.contract;
       if (!c?.progress || (c.ownerId !== agentId && c.coordinatorId !== agentId)) return [];
       if (c.ticketId && !this.agentTickets().some(t => t.id === c.ticketId)) return [];
-      return [{ owner: owner.name, ownerId: owner.id, sessionId: session.id, deliverable: c.deliverable, acceptance: c.acceptance, ...c.progress }];
+      return [{ owner: owner.name, ownerId: owner.id, sessionId: session.id, deliverable: c.deliverable, acceptance: c.acceptance, ...(c.fromSessionId ? { fromSessionId: c.fromSessionId } : {}), ...c.progress }];
     }));
   }
 
@@ -3340,6 +3341,60 @@ export class Coordinator implements AgentToolHost {
   }
 
   /**
+   * The delegate_task tool: split a structured subtask off this project task for another agent.
+   * Unlike handoff_task, the delegator keeps its own task and worktree; the recipient gets a
+   * parallel subtask in the same project (its own worktree on first run, its own area claims),
+   * with a work contract the delegator supervises through report_work/review_work.
+   */
+  async delegateTask(fromId: string, p: HandoffRequest & { areas?: string[] }): Promise<string> {
+    const run = this.runs.get(fromId);
+    if (!run || run.abort.signal.aborted) throw new Error('Agents can only delegate tasks while working on a request.');
+    if (!this.collaboration.valid(run.collaboration)) throw new Error('Task collaboration authority is missing or revoked; ask for a fresh user turn.');
+    const from = this.bot(fromId);
+    const user = this.state.settings.userName || 'the user';
+    const fromSession = activeSession(from);
+    const projectId = fromSession.projectId ?? fromSession.trustedProjectId;
+    const project = projectId ? this.state.projects.find(x => x.id === projectId) : undefined;
+    if (!project) throw new Error('Delegate from a project task: bind this task to a project first (Start task, Work in a project, or a @project mention). To hand your own task over instead, use handoff_task.');
+    const to = this.findAgent(p.agent);
+    if (!to) throw new Error(`There's no agent named "${p.agent}". Call list_agents to see your team.`);
+    if (to.id === fromId) throw new Error("That's you. Choose another agent.");
+    if (run.sends >= MAX_PEER_SENDS) throw new Error('The shared message/handoff budget is exhausted.');
+    const objective = p.objective?.trim() || '';
+    if (!objective) throw new Error('Provide an objective for the delegation.');
+    const hop = (run.inbound?.hop ?? 0) + 1;
+    if (hop > MAX_PEER_HOPS) throw new Error(`You and other agents have exchanged ${MAX_PEER_HOPS} messages without ${user}. Tell them where things stand instead of delegating more.`);
+    const input = cleanContractInput({ deliverable: p.deliverable, scope: p.scope, interfaces: p.interfaces, acceptance: p.acceptance });
+    const claims = normalizeClaimAreas(p.areas);
+    const deliverable = input.deliverable ?? objective.slice(0, CONTRACT_FIELD_LIMIT);
+    const pending = this.handoffs.some(h => h.to === to.id && h.from.id === from.id && to.sessions?.find(s => s.id === h.sessionId)?.checkpoint.objective === objective.slice(0, 2000));
+    if (pending) throw new Error(`You already delegated "${objective.slice(0, 80)}" to ${to.name}; it's waiting for them. Don't delegate it twice.`);
+    const contract: WorkContract = {
+      deliverable, ownerId: to.id, coordinatorId: from.id,
+      scope: input.scope ?? objective.slice(0, CONTRACT_FIELD_LIMIT),
+      ...(input.interfaces ? { interfaces: input.interfaces } : {}),
+      ...(input.acceptance ? { acceptance: input.acceptance } : {}),
+      fromSessionId: fromSession.id, updatedAt: Date.now(),
+    };
+    const initiatedBy = run.mentioned.has(to.id) ? 'user'
+      : this.primaryId === fromId && this.state.settings.primaryDelegation !== false ? 'primary'
+      : this.isAllowedHandoffTarget(from, to) ? 'role'
+      : this.state.settings.taskCollaboration === 'authorized-task' && (this.primaryId !== fromId || this.state.settings.primaryDelegation !== false) && this.collaboration.valid(run.collaboration) ? 'task' : 'agent';
+    const { checkpoint, summaryText, promptText } = this.buildHandoffPayload(from, { objective, ...(p.message ? { message: p.message } : {}) }, contract, to);
+    if (initiatedBy === 'agent') {
+      await this.authorize(fromId, `${from.name} wants to delegate project work to ${to.name}`, summaryText);
+      if (this.runs.get(fromId) !== run || run.abort.signal.aborted || activeSession(from).id !== fromSession.id)
+        throw new Error('The task changed while approval was pending. Review the delegation again.');
+    }
+    run.sends++;
+    run.breakText?.();
+    const { session: targetSession, queued } = this.stageHandoffSession(from, to, checkpoint, promptText, run.id, initiatedBy, summaryText, hop, contract, { moveWorktree: false, inheritFolders: false });
+    const areas = claims.length ? claims : claimAreasFromText(input.interfaces);
+    if (areas.length) { targetSession.claims = areas; this.putBot(to); }
+    const assignment = contract.progress?.id ?? targetSession.id;
+    return `Delegated "${deliverable}" to ${to.name} as a subtask of your ${project.name} task (assignment ${assignment})${areas.length ? `, claiming ${areas.join(', ')}` : ''}. ${to.name} works on it in their own worktree and reports to you; review it with list_work and review_work.${queued ? ` ${to.name} is finishing another turn and will pick it up next.` : ''} You keep your own task and worktree.`;
+  }
+  /**
    * Checks a handoff's ownership and builds its contract, before anything is staged. Refuses: handing a task straight
    * back to the agent that handed it over (a loop), moving a ticket someone else owns, and handing over work the
    * recipient already has.
@@ -3506,11 +3561,12 @@ export class Coordinator implements AgentToolHost {
     summaryText: string,
     hop: number,
     contract?: WorkContract,
+    opts?: { moveWorktree?: boolean; inheritFolders?: boolean },
   ): { session: TaskSession; inheritedFolders: string[]; queued: boolean } {
     if (contract?.ticketId && !this.agentTickets().some(t => t.id === contract.ticketId)) throw new Error('This ticket board is private; share it before handing work to agents.');
     const fromSession = activeSession(from);
     const fromHistory = (this.state.messages[from.id] ?? []).filter(m => m.sessionId === fromSession.id);
-    const inheritedFolders = to.permissions === 'read-only' ? [] : this.inheritableFolders(from);
+    const inheritedFolders = opts?.inheritFolders === false || to.permissions === 'read-only' ? [] : this.inheritableFolders(from);
     const title = checkpoint.objective.replace(/\s+/g, ' ').slice(0, 70) || 'Handed-off task';
     const session: TaskSession = {
       id: randomUUID(),
@@ -3528,12 +3584,16 @@ export class Coordinator implements AgentToolHost {
     };
     if (contract) contract.progress = newProgress(randomUUID(), 'queued', contract.coordinatorId === from.id ? fromSession.id : this.state.bots.find(b => b.id === contract.coordinatorId)?.activeSessionId);
     // The recipient continues the same work, so the worktree (and its branch) moves with it.
-    if (session.workspaceMode === 'worktree' && fromSession.workspace?.mode === 'git-worktree' && !this.worktreeBusy.has(fromSession.id)) {
+    if (opts?.moveWorktree !== false && session.workspaceMode === 'worktree' && fromSession.workspace?.mode === 'git-worktree' && !this.worktreeBusy.has(fromSession.id)) {
       session.workspace = fromSession.workspace;
       delete fromSession.workspace;
       this.putBot(from);
     }
     to.sessions!.push(session);
+    // The fingerprint must describe the staged task (its project and workspace), not the
+    // recipient's current one, or delivery would drift into a continuation and lose its grant.
+    const previousActive = to.activeSessionId;
+    try { to.activeSessionId = session.id; session.configuration = configuration(to, this.state); } finally { to.activeSessionId = previousActive; }
     const isBusy = this.runs.has(to.id);
     // The handoff is an agent message whose card carries the checkpoint; the recipient's copy opens its new task.
     const handoff: HandoffInfo = { sessionId: session.id, checkpoint, ...(contract ? { contract } : {}), ...(inheritedFolders.length ? { folders: inheritedFolders } : {}), ...(isBusy ? { queued: true } : {}) };

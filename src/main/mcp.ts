@@ -43,6 +43,7 @@ export interface AgentToolHost {
   handoffTask?(agentId: string, p: { agent: string; objective: string; decisions?: string; files?: string; completed?: string; remaining?: string; message?: string;
     deliverable?: string; scope?: string; retained?: string; interfaces?: string; acceptance?: string; ticket?: string }, signal?: AbortSignal): Promise<string>;
   setTaskContract?(agentId: string, p: { deliverable?: string; scope?: string; interfaces?: string; acceptance?: string; exception?: string; ticket?: string }): string;
+  delegateTask?(agentId: string, p: { agent: string; objective: string; deliverable?: string; scope?: string; interfaces?: string; acceptance?: string; areas?: string[]; message?: string }): Promise<string>;
   claimAreas?(agentId: string, areas: string[]): string;
   notifyUser(agentId: string, message: string): string;
   /** Routed image generation (see shared/capabilities): explicit provider, native, direct, else ask. */
@@ -198,7 +199,21 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
         },
       }, async (p, extra) => { try { return text(await agents.handoffTask!(agentId, p, extra.signal)); } catch (e) { return fail(e); } });
     }
-    if (agents.listWork && agents.reportWork && agents.reviewWork) {
+    if (agents.delegateTask) {
+      server.registerTool('delegate_task', {
+        description: 'Delegate a structured subtask of your current project task to another agent. Unlike handoff_task you keep your own task and worktree; the other agent gets a parallel subtask in the same project with its own worktree, its own claimed areas and a work contract (deliverable, scope, interfaces, acceptance) that you supervise with list_work, report_work and review_work. Give parallel subtasks disjoint areas so they can run at the same time. Returns right away; their report arrives in your chat later.',
+        inputSchema: {
+          agent: z.string().describe('Agent name (without @) or id from list_agents'),
+          objective: z.string().describe('What the receiving agent needs to accomplish'),
+          deliverable: z.string().optional().describe('What the receiving agent becomes the responsible owner of (defaults to the objective)'),
+          scope: z.string().optional().describe("The work that is theirs, so it doesn't overlap with anyone else's"),
+          interfaces: z.string().optional().describe('Files, components, APIs or contracts they must use or respect; path-like entries also seed their claimed areas'),
+          acceptance: z.string().optional().describe('How the result will be checked: acceptance criteria and expected verification'),
+          areas: z.array(z.string().min(1).max(200)).max(20).optional().describe('Project-relative areas the subtask claims while writing, such as ["src/api"]'),
+          message: z.string().optional().describe('Additional context for the receiving agent, written as yourself and addressed to them as "you"'),
+        },
+      }, async p => { try { return text(await agents.delegateTask!(agentId, p)); } catch (e) { return fail(e); } });
+    }    if (agents.listWork && agents.reportWork && agents.reviewWork) {
       if (agents.acknowledgeReview) server.registerTool('acknowledge_review', {
         description: 'Acknowledge a specific submitted assignment/revision and explicitly wait on the user (waiting=true), or resume it after a relevant user answer (waiting=false). Inspect list_work for current ownerId, sessionId and revision. This pauses only unchanged-review reminders, never accepts the work. Unrelated user messages do not resume a wait.',
         inputSchema: { ownerId: z.string(), sessionId: z.string(), revision: z.number().int().nonnegative(), waiting: z.boolean(), reason: z.string() },

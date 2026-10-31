@@ -161,6 +161,41 @@ try {
   await c.setTaskProject(bound.id, null);
   assert.equal(task(bound).projectId, undefined, 'unbinding clears project scheduling');
   assert.equal(task(bound).claims, undefined, 'unbinding clears claims');
+  // Structured delegation: a project task splits off a parallel subtask (own worktree and
+  // claims, supervised by the delegator) without handing over the delegator's own task.
+  const boss = agent('Boss', 'auto');
+  await c.startProjectTask(project.id, boss.id);
+  await capture(boss);
+  const bossWorktree = task(boss).workspace.worktreePath;
+  const bee = agent('Bee', 'auto');
+  c.startTask(bee.id, false); // sync the fresh session with the permissions set above
+  const fakeRun = { id: 'boss-run', taskSessionId: task(boss).id, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(), uiDrafts: [], notifications: 0, memoryWrites: 0, sends: 0, mentioned: new Set(), collaboration: c.collaboration.root(boss, task(boss), c.writableFolders(boss)) };
+  c.runs.set(boss.id, fakeRun);
+  const delegated = await c.delegateTask(boss.id, { agent: 'Bee', objective: 'Build the API endpoints', deliverable: 'API endpoints', scope: 'REST handlers for login', interfaces: 'src/api, docs/api.md', acceptance: 'Endpoint tests pass', areas: ['src/api'] });
+  assert.match(delegated, /Delegated "API endpoints" to Bee/);
+  c.runs.delete(boss.id);
+  const sub = bee.sessions.find(s => s.contract?.deliverable === 'API endpoints');
+  assert.ok(sub, 'the recipient got a structured subtask');
+  assert.equal(sub.projectId, project.id);
+  assert.equal(sub.workspaceMode, 'worktree');
+  assert.equal(sub.workspace, undefined, 'the delegator keeps its worktree; the subtask gets its own on first run');
+  assert.equal(task(boss).workspace.worktreePath, bossWorktree, 'the delegator task is untouched');
+  assert.deepEqual(sub.claims, ['src/api']);
+  assert.equal(sub.contract.ownerId, bee.id);
+  assert.equal(sub.contract.coordinatorId, boss.id, 'the delegator supervises the subtask');
+  assert.equal(sub.contract.fromSessionId, task(boss).id, 'the subtask links back to the delegating task');
+  assert.equal(sub.contract.progress.state, 'queued');
+  await poll(() => globalThis.__captured.some(x => x.bot.id === bee.id), 8000);
+  assert.ok(sub.workspace?.worktreePath && sub.workspace.worktreePath !== bossWorktree, 'the subtask runs in its own worktree');
+  assert.equal(c.listWork(boss.id).find(w => w.sessionId === sub.id)?.fromSessionId, task(boss).id, 'list_work shows the delegation link');
+  // Delegation validates: no self-delegation, and only from a project task.
+  c.runs.set(boss.id, fakeRun);
+  await assert.rejects(c.delegateTask(boss.id, { agent: 'Boss', objective: 'Loop back' }), /That's you/);
+  c.runs.delete(boss.id);
+  const plain = agent('Plain', 'auto');
+  c.runs.set(plain.id, { ...fakeRun, id: 'plain-run', taskSessionId: task(plain).id, collaboration: c.collaboration.root(plain, task(plain), []) });
+  await assert.rejects(c.delegateTask(plain.id, { agent: 'Bee', objective: 'Nowhere' }), /project task/);
+  c.runs.delete(plain.id);
   // Boundary: a tampered workspace outside Relay's store fails closed.
   const rogue = agent('Rogue', 'auto');
   await c.startProjectTask(project.id, rogue.id);

@@ -22,7 +22,7 @@ Built 2026-10-13, modeled on Grok Bot 0.70.2.
 
 ### Handoffs
 
-`send_message` is for messages; giving another agent ownership of work is `handoff_task` (`DELEGATION_INSTRUCTIONS`, tool descriptions). The receiving agent owns the task and works on it with the user, so its turns stay visible. The request shows as "Task from ● X" with its checkpoint card, and `TaskSession.requestedBy` records the delegator. Messaging the delegator back needs no approval.
+`send_message` is for messages; giving another agent ownership of work is `handoff_task`, and splitting a project task into a parallel supervised subtask (keeping your own task and worktree) is `delegate_task` (`DELEGATION_INSTRUCTIONS`, tool descriptions). The receiving agent owns the task and works on it with the user, so its turns stay visible. The request shows as "Task from ● X" with its checkpoint card, and `TaskSession.requestedBy` records the delegator. Messaging the delegator back needs no approval.
 
 ### Legacy transcripts
 
