@@ -57,6 +57,7 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Rendering UI returned by MCP services (MCP Apps).
 
 ### Memory ([memory.md](memory.md))
+- [x] FTS5 session search: transcripts indexed in the memory database (backfilled from saved history), exposed to agents as `session_search` over their own conversations (2026-10-31, `npm run test:session-search`).
 - [ ] Embeddings for meaning-level recall if keyword search proves too literal.
 - [ ] Optional auto-extraction at task end (off by default; costs a model call).
 

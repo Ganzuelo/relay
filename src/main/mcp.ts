@@ -62,6 +62,7 @@ export interface MemoryToolHost {
   enabled(agentId: string): boolean;
   remember(agentId: string, p: { content: string; category?: MemoryCategory; about?: string[]; private?: boolean }): string;
   recall(agentId: string, p: { query?: string; about?: string; limit?: number }): string;
+  searchSessions?(agentId: string, p: { query?: string; mode?: string; sessionId?: string; limit?: number }): string;
   updateMemory(agentId: string, p: { id: number; content: string; reason: string }): string;
   forgetMemory(agentId: string, p: { id: number; reason: string }): string;
   rateMemory(agentId: string, p: { id: number; helpful: boolean }): string;
@@ -346,6 +347,16 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       },
       annotations: { readOnlyHint: true },
     }, async p => run(() => memory.recall(agentId, p)));
+    if (memory.searchSessions) server.registerTool('session_search', {
+      description: 'Search your own earlier Relay conversations (full-text over transcripts, ranked, with snippets). Modes: discover (default; needs query) finds matching conversations, read (needs session_id from discover/browse, optional query to jump to the first match) returns that transcript, browse lists your recent conversations. Use it when work may repeat something you discussed or fixed before: search first, then read the session. Only your own conversations are searchable.',
+      inputSchema: {
+        query: z.string().optional().describe('Words to search for, e.g. "login token refresh"'),
+        mode: z.enum(['discover', 'read', 'browse']).optional().describe('discover (default), read (one session transcript), or browse (recent sessions)'),
+        session_id: z.string().optional().describe('Session id from discover/browse, for mode read'),
+        limit: z.number().int().min(1).max(30).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    }, async p => run(() => memory.searchSessions!(agentId, { query: p.query, mode: p.mode, sessionId: p.session_id, limit: p.limit })));
     server.registerTool('update_memory', {
       description: 'Correct a memory that is outdated or wrong (by its #id). The user sees the change and can undo it. Memories the user wrote or pinned can only be changed by the user.',
       inputSchema: { id: z.number().int(), content: z.string().describe('The corrected statement'), reason: z.string().describe('What changed') },

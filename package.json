@@ -59,6 +59,7 @@
     "test:agents": "node scripts/test-agents.mjs",
     "test:commands": "node scripts/test-commands.mjs",
     "test:memory": "node scripts/test-memory.mjs && node scripts/test-memory-adapters.mjs",
+    "test:session-search": "node scripts/test-session-search.mjs",
     "test:models": "node scripts/test-models.mjs",
     "test:models-ui": "node scripts/test-models-ui.cjs"
   },

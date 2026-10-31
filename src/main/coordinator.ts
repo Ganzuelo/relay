@@ -643,6 +643,7 @@ export class Coordinator implements AgentToolHost {
       if (!facts.length) return p.about ? `No memories about "${p.about}".` : 'No matching memories.';
       return facts.map(f => Coordinator.describeFact(f, agentId)).join('\n');
     },
+    searchSessions: (agentId, p) => this.searchSessions(agentId, p),
     updateMemory: (agentId, p) => {
       const run = this.memoryRun(agentId);
       const before = this.agentEditable(agentId, p.id);
@@ -1141,7 +1142,79 @@ export class Coordinator implements AgentToolHost {
     }
     this.emit({ type: 'message', message: m });
     this.persist();
+    this.indexTranscript(m);
   }
+  private transcriptBackfilled = false;
+
+  /** Keeps the FTS5 transcript index current. The first message also backfills all saved history. Fail-open: search is an aid, never a reason to lose a message. */
+  private indexTranscript(m: Message) {
+    if (m.role !== 'user' && m.role !== 'assistant') return;
+    try {
+      const store = this.memory;
+      if (!this.transcriptBackfilled) {
+        this.transcriptBackfilled = true;
+        for (const list of Object.values(this.state.messages)) for (const x of list) this.indexOneTranscript(store, x);
+        return;
+      }
+      this.indexOneTranscript(store, m);
+    } catch { /* the index rebuilds from history on a later coordinator */ }
+  }
+
+  private indexOneTranscript(store: MemoryStore, m: Message) {
+    const bot = this.state.bots.find(b => b.id === m.botId);
+    const session = bot?.sessions?.find(s => s.id === m.sessionId);
+    store.indexTranscriptMessage({ id: m.id, botId: m.botId, botName: bot?.name, sessionId: m.sessionId ?? bot?.activeSessionId ?? '', sessionTitle: session?.title, role: m.role, text: m.text ?? '', createdAt: m.createdAt });
+  }
+
+  /**
+   * The session_search tool: full-text search over this agent's own earlier conversations.
+   * Modes: discover (ranked snippets grouped by session), read (one session transcript,
+   * around the first match when a query is given), browse (recent sessions).
+   */
+  searchSessions(agentId: string, input: { query?: string; mode?: string; sessionId?: string; limit?: number }): string {
+    const bot = this.bot(agentId);
+    const mode = input.mode ?? (input.sessionId ? 'read' : 'discover');
+    const when = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
+    try {
+      if (mode === 'browse') {
+        const sessions = this.memory.browseTranscriptSessions({ botId: bot.id, limit: input.limit ?? 10 });
+        if (!sessions.length) return 'No earlier conversations are indexed yet.';
+        return ['Your earlier conversations (most recent first):', ...sessions.map(s => `- "${s.sessionTitle ?? 'Untitled task'}" (${when(s.lastAt)}), ${s.messages} searchable messages, session ${s.sessionId}`),
+          'Use session_search with mode "read" and a session id to read one, or mode "discover" with a query to search.'].join('\n');
+      }
+      if (mode === 'read') {
+        if (!input.sessionId) throw new Error('Provide a session_id to read (find one with mode "discover" or "browse").');
+        const all = this.memory.readTranscriptSession(input.sessionId, { botId: bot.id });
+        if (!all.length) return 'No indexed messages in that session (it may belong to another agent, or predate transcript indexing).';
+        let start = 0;
+        if (input.query) {
+          const terms = input.query.toLowerCase().split(/\W+/).filter(t => t.length > 1);
+          const at = all.findIndex(m => terms.some(t => m.text.toLowerCase().includes(t)));
+          if (at >= 0) start = Math.max(0, at - 5);
+        }
+        const lines = all.slice(start, start + 40).map(m => `${m.role === 'user' ? 'User' : bot.name}: ${m.text.replace(/\s+/g, ' ').slice(0, 600)}`);
+        return [`Session transcript (${all.length} searchable messages)${input.query ? ', from the first match' : ''}:`, ...lines].join('\n');
+      }
+      const query = (input.query ?? '').trim();
+      if (!query) throw new Error('Provide a query to search, or use mode "browse" to list recent conversations.');
+      const hits = this.memory.searchTranscript(query, { botId: bot.id, limit: input.limit ?? 20 });
+      if (!hits.length) return `No earlier conversation of yours mentions "${query}".`;
+      const bySession = new Map<string, typeof hits>();
+      for (const h of hits) bySession.set(h.sessionId, [...(bySession.get(h.sessionId) ?? []), h]);
+      const lines: string[] = [`Matches for "${query}" in your earlier conversations:`];
+      for (const [sessionId, sessionHits] of [...bySession.entries()].slice(0, 8)) {
+        const first = sessionHits[0];
+        lines.push(`- "${first.sessionTitle ?? 'Untitled task'}" (${when(first.createdAt)}), ${sessionHits.length} match${sessionHits.length === 1 ? '' : 'es'}, session ${sessionId}`);
+        for (const h of sessionHits.slice(0, 3)) lines.push(`  ${h.role === 'user' ? 'User' : bot.name}: ${h.snippet}`);
+      }
+      lines.push('Use session_search with mode "read" and a session id to read the full conversation around a match.');
+      return lines.join('\n');
+    } catch (e) {
+      if (e instanceof Error && /Provide|session_id/.test(e.message)) throw e;
+      return 'Session search is unavailable right now (the transcript index could not be read).';
+    }
+  }
+
 
   /** Whether the agent's runtime connects to Relay's MCP server (send_message, handoff_task, notify_user...). */
   private hasRelayTools(bot: Bot): boolean {

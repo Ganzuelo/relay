@@ -1,3 +1,7 @@
+
+export interface TranscriptMessageInput { id: string; botId: string; botName?: string; sessionId: string; sessionTitle?: string; role: string; text: string; createdAt: number }
+export interface TranscriptHit { messageId: string; botId: string; botName?: string; sessionId: string; sessionTitle?: string; role: string; snippet: string; createdAt: number }
+export interface TranscriptSessionSummary { sessionId: string; sessionTitle?: string; botId: string; botName?: string; messages: number; lastAt: number }
 // Relay Memory: durable facts agents save and recall across chats, tasks and runtimes. One local SQLite file
 // (memory.db next to state.json) with full-text search, entity links and trust scores, modeled on Hermes Agent's
 // holographic provider minus its HRR vectors (bag-of-words HRR adds little over FTS5 with stemming).
@@ -37,6 +41,20 @@ CREATE TABLE IF NOT EXISTS fact_entities (
 );
 CREATE INDEX IF NOT EXISTS idx_facts_pinned ON facts(pinned);
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(content, entities, tokenize = 'porter unicode61');
+CREATE TABLE IF NOT EXISTS transcript_messages (
+  message_id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  bot_name TEXT,
+  session_id TEXT NOT NULL,
+  session_title TEXT,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transcript_session ON transcript_messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_transcript_bot ON transcript_messages(bot_id, created_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(text, tokenize = 'porter unicode61');
+
 `;
 
 /** Trust moves like Hermes: slow to earn, quicker to lose. Facts the user writes start fully trusted. */
@@ -96,6 +114,53 @@ export class MemoryStore {
   }
 
   close() { try { this.db.close(); } catch { /* already closed */ } }
+
+  // ---- Transcript search (FTS5 over conversation history) ----
+
+  /** Indexes one conversational message for session search. Only user/assistant text is searchable. */
+  indexTranscriptMessage(m: TranscriptMessageInput): void {
+    if ((m.role !== 'user' && m.role !== 'assistant') || !m.text?.trim()) return;
+    this.tx(() => {
+      const old = this.db.prepare('SELECT rowid FROM transcript_messages WHERE message_id = ?').get(m.id) as { rowid: number } | undefined;
+      if (old) this.db.prepare('DELETE FROM transcript_fts WHERE rowid = ?').run(old.rowid);
+      this.db.prepare(`INSERT OR REPLACE INTO transcript_messages(message_id, bot_id, bot_name, session_id, session_title, role, text, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(m.id, m.botId, m.botName ?? null, m.sessionId, m.sessionTitle ?? null, m.role, m.text, m.createdAt);
+      const row = this.db.prepare('SELECT rowid FROM transcript_messages WHERE message_id = ?').get(m.id) as { rowid: number };
+      this.db.prepare('INSERT INTO transcript_fts(rowid, text) VALUES (?, ?)').run(row.rowid, m.text);
+    });
+  }
+
+  /** Ranked full-text hits over indexed transcripts, newest-relevant first (FTS5 bm25). */
+  searchTranscript(query: string, opts: { botId?: string; limit?: number } = {}): TranscriptHit[] {
+    const match = ftsQuery(query ?? '');
+    if (!match) return [];
+    const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+    const rows = this.db.prepare(`SELECT t.message_id, t.bot_id, t.bot_name, t.session_id, t.session_title, t.role, t.created_at,
+        snippet(transcript_fts, 0, '', '', '…', 28) AS snippet
+      FROM transcript_fts JOIN transcript_messages t ON t.rowid = transcript_fts.rowid
+      WHERE transcript_fts MATCH ? ${opts.botId ? 'AND t.bot_id = ?' : ''}
+      ORDER BY bm25(transcript_fts) LIMIT ?`).all(...(opts.botId ? [match, opts.botId, limit] : [match, limit])) as Record<string, unknown>[];
+    return rows.map(r => ({ messageId: r.message_id as string, botId: r.bot_id as string, botName: (r.bot_name as string) ?? undefined,
+      sessionId: r.session_id as string, sessionTitle: (r.session_title as string) ?? undefined, role: r.role as string,
+      snippet: (r.snippet as string).replace(/\s+/g, ' ').trim(), createdAt: r.created_at as number }));
+  }
+
+  /** Every indexed message of one session, oldest first. */
+  readTranscriptSession(sessionId: string, opts: { botId?: string } = {}): { id: string; role: string; text: string; createdAt: number }[] {
+    const rows = this.db.prepare(`SELECT message_id, role, text, created_at FROM transcript_messages
+      WHERE session_id = ? ${opts.botId ? 'AND bot_id = ?' : ''} ORDER BY created_at, message_id`).all(...(opts.botId ? [sessionId, opts.botId] : [sessionId])) as Record<string, unknown>[];
+    return rows.map(r => ({ id: r.message_id as string, role: r.role as string, text: r.text as string, createdAt: r.created_at as number }));
+  }
+
+  /** Sessions with indexed history, most recently active first. */
+  browseTranscriptSessions(opts: { botId?: string; limit?: number } = {}): TranscriptSessionSummary[] {
+    const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+    const rows = this.db.prepare(`SELECT session_id, MAX(session_title) AS session_title, bot_id, MAX(bot_name) AS bot_name,
+        COUNT(*) AS messages, MAX(created_at) AS last_at FROM transcript_messages
+      ${opts.botId ? 'WHERE bot_id = ?' : ''} GROUP BY session_id, bot_id ORDER BY last_at DESC LIMIT ?`).all(...(opts.botId ? [opts.botId, limit] : [limit])) as Record<string, unknown>[];
+    return rows.map(r => ({ sessionId: r.session_id as string, sessionTitle: (r.session_title as string) ?? undefined, botId: r.bot_id as string,
+      botName: (r.bot_name as string) ?? undefined, messages: r.messages as number, lastAt: r.last_at as number }));
+  }
 
   private tx<T>(fn: () => T): T {
     this.db.exec('BEGIN');

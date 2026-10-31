@@ -72,6 +72,8 @@ and profiles (= Bots). The value is in the deltas below.
 - Hermes star/repo counters seen during research were unverified; claims that
   mattered were corroborated against raw docs and Relay source.
 - Since this analysis: writer leases, atomic area claims, structured delegation,
-  `@project` mentions, and AGENTS.md/CLAUDE.md policy enforcement shipped (see
-  [todo.md](todo.md)). Items 1 (session search) and 2 (shadow checkpoints) above
-  remain undone and are the next Hermes-derived candidates.
+  `@project` mentions, AGENTS.md/CLAUDE.md policy enforcement, and item 1 (FTS5
+  session search: transcript index in the memory database, backfilled from saved
+  history, exposed as the agent-owned `session_search` tool) shipped (see
+  [todo.md](todo.md)). Item 2 (shadow checkpoints) remains undone and is the next
+  Hermes-derived candidate.
