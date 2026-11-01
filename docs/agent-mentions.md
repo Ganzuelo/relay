@@ -38,7 +38,7 @@ Before 2026-10-26, agents talked through a blocking `message_agent` tool and rep
 - Avatar motion (`avatarMotion.ts`) eases between states from the pose on screen: per-oscillator running phases, profile/expression/gaze easing by elapsed time (same result at 30 and 60 fps), a calm attentive "checking" profile, and still poses under reduced motion (also applied live when the setting changes). Tests: `npm run test:motion`.
 - Exchange lines: muted until hovered (then a background, a brighter name and a sliding chevron, like the header pill); the status fades when it changes and pulses while the other agent works; the "Message from" line fades in when the reply arrives.
 - Reading position: each chat and task remembers where the reader was for the session (`readerPlaces` in `ChatView.tsx`) and returns there, or to the bottom if they were following along; the pair view doesn't disturb it.
-- Sidebar order: a run another agent asked for moves that agent up only when it finishes (not when it starts). While the pointer or keyboard focus is in the agent list, or a row menu or rename is open, activity doesn't reorder rows; the held order is released, with the existing slide, when the pointer leaves. Pinning still applies immediately.
+- Sidebar order: the most recently active unpinned agent is always on top. Any run start (including one another agent asked for) and any run finish moves that agent up. Only an open row menu or rename holds the order; it is released, with the existing slide, when the menu or rename closes. Pinning still applies immediately.
 
 ## Pinging the user
 

@@ -2188,9 +2188,8 @@ export class Coordinator implements AgentToolHost {
     if (historyNotice) this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Older messages are outside the task API history budget. The saved checkpoint and recent turns remain in context; the full transcript is kept here.', createdAt: Date.now(), runId });
     // A turn the user starts moves on from agents that never answered. A plan resume keeps whoever is still out.
     if (!incoming.length && !(opts.initiation === 'coordination' && session.plan?.outstanding.length)) delete bot.waitingOn;
-    // A run another agent's message started moves the agent in the sidebar only when it finishes, so several
-    // messages at once don't reorder the list twice each.
-    Object.assign(bot, { status: 'working', ...(incoming.length ? {} : { lastActivityAt: now }) });
+    // Any run start, including one another agent's message started, moves the agent to the top of the sidebar.
+    Object.assign(bot, { status: 'working', lastActivityAt: now });
     this.putBot(bot);
 
     let current: Message | undefined; // the assistant bubble currently receiving text

@@ -65,12 +65,10 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
   const [deleting, setDeleting] = useState<Bot | null>(null);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const [newProject, setNewProject] = useState(false);
-  // While the pointer or keyboard focus is in the list (or a row menu is open), activity doesn't reorder it, so
-  // the row about to be clicked stays put; pinning still applies at once. The held order is released on leave.
-  const [pointerIn, setPointerIn] = useState(false);
-  const [focusIn, setFocusIn] = useState(false);
+  // The most recently active agent is always on top. Only an open row menu or rename holds the order, so the row
+  // being acted on stays put; pinning still applies at once.
   const held = useRef<Map<string, number> | null>(null);
-  const holding = pointerIn || focusIn || !!menu || !!renaming;
+  const holding = !!menu || !!renaming;
   const byActivity = activityOrder(state.bots);
   if (!holding) held.current = null;
   else if (!held.current) held.current = byActivity;
@@ -154,10 +152,7 @@ export function Sidebar({ state, selectedId, onSelect, onSearch, onNewAgent, onS
         <SidebarSection name="Agents" storageKey="relay.sidebar.agents.collapsed" action={
           <button type="button" className="icon-button icon-button--ghost icon-button--small" aria-label="New agent" title="New agent" onClick={onNewAgent}><Icon name="plus" size={16} /></button>
         }>
-        <nav className="sidebar__group" aria-label="Agents" ref={listRef}
-          onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)}
-          // Only keyboard focus holds the order; a clicked row keeps focus after the click and shouldn't freeze it.
-          onFocus={e => setFocusIn((e.target as HTMLElement).matches(':focus-visible'))} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusIn(false); }}>
+        <nav className="sidebar__group" aria-label="Agents" ref={listRef}>
           {listBots.map(bot => {
             const avatar = (
               <span className="bot-row__avatar">
