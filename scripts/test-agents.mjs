@@ -147,6 +147,7 @@ await check('legacy peer runs stop at user/task boundaries; missing pair text is
   assert.deepEqual(pairHistory(missingText, a, b).map(m => m.text), ['Lost request', 'Lost reply'], 'canonical record missing text is repaired in the view without duplication');
 });
 
+globalThis.__coordinationHoldMs = 24 * 60 * 60 * 1000;
 const c = new Coordinator(); c.state.skillSources = []; c.state.settings.userName = 'Josh';
 // Exercise legacy contact-approval behavior explicitly; task collaboration cases select their policy below.
 c.updateSettings({ taskCollaboration: 'new-contact' });
@@ -424,7 +425,10 @@ try {
   await check('interaction phase: working, then waiting for the agents it messaged, then idle once they answer', async () => {
     let release; const blocked = new Promise(r => { release = r; });
     models.set(C.id, async ctx => { await blocked; await send(C.id, 'Ada', 'done'); });
-    models.set(A.id, async ctx => { if (!/sent you/.test(ctx.prompt)) await send(A.id, 'Cy', 'research please'); });
+    models.set(A.id, async ctx => {
+      if (ctx.prompt.startsWith('Relay coordination:')) return;
+      if (!/sent you/.test(ctx.prompt)) await send(A.id, 'Cy', 'research please');
+    });
     await c.sendPrompt(A.id, '@Cy research', [C.id]);
     const a = () => c.state.bots.find(b => b.id === A.id);
     await until(() => !idle(C.id));
@@ -433,6 +437,88 @@ try {
     assert.equal(agentPhase({ ...a(), status: 'working' }, c.state.bots).kind, 'working', 'its own work comes first');
     release(); await settle();
     assert.equal(agentPhase(a(), c.state.bots).kind, 'idle');
+  });
+
+  await check('primary coordination plan resumes once, when the set is in or the hold expires', async () => {
+    c.setPrimaryAgent(A.id);
+    c.startTask(A.id, false);
+    const plan = () => c.state.bots.find(b => b.id === A.id).sessions.find(s => s.plan)?.plan;
+    let releaseCy; const cyGate = new Promise(r => { releaseCy = r; });
+    const promptsA = [];
+    models.set(A.id, async ctx => {
+      promptsA.push(ctx.prompt);
+      if (ctx.prompt.startsWith('Relay coordination:')) {
+        ctx.emit({ type: 'text-delta', text: 'Bea and Cy are both done.' });
+        return;
+      }
+      const first = await send(A.id, 'Bea', 'Do the first half.');
+      await send(A.id, 'Cy', 'Do the second half.');
+      assert.match(textOf(first), /Relay resumes you when the replies you are combining are in/);
+      ctx.emit({ type: 'text-delta', text: 'I asked Bea and Cy.' });
+    });
+    models.set(B.id, async () => { await send(B.id, 'Ada', 'Bea half done.'); });
+    models.set(C.id, async () => { await cyGate; await send(C.id, 'Ada', 'Cy half done.'); });
+    await c.sendPrompt(A.id, 'Split the launch plan');
+    await until(() => peers(A.id, 'in').some(m => m.text === 'Bea half done.'));
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(promptsA.filter(p => p.startsWith('Relay coordination:')).length, 0, 'the first reply stays held');
+    assert.equal(plan().outstanding.length, 1);
+    assert.equal(plan().held.length, 1);
+    assert.equal(plan().goal, 'Split the launch plan');
+    releaseCy();
+    await until(() => promptsA.some(p => p.startsWith('Relay coordination:')));
+    await settle();
+    const wake = promptsA.filter(p => p.startsWith('Relay coordination:'));
+    assert.equal(wake.length, 1);
+    assert.match(wake[0], /Bea half done/);
+    assert.match(wake[0], /Cy half done/);
+    assert.match(wake[0], /Combine these results/);
+    assert.ok(msgs(A.id).some(m => m.role === 'assistant' && m.text === 'Bea and Cy are both done.'));
+    assert.ok(msgs(A.id).some(m => m.internal?.kind === 'coordination' && m.role === 'event'));
+    assert.equal(msgs(A.id).some(m => m.role === 'user' && /Relay coordination:/.test(m.text)), false);
+    assert.equal(plan(), undefined);
+
+    c.startTask(A.id, false);
+    const quiet = [];
+    models.set(A.id, async ctx => {
+      if (!ctx.prompt.startsWith('Relay coordination:')) { await send(A.id, 'Bea', 'Only Bea.'); return; }
+      quiet.push(ctx.prompt);
+      if (quiet.length === 1) return;
+      ctx.emit({ type: 'text-delta', text: 'Bea finished.' });
+    });
+    models.set(B.id, async () => { await send(B.id, 'Ada', 'Bea only done.'); });
+    await c.sendPrompt(A.id, 'Ask only Bea');
+    await until(() => quiet.length >= 2);
+    await settle();
+    assert.equal(quiet.length, 2, 'a silent resume runs once more');
+    assert.match(quiet[1], /You stopped before finishing this plan/);
+    assert.match(quiet[1], /Bea only done/);
+    assert.ok(msgs(A.id).some(m => m.role === 'assistant' && m.text === 'Bea finished.'));
+    assert.equal(plan(), undefined);
+
+    c.startTask(A.id, false);
+    const waitingSession = c.state.bots.find(b => b.id === A.id).activeSessionId;
+    let waited;
+    models.set(A.id, async ctx => {
+      if (!ctx.prompt.startsWith('Relay coordination:')) { await send(A.id, 'Bea', 'Need a decision.'); await send(A.id, 'Cy', 'Need a decision.'); return; }
+      waited = ctx.prompt;
+      await (await bridge(A.id)).callTool({ name: 'wait_for_user', arguments: { reason: 'Need Josh to pick a name' } });
+    });
+    models.set(B.id, async () => { await send(B.id, 'Ada', 'Bea is ready.'); });
+    models.set(C.id, async () => {});
+    await c.sendPrompt(A.id, 'Pick a launch name');
+    await until(() => peers(A.id, 'in').some(m => m.text === 'Bea is ready.'));
+    assert.equal(waited, undefined, 'a partial set does not resume the primary');
+    plan().holdUntil = 0;
+    c.releaseCoordination();
+    await until(() => !!waited);
+    await settle();
+    assert.match(waited, /Still outstanding: Cy/);
+    assert.match(waited, /Bea is ready/);
+    assert.ok(msgs(A.id).some(m => m.role === 'event' && m.text === 'Ada is waiting on you: Need Josh to pick a name'));
+    assert.equal(msgs(A.id).filter(m => m.sessionId === waitingSession && m.internal?.kind === 'coordination').length, 1, 'an explicit wait is not resumed again');
+    assert.equal(plan().blockedOnUser, true);
+    delete c.state.bots.find(b => b.id === A.id).sessions.find(s => s.plan).plan;
   });
 
   await check('tickets: the primary agent manages them, other agents update only their own, the Inbox is the user\'s', async () => {
