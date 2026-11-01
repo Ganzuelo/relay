@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentRef, AppState, Attachment, Bot, Message, Project, SkillInfo, TaskWorkspaceChanges } from '../../shared/types';
+import type { AgentRef, AppState, Attachment, Bot, CheckpointInfo, Message, Project, SkillInfo, TaskWorkspaceChanges } from '../../shared/types';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL } from '../../shared/attachments';
-import { Attachments } from './Attachments';
+import { Attachments, ComposerAttachments } from './Attachments';
 import { toolStacks, visibleTool } from '../../shared/toolStacks';
 import { displayTool, ToolActivityLine, ToolOutline } from './ToolActivity';
 import { MAX_MENTIONS, mentionedAgents, mentionedProjects, mentionQuery, mentionSegments, projectMentionSegments, rankMentions } from '../../shared/mentions';
@@ -17,7 +17,7 @@ import { Modal } from './Modal';
 import { approvalSummary, RequestPanel } from './RequestPanel';
 import { accentFill, accentText, api, dayLabel, Icon, inkColor, neutralAccent } from '../lib/ui';
 import { BotAvatar } from './BotAvatar';
-import { Markdown } from '../lib/markdown';
+import { linkify, Markdown } from '../lib/markdown';
 import { TaskSessions } from './TaskSessions';
 import { Menu, type MenuItem as MenuItemType } from './Menu';
 import { AskCard, SetupProposalCard } from './SetupCards';
@@ -136,12 +136,22 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
   const anchors = new Map(runs.map(r => [r.anchor.id, r]));
   const activePeerRun = runs.find(r => r.messages.some(m => m.id === last?.id));
   let prevTs = 0;
+  // Each peer's task-history link sits where its first lifecycle record would have been, so it scrolls with the chat.
+  const order = new Map(taskMessages.map((m, i) => [m.id, i]));
+  const workLinks = workLinkAnchors(bot, taskMessages, state);
+  const flushWorkLinks = (before: number) => {
+    while (workLinks.length && workLinks[0].index < before) {
+      const { peer } = workLinks.shift()!;
+      items.push(<WorkLink key={`work:${place}:${peer.id}`} peer={peer} state={state} onOpenPair={openPair} onOpenBot={onOpenBot} />);
+    }
+  };
   const entries = toolStacks(messages.filter(m => !hidden.has(m.id) || anchors.has(m.id)), new Set(anchors.keys()));
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     const m = entry.kind === 'stack' ? entry.messages[0] : entry.message;
     const peerRun = anchors.get(m.id);
     if (hidden.has(m.id) && !peerRun) continue;
+    flushWorkLinks(order.get(m.id) ?? -1);
     if (m.createdAt - prevTs > GAP_FOR_TIMESTAMP) items.push(<div key={'t' + m.id} className="timestamp">{dayLabel(m.createdAt)}</div>);
     prevTs = entry.kind === 'stack' ? entry.messages.at(-1)!.createdAt : m.createdAt;
     // Consecutive agent messages are one row (Grok Bot's agent-comm group); the agent's own text is never in it.
@@ -160,6 +170,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       ? <PeerLine key={m.id} message={m} bot={bot} state={state} onOpenPair={openPair} run={peerRun} active={peerRun === activePeerRun} />
       : <MessageItem key={m.id} message={m} bot={bot} accent={accent} neutral={neutral} state={state} onViewSkill={onViewSkill} onOpenBot={onOpenBot} onReviewMemory={onReviewMemory} onMenu={openMessageMenu} onOpenPair={openPair} />);
   }
+  flushWorkLinks(Infinity);
   // Typing dots mean composing; checking with another agent shows on its exchange line instead.
   if (phase.kind === 'working' && !activePeerRun) items.push(<div key="typing" className="typing"><span /><span /><span /></div>);
   const headerStatus = phase.kind === 'checking' || phase.kind === 'approval' ? phase.label : '';
@@ -177,7 +188,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       {/* Stays mounted under the pair view, so closing it returns to the same reading position and draft. */}
       <div className="transcript" role="log" aria-label="Conversation transcript" ref={scroller} inert={!!pair}
         onScroll={e => onScroll(e.currentTarget)}>
-        <div className="transcript__inner" ref={inner}>{items}<WorkLinks key={place} bot={bot} messages={taskMessages} state={state} onOpenPair={openPair} onOpenBot={onOpenBot} /></div>
+        <div className="transcript__inner" ref={inner}>{items}</div>
       </div>
       <div className="chat__composer" inert={!!pair}>
         {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
@@ -308,11 +319,11 @@ function MentionChip({ agent, state, on, text }: { agent: AgentRef; state: AppSt
   );
 }
 
-/** User text with @mentions of agents drawn as chips, as in Grok Bot. Project mentions get a folder chip. */
+/** User text with @mentions of agents drawn as chips, as in Grok Bot. Project mentions get a folder chip; URLs become links. */
 function MentionText({ text, mentions, bot, state }: { text: string; mentions?: AgentRef[]; bot: Bot; state: AppState }) {
   const localProjects = state.projects.filter(p => !p.location);
   const plain = (value: string, key: string) => projectMentionSegments(value, localProjects).map((s, j) => s.project
-    ? <span key={`${key}-${j}`} className="mention mention--project"><span className="mention__at">@</span>{s.text.slice(1)}</span> : s.text);
+    ? <span key={`${key}-${j}`} className="mention mention--project"><span className="mention__at">@</span>{s.text.slice(1)}</span> : linkify(s.text, `${key}-${j}`));
   if (!mentions?.length) return <>{plain(text, 'p')}</>;
   return <>{mentionSegments(text, mentions).map((s, i) => s.agent ? <MentionChip key={i} agent={s.agent} state={state} on={bot} text={s.text} /> : plain(s.text, `s${i}`))}</>;
 }
@@ -429,28 +440,33 @@ function ExchangeLine({ message: m, state, onOpenBot, onOpenPair }: { message: M
   );
 }
 
-/**
- * The conversation between this agent and another (Grok Bot's "Bandit ⇄ Chilli" chat): read-only, every exchange
- * between the two, opened at the message whose line was clicked. Covers the chat until closed (Close chat or Esc).
- */
-function WorkLinks({ bot, messages, state, onOpenPair, onOpenBot }: { bot: Bot; messages: Message[]; state: AppState; onOpenPair(peer: AgentRef): void; onOpenBot(id: string): void }) {
-  const peers = new Map<string, Bot>();
+/** One link per peer with private task history, placed at that peer's first lifecycle record (in transcript order). */
+function workLinkAnchors(bot: Bot, messages: Message[], state: AppState): { peer: Bot; index: number }[] {
+  const order = new Map(messages.map((m, i) => [m.id, i]));
+  const first = new Map<string, { peer: Bot; index: number }>();
   for (const m of workHistory(messages, state.bots, state.messages)) {
     const owner = state.bots.find(b => b.id === m.workLifecycle?.ownerId);
     const session = owner?.sessions?.find(s => s.id === m.workLifecycle?.ownerSessionId);
     const peer = owner?.id === bot.id ? state.bots.find(b => b.id === session?.contract?.coordinatorId) : owner;
-    if (peer && peer.id !== bot.id) peers.set(peer.id, peer);
+    const index = order.get(m.id) ?? Infinity;
+    const seen = first.get(peer?.id ?? '');
+    if (peer && peer.id !== bot.id && (!seen || index < seen.index)) first.set(peer.id, { peer, index });
   }
-  if (!peers.size) return null;
-  return <nav aria-label="Private task history">{[...peers.values()].map(peer => {
-    const needsYou = (state.messages[peer.id] ?? []).some(m => m.role === 'approval' && m.approval?.status === 'pending' && (!m.sessionId || m.sessionId === peer.activeSessionId));
-    return <div className="exchange-line" key={peer.id}><div className="exchange-line__group">
-      <button className="exchange-line__row" onClick={() => onOpenPair(peer)}>Task history with {peer.name}<Icon name="chevron-right" size={12} /></button>
-      {needsYou && <><span className="exchange-line__status is-attention">needs your approval</span><button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)}>Review</button></>}
-    </div></div>;
-  })}</nav>;
+  return [...first.values()].sort((a, b) => a.index - b.index);
 }
 
+function WorkLink({ peer, state, onOpenPair, onOpenBot }: { peer: Bot; state: AppState; onOpenPair(peer: AgentRef): void; onOpenBot(id: string): void }) {
+  const needsYou = (state.messages[peer.id] ?? []).some(m => m.role === 'approval' && m.approval?.status === 'pending' && (!m.sessionId || m.sessionId === peer.activeSessionId));
+  return <nav className="exchange-line" aria-label={`Private task history with ${peer.name}`}><div className="exchange-line__group">
+    <button className="exchange-line__row" onClick={() => onOpenPair(peer)}>Task history with {peer.name}<Icon name="chevron-right" size={12} /></button>
+    {needsYou && <><span className="exchange-line__status is-attention">needs your approval</span><button className="pill-button pill-button--small exchange-line__review" onClick={() => onOpenBot(peer.id)}>Review</button></>}
+  </div></nav>;
+}
+
+/**
+ * The conversation between this agent and another (Grok Bot's "Bandit ⇄ Chilli" chat): read-only, every exchange
+ * between the two, opened at the message whose line was clicked. Covers the chat until closed (Close chat or Esc).
+ */
 function PairView({ bot, peer, focus, state, onClose, onOpenBot }: { bot: Bot; peer: AgentRef; focus?: string; state: AppState; onClose(): void; onOpenBot(id: string): void }) {
   const other = state.bots.find(b => b.id === peer.id);
   const them: AgentRef = { id: peer.id, name: other?.name ?? peer.name };
@@ -620,6 +636,7 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
   const worktreeMode = taskSession?.workspaceMode === 'worktree';
   const worktree = worktreeMode && taskSession?.workspace?.mode === 'git-worktree' ? taskSession.workspace : undefined;
   const [reviewing, setReviewing] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
   const setTaskProject = (projectId: string | null, mode: 'shared' | 'worktree' = 'shared') => { setError(''); api().setTaskProject(bot.id, projectId, mode).catch(e => setError(ipcError(e))); };
 
   const addFiles = async (incoming: File[]) => {
@@ -890,9 +907,9 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
           {worktreeMode && (worktree ? ` · worktree ${worktree.branch?.replace('relay/task/', '').slice(0, 7)}` : ' · worktree on next run')}
         </span>
         {worktree && <button className="text-button task-project__review" onClick={() => setReviewing(true)}>Review changes</button>}
+        {taskProject.folderTrust && <button className="text-button task-project__checkpoints" onClick={() => setRollingBack(true)}>Checkpoints</button>}
         <button className="icon-button icon-button--ghost task-project__remove" disabled={busy} aria-label={`Stop working in ${taskProject.name} for this task`} title="Stop working in this project for this task" onClick={() => setTaskProject(null)}><Icon name="close" size={12} /></button>
       </div>}
-      {!!files.length && <Attachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
       {importing && <p className="attachment-status" role="status">Adding files…</p>}
       {slashOpen && (
         <div className="mention-menu" role="listbox" id={listId} aria-label="Commands">
@@ -934,7 +951,8 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
       )}
       <div className="composer-stack">
       <MessageQueue bot={bot} agents={agents} />
-      <div className={'composer' + (text.includes('\n') || text.length > 80 ? ' is-expanded' : '')}>
+      <div className={'composer' + (text.includes('\n') || text.length > 80 ? ' is-expanded' : '') + (files.length ? ' has-attachments' : '')}>
+        {!!files.length && <ComposerAttachments files={files} onRemove={id => saveFiles(readFiles().filter(f => f.id !== id))} />}
         <button className="composer__plus" aria-label="Composer actions" onClick={e => setMenu(e.currentTarget)}><Icon name="plus" size={14} /></button>
         <div className="composer__field">
           {/* Draws the text, with mentions highlighted, under the textarea (whose own text is transparent). */}
@@ -947,7 +965,8 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
                 <span key={i} className="mention composer__mention" style={{ color: mentionInk(peer) }}>
                   <span className="mention__avatar"><BotAvatar bot={peer} size={14} /></span><span className="mention__at">@</span>{s.text.slice(1)}
                 </span>
-              ) : s.text;
+              ) : projectMentionSegments(s.text, localProjects).map((p, j) => p.project
+                ? <span key={`${i}-${j}`} className="mention mention--project composer__mention">{p.text}</span> : p.text);
             })}{'\u200b'}
           </div>
           <textarea ref={ref} className="composer__input" aria-label="Prompt" placeholder={`Message ${bot.name}`} rows={1}
@@ -973,6 +992,7 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
       </div>
       </div>
       {reviewing && worktree && <WorktreeDialog bot={bot} busy={busy} onClose={() => setReviewing(false)} />}
+      {rollingBack && <CheckpointsDialog bot={bot} busy={busy} onClose={() => setRollingBack(false)} />}
       {menu && (
         <Menu anchor={menu} placement="above-start" onClose={() => setMenu(null)} items={[
           { icon: 'paperclip', label: 'Attach files', disabled: importing, onSelect: () => picker.current?.click() },
@@ -994,6 +1014,51 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
         ]} />
       )}
     </div>
+  );
+}
+
+/** Shadow snapshots taken before each turn (docs/checkpoints.md). Only the user rolls back; the current state is snapshotted first. */
+function CheckpointsDialog({ bot, busy, onClose }: { bot: Bot; busy: boolean; onClose(): void }) {
+  const [checkpoints, setCheckpoints] = useState<CheckpointInfo[] | null>(null);
+  const [error, setError] = useState('');
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [done, setDone] = useState('');
+  const load = () => api().listTaskCheckpoints(bot.id).then(setCheckpoints, e => setError(ipcError(e)));
+  useEffect(() => { void load(); }, [bot.id]);
+  const rollBack = async (c: CheckpointInfo) => {
+    setPending(true); setError(''); setDone('');
+    try { await api().restoreTaskCheckpoint(bot.id, c.id); setDone(`Rolled back to “${c.label}”. The state before the rollback was saved as a checkpoint.`); setConfirming(null); await load(); }
+    catch (e) { setError(ipcError(e)); }
+    finally { setPending(false); }
+  };
+  return (
+    <Modal className="role-dialog worktree-dialog" ariaLabel="Task checkpoints" onClose={onClose}>
+      <div className="role-dialog__content">
+        <div className="role-dialog__head">
+          <h2>Checkpoints</h2>
+          <button className="icon-button icon-button--ghost" aria-label="Close checkpoints" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        <p className="role-dialog__note">Relay snapshots this task’s folder before each turn in a hidden repository. Your Git history isn’t touched. Rolling back restores every file to that moment and removes files created since; the current state is saved first, so a rollback can be undone.</p>
+        {!checkpoints && !error && <p className="role-dialog__note" role="status">Loading checkpoints…</p>}
+        {checkpoints && !checkpoints.length && <p className="role-dialog__note">No checkpoints yet. One is taken before {bot.name}’s next turn.</p>}
+        {!!checkpoints?.length && <div className="role-editor__scroll">
+          <ul className="checkpoint-list" aria-label="Checkpoints">
+            {checkpoints.map((c, i) => <li key={c.id}>
+              <span className="checkpoint-list__label">{c.label}{i === 0 && <span className="checkpoint-list__latest"> · latest</span>}</span>
+              <span className="checkpoint-list__time">{new Date(c.createdAt).toLocaleString()}</span>
+              <button type="button" className={'pill-button' + (confirming === c.id ? ' pill-button--danger' : '')} disabled={busy || pending}
+                onClick={() => confirming === c.id ? void rollBack(c) : setConfirming(c.id)}>
+                {pending && confirming === c.id ? 'Rolling back…' : confirming === c.id ? 'Roll back folder' : 'Roll back'}
+              </button>
+            </li>)}
+          </ul>
+        </div>}
+        {busy && <p className="role-dialog__note">Stop {bot.name} or wait for it to finish before rolling back.</p>}
+        {done && <p className="role-dialog__note" role="status">{done}</p>}
+        {error && <p className="skills-tab__error" role="alert">{error}</p>}
+      </div>
+    </Modal>
   );
 }
 

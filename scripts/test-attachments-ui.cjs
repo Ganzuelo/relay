@@ -1,6 +1,9 @@
 // Real Electron renderer/preload/main/provider flow; hidden window and temporary profile, no vendor calls.
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+// Running this from inside an Electron-hosted terminal inherits ELECTRON_RUN_AS_NODE, which would
+// make the spawned Electron run the fixture as plain Node instead of opening a window.
+delete process.env.ELECTRON_RUN_AS_NODE;
 const cwd = path.resolve(__dirname, '..');
 fs.mkdirSync(path.join(cwd, 'scratch'), { recursive: true });
 const profile = fs.mkdtempSync(path.join(cwd, 'scratch', 'attachments-ui-'));
@@ -39,7 +42,8 @@ async function main() {
   send = (method, params = {}) => new Promise((resolve, reject) => { const i = ++id; pending.set(i, { resolve, reject }); ws.send(JSON.stringify({ id: i, method, params })); });
   evaluate = async expression => { const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || 'Evaluation failed'); return r.result.value; };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  const choose = id => click(`[data-reorder-key="${id}"] .bot-row`);
+  // The primary agent is pinned as a tile at the top of the sidebar, not listed as a row.
+  const choose = id => evaluate(`(document.querySelector('[data-reorder-key="${id}"] .bot-row') ?? document.querySelector('.pin-tile')).click()`);
   await wait(() => evaluate('!!document.querySelector(".header-pill")'), 'chat');
   await choose('attachment-test');
   assert.equal((await evaluate('window.relay.getState()')).bots[0].id, 'attachment-test');
@@ -53,27 +57,27 @@ async function main() {
   const captures = path.join(cwd, 'scratch/captures'); fs.mkdirSync(captures, { recursive: true });
   fs.writeFileSync(path.join(captures, 'attachments-drop.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   await drag('drop');
-  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment").length===1'), 'dropped file');
+  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length===1'), 'dropped file');
   assert.equal(await evaluate('!!document.querySelector(".chat-drop-overlay")'), false);
-  await choose('other-test'); assert.equal(await evaluate('document.querySelectorAll(".composer-wrap .attachment").length'), 0);
-  await choose('attachment-test'); await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment").length===1'), 'draft restored');
-  await click('[aria-label="Remove notes.md"]'); await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment").length===0'), 'remove');
+  await choose('other-test'); assert.equal(await evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length'), 0);
+  await choose('attachment-test'); await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length===1'), 'draft restored');
+  await click('[aria-label="Remove notes.md"]'); await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length===0'), 'remove');
   // File picker feeds the same importer.
   await evaluate(`(()=>{const el=document.querySelector('input[type=file]');el.files=fileTransfer().files;el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment").length===1'), 'file picker import');
+  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length===1'), 'file picker import');
   // Clipboard image with an actual thumbnail.
   await evaluate(`(()=>{const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0));const dt=new DataTransfer();dt.items.add(new File([bytes],'pixel.png',{type:'image/png'}));document.querySelector('[aria-label=Prompt]').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}));})()`);
-  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment").length===2 && !!document.querySelector(".attachment__preview")'), 'pasted image');
+  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length===2 && !!document.querySelector(".attachment-thumb__img")'), 'pasted image');
   fs.writeFileSync(path.join(captures, 'attachments-draft.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   // Reload preserves both attachment metadata and stored bytes.
   await send('Page.reload'); await wait(() => evaluate('!!document.querySelector(".header-pill")'), 'reloaded chat');
   await choose('attachment-test');
-  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment").length===2'), 'reload persistence');
+  await wait(() => evaluate('document.querySelectorAll(".composer-wrap .attachment-thumb").length===2'), 'reload persistence');
   await click('[aria-label="Send message"]');
   await wait(() => requests.length === 1, 'provider received attachments');
   assert.match(requests[0].input.at(-1).content[0].text, /UI_FILE_CONTENT_456/);
   assert.equal(requests[0].input.at(-1).content[1].type, 'input_image');
-  await wait(() => evaluate('document.querySelectorAll(".transcript .attachment").length===2 && document.querySelectorAll(".composer-wrap .attachment").length===0'), 'transcript cards');
+  await wait(() => evaluate('document.querySelectorAll(".transcript .attachment").length===2 && document.querySelectorAll(".composer-wrap .attachment-thumb").length===0'), 'transcript cards');
   await wait(() => evaluate('document.querySelector(".bubble--bot")?.textContent.includes("Attachment received")'), 'provider response');
   // Unsupported uploads show a clear error without adding a card.
   await evaluate(`(()=>{const dt=new DataTransfer();dt.items.add(new File(['unsupported'],'file.exe'));document.querySelector('.chat').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));})()`);
