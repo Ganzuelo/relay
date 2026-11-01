@@ -6,7 +6,7 @@ import { Icon } from '../lib/icons';
 const RELAY_TOOL_LABELS: Record<string, string> = {
   list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked extensions', list_app_tools: 'Discovered extension tools', call_app_tool: 'Used an extension',
   recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
-  list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
+  generate_image: 'Generating image', list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
   list_skill_catalog: 'Browsed skills', handoff_task: 'Handed off task',
 };
 export function displayTool(t: NonNullable<Message['tool']>) {
