@@ -24,7 +24,9 @@ export function PresetMark({ preset, size = 42 }: { preset?: McpPreset; size?: n
 function statusText(c: McpConnection) {
   if (c.status === 'connected') return `Connected · ${c.tools.length} tools`;
   if (c.auth === 'oauth' && !c.signedIn && c.status !== 'connecting') return 'Not signed in';
-  return c.status === 'untested' ? 'Not tested' : c.status === 'connecting' ? 'Connecting…' : c.status === 'disabled' ? 'Disabled' : 'Needs attention';
+  // A restart resets live status to untested; saved credentials still reconnect on Test or first agent use.
+  if (c.status === 'untested') return c.auth === 'oauth' ? 'Signed in · reconnects on use' : c.hasCredentials ? 'Token saved · reconnects on use' : 'Not tested';
+  return c.status === 'connecting' ? 'Connecting…' : c.status === 'disabled' ? 'Disabled' : 'Needs attention';
 }
 
 const cleanError = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');

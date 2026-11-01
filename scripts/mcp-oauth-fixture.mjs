@@ -23,7 +23,7 @@ class FixtureAuthProvider {
     };
   }
   async authorize(client, params, res) {
-    this.stats.authorizations++;
+    this.stats.authorizations++; this.stats.lastAuthorizationScope = (params.scopes ?? []).join(' ');
     const target = new URL(params.redirectUri);
     if (this.behavior.decline) target.searchParams.set('error', 'access_denied');
     else {
@@ -34,18 +34,22 @@ class FixtureAuthProvider {
     res.redirect(target.toString());
   }
   async challengeForAuthorizationCode(_client, code) { return this.codes.get(code).params.codeChallenge; }
-  issue(clientId) {
+  issue(clientId, withRefresh = true) {
     const access = 'access-' + randomUUID(), refresh = 'refresh-' + randomUUID();
     this.tokens.set(access, { clientId, expiresAt: Date.now() + 3600_000 });
+    this.stats.lastAccess = access;
+    if (!withRefresh) return { access_token: access, token_type: 'bearer', expires_in: 3600 };
     this.refreshTokens.set(refresh, clientId);
-    this.stats.lastAccess = access; this.stats.lastRefresh = refresh;
+    this.stats.lastRefresh = refresh;
     return { access_token: access, refresh_token: refresh, token_type: 'bearer', expires_in: 3600 };
   }
   async exchangeAuthorizationCode(client, code) {
     const data = this.codes.get(code);
     if (!data || data.client.client_id !== client.client_id) throw new Error('Invalid authorization code');
     this.codes.delete(code); this.stats.codeExchanges++;
-    return this.issue(client.client_id);
+    // Vercel-like mode: a refresh token is issued only when offline_access was requested at authorization time.
+    const offline = (data.params.scopes ?? []).includes('offline_access');
+    return this.issue(client.client_id, !this.behavior.offlineAccessRequired || offline);
   }
   async exchangeRefreshToken(client, refresh) {
     if (this.refreshTokens.get(refresh) !== client.client_id) {
@@ -66,7 +70,7 @@ class FixtureAuthProvider {
 
 export async function startOAuthFixture() {
   const stats = { registrations: 0, metadataClients: 0, authorizations: 0, codeExchanges: 0, refreshes: 0, calls: 0, writes: 0, failures: 0, lastAccess: '', lastRefresh: '' };
-  const behavior = { decline: false, wrongState: false, unsafeAuthorizeUrl: false, metadataDocuments: false };
+  const behavior = { decline: false, wrongState: false, unsafeAuthorizeUrl: false, metadataDocuments: false, offlineAccessRequired: false };
   let app;
   const server = http.createServer((req, res) => app(req, res));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -77,6 +81,11 @@ export async function startOAuthFixture() {
   // Lets a test make the authorization server hand out a non-web sign-in URL, or accept client-ID metadata documents
   // instead of dynamic registration.
   app.get('/.well-known/oauth-authorization-server', (req, res, next) => {
+    // Vercel-like split: the authorization server advertises offline_access even though the protected-resource
+    // metadata (served by the router below, scopesSupported: []) does not.
+    if (behavior.offlineAccessRequired) return res.json({ issuer: base.href, authorization_endpoint: new URL('/authorize', base).href, token_endpoint: new URL('/token', base).href,
+      registration_endpoint: new URL('/register', base).href, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
+      scopes_supported: ['openid', 'offline_access'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['client_secret_post', 'none'] });
     if (behavior.metadataDocuments) return res.json({ issuer: base.href, authorization_endpoint: new URL('/authorize', base).href, token_endpoint: new URL('/token', base).href,
       response_types_supported: ['code'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], client_id_metadata_document_supported: true });
     if (!behavior.unsafeAuthorizeUrl) return next();

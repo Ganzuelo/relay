@@ -106,7 +106,7 @@ export class ConnectionService {
       if (resetOAuth) oauthRecord.clear(id);
       if (existing && (existing.transport !== clean.transport || JSON.stringify(existing.ssh) !== JSON.stringify(clean.ssh) || existing.url !== clean.url || existing.command !== clean.command || JSON.stringify(existing.args) !== JSON.stringify(clean.args))) this.clearGrants(id);
       await this.disconnect(id);
-      const connection: McpConnection = { ...clean, id, signedIn: clean.auth === 'oauth' && oauthRecord.hasTokens(id), hasCredentials: credentials === undefined ? !!existing?.hasCredentials : !!credentials && !!(Object.keys(credentials.headers).length + Object.keys(credentials.env).length), status: clean.enabled ? 'untested' : 'disabled', tools: [] };
+      const connection: McpConnection = { ...clean, id, signedIn: clean.auth === 'oauth' && oauthRecord.hasSession(id), hasCredentials: credentials === undefined ? !!existing?.hasCredentials : !!credentials && !!(Object.keys(credentials.headers).length + Object.keys(credentials.env).length), status: clean.enabled ? 'untested' : 'disabled', tools: [] };
       if (existing) this.host.state.mcpConnections = this.host.state.mcpConnections.map(c => c.id === id ? connection : c);
       else this.host.state.mcpConnections.push(connection);
       for (const agentId of affected) this.host.accessChanged(agentId);
@@ -195,7 +195,7 @@ export class ConnectionService {
     try {
       secrets = this.credentials(c.id);
       const oauth = c.transport === 'http' && c.auth === 'oauth';
-      if (oauth && !oauthRecord.hasTokens(c.id)) throw new SignInRequiredError();
+      if (oauth && !oauthRecord.hasSession(c.id)) throw new SignInRequiredError();
       const transport = c.transport === 'http'
         ? new StreamableHTTPClientTransport(new URL(c.url!), { authProvider: oauth ? new RelayOAuthProvider(c.id) : undefined, requestInit: { headers: secrets.headers }, reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 } })
         : new StdioClientTransport({ command: c.command!, args: c.args, cwd: c.cwd || undefined, env: secrets.env, stderr: 'pipe', maxBufferSize: 4 * 1024 * 1024 });
@@ -207,12 +207,12 @@ export class ConnectionService {
       this.live.set(c.id, live);
       client.onclose = () => { if (this.live.get(c.id) === live) { this.live.delete(c.id); c.status = 'untested'; c.detail = 'Disconnected. Test or use the connection to reconnect.'; this.host.changed(); } };
       client.onerror = () => {}; // request failures surface through sanitized status below
-      c.status = 'connected'; this.host.changed(); return live;
+      c.status = 'connected'; if (c.auth === 'oauth') c.signedIn = true; this.host.changed(); return live;
     } catch (e) {
       await client.close().catch(() => {});
       c.status = 'error'; c.detail = this.redact((e as Error).message, secrets).slice(0, 400);
       const unauthorized = (e as { code?: number }).code === 401 || /401|unauthoriz/i.test(c.detail);
-      if (c.auth === 'oauth' && (e instanceof SignInRequiredError || unauthorized)) { c.signedIn = oauthRecord.hasTokens(c.id); c.detail = new SignInRequiredError().message; }
+      if (c.auth === 'oauth' && (e instanceof SignInRequiredError || unauthorized)) { c.signedIn = false; c.detail = new SignInRequiredError().message; }
       else if (unauthorized) c.detail = 'Authentication required. Add the service token or headers, or use browser sign-in if the service supports it.';
       this.host.changed(); throw new Error(c.detail);
     } finally { clearTimeout(timer); }
@@ -266,7 +266,7 @@ export class ConnectionService {
       await signIn(id, c.url!, openExternal, abort.signal);
       c.signedIn = true; c.detail = undefined; this.host.changed();
     } catch (e) {
-      c.status = 'error'; c.detail = this.redact((e as Error).message, this.credentials(id)).slice(0, 400); c.signedIn = oauthRecord.hasTokens(id);
+      c.status = 'error'; c.detail = this.redact((e as Error).message, this.credentials(id)).slice(0, 400); c.signedIn = oauthRecord.hasSession(id);
       this.host.changed(); throw new Error(c.detail);
     } finally { this.signIns.delete(id); }
     await this.discover(id);

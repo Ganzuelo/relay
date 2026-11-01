@@ -32,6 +32,7 @@ const { startOAuthFixture } = await import('./mcp-oauth-fixture.mjs');
 const fixture = await startOAuthFixture();
 const secretsFile = path.join(dir, 'relay', 'secrets.json');
 const readSecret = id => { const s = JSON.parse(fs.readFileSync(secretsFile, 'utf8'))['mcp-oauth:' + id]; return s ? JSON.parse(Buffer.from(s, 'base64').toString().slice(18)) : undefined; };
+const writeSecret = (id, record) => { const s = JSON.parse(fs.readFileSync(secretsFile, 'utf8')); s['mcp-oauth:' + id] = Buffer.from('fixture-encrypted:' + JSON.stringify(record)).toString('base64'); fs.writeFileSync(secretsFile, JSON.stringify(s)); };
 
 let opened = [];
 const browser = async url => { opened.push(url); await fetch(url, { redirect: 'follow' }); };
@@ -129,9 +130,33 @@ try {
   assert.equal(signedInCimd.signedIn, true); assert.equal(signedInCimd.status, 'connected'); assert.equal(signedInCimd.tools.length, 3);
   fixture.behavior.metadataDocuments = false; await c.connections.remove(cimd.id);
 
+  // Vercel-like server: protected-resource metadata omits offline_access but the authorization server offers it.
+  // Relay must request it, or the server issues a one-hour access token with no refresh token (the Vercel bug).
+  fixture.behavior.offlineAccessRequired = true;
+  const vercelLike = await c.connections.save({ name: 'Vercel-like', transport: 'http', url: fixture.url, enabled: true, auth: 'oauth' });
+  await c.connections.signIn(vercelLike.id, browser);
+  assert.ok(fixture.stats.lastAuthorizationScope.split(' ').includes('offline_access'), 'Authorization request includes offline_access');
+  assert.ok(readSecret(vercelLike.id).tokens.refresh_token, 'Refresh token issued when offline_access is requested');
+  saveState(c.state, true);
+  await c.connections.close(); c = new Coordinator(); c.state.skillSources = [];
+  fixture.provider.expireAccessTokens();
+  const refreshesBefore = fixture.stats.refreshes;
+  await c.connections.test(vercelLike.id);
+  assert.equal(fixture.stats.refreshes, refreshesBefore + 1, 'Expired access token refreshes silently after restart');
+  assert.equal(c.state.mcpConnections.find(x => x.id === vercelLike.id).signedIn, true);
+  fixture.behavior.offlineAccessRequired = false; await c.connections.remove(vercelLike.id);
+
+  // An expired session with no refresh token reads as signed out after a restart, not signed in.
+  const stale = await c.connections.save({ name: 'Stale', transport: 'http', url: fixture.url, enabled: true, auth: 'oauth' });
+  writeSecret(stale.id, { client: { client_id: 'stale-client' }, tokens: { access_token: 'access-stale', token_type: 'bearer', expires_in: 3600 }, tokensExpiresAt: Date.now() - 1000 });
+  saveState(c.state, true);
+  await c.connections.close(); c = new Coordinator(); c.state.skillSources = [];
+  assert.equal(c.state.mcpConnections.find(x => x.id === stale.id).signedIn, false, 'Expired non-refreshable session is signed out on load');
+  await c.connections.remove(stale.id);
+
   // Header connections still report the right advice on 401.
   const plain = await c.connections.save({ name: 'Headers', transport: 'http', url: fixture.url, enabled: true });
   assert.equal(plain.auth, 'headers');
   await assert.rejects(c.connections.test(plain.id), /Authentication required/);
-  console.log('PASS: OAuth discovery, dynamic registration, PKCE, loopback redirect, encrypted session, restart reconnect, silent refresh with rotation, revoked-session handling without a browser, client reuse, forged state, decline, cancel, unsafe sign-in URL, sign out, URL change, removal, client-ID metadata documents. Zero model calls.');
+  console.log('PASS: OAuth discovery, dynamic registration, PKCE, loopback redirect, encrypted session, restart reconnect, silent refresh with rotation, offline_access negotiation (Vercel-like), expired non-refreshable session signed out on load, revoked-session handling without a browser, client reuse, forged state, decline, cancel, unsafe sign-in URL, sign out, URL change, removal, client-ID metadata documents. Zero model calls.');
 } finally { await c.connections.close(); await fixture.close(); }

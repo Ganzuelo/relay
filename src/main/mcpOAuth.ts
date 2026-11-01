@@ -4,7 +4,7 @@
 // dynamic client registration otherwise.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { auth, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+import { auth, discoverOAuthServerInfo, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { getKey, setKey } from './store';
 
@@ -17,7 +17,7 @@ const SIGN_IN_TIMEOUT = 5 * 60_000;
  */
 const CLIENT_METADATA_URL = 'https://relay.zpln.io/oauth/client-metadata.json';
 
-interface OAuthRecord { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; verifier?: string; redirectUrl?: string; port?: number }
+interface OAuthRecord { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; /** When the stored access token expires (from `expires_in` at receipt); absent on sessions saved before this was recorded. */ tokensExpiresAt?: number; verifier?: string; redirectUrl?: string; port?: number }
 
 export class SignInRequiredError extends Error {
   constructor() { super('Sign in required. Open this service in Extensions and choose Sign in.'); }
@@ -31,6 +31,8 @@ function store(id: string, record: OAuthRecord) { setKey(keyFor(id), Object.keys
 
 export const oauthRecord = {
   hasTokens: (id: string) => !!load(id).tokens?.access_token,
+  /** A session Relay can still use: a refresh token, or an access token not known to be expired. Legacy sessions without a recorded expiry count until the server rejects them. */
+  hasSession: (id: string) => { const r = load(id); if (!r.tokens?.access_token) return false; if (r.tokens.refresh_token) return true; return !r.tokensExpiresAt || r.tokensExpiresAt > Date.now(); },
   /** Token strings to scrub from any server text before Relay stores or shows it. */
   secrets: (id: string) => { const t = load(id).tokens; return [t?.access_token, t?.refresh_token].filter((s): s is string => !!s); },
   signOut(id: string) { const r = load(id); store(id, { client: r.client, redirectUrl: r.redirectUrl, port: r.port }); },
@@ -54,7 +56,7 @@ export class RelayOAuthProvider implements OAuthClientProvider {
   clientInformation() { return load(this.id).client; }
   saveClientInformation(client: OAuthClientInformationMixed) { store(this.id, { ...load(this.id), client }); }
   tokens() { return load(this.id).tokens; }
-  saveTokens(tokens: OAuthTokens) { store(this.id, { ...load(this.id), tokens }); }
+  saveTokens(tokens: OAuthTokens) { store(this.id, { ...load(this.id), tokens, tokensExpiresAt: tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined }); }
   saveCodeVerifier(verifier: string) { store(this.id, { ...load(this.id), verifier }); }
   codeVerifier() { const v = load(this.id).verifier; if (!v) throw new Error('Sign-in session expired. Try again.'); return v; }
   redirectToAuthorization(url: URL) {
@@ -64,7 +66,7 @@ export class RelayOAuthProvider implements OAuthClientProvider {
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery') {
     const r = load(this.id);
     if (scope === 'all' || scope === 'client') delete r.client;
-    if (scope === 'all' || scope === 'tokens') delete r.tokens;
+    if (scope === 'all' || scope === 'tokens') { delete r.tokens; delete r.tokensExpiresAt; }
     if (scope === 'all' || scope === 'verifier') delete r.verifier;
     store(this.id, r);
   }
@@ -109,17 +111,33 @@ function assertBrowserUrl(url: URL) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The service returned an unsafe sign-in address.');
 }
 
+/**
+ * Scope to request at sign-in. Protected-resource metadata may advertise less than the authorization server
+ * offers (Vercel: `openid` there, `offline_access` here); without `offline_access` such servers issue a
+ * short-lived access token and no refresh token, so the session dies at expiry. Ask for it when offered.
+ */
+async function signInScope(serverUrl: string): Promise<string | undefined> {
+  try {
+    const info = await discoverOAuthServerInfo(serverUrl);
+    if (!info.authorizationServerMetadata?.scopes_supported?.includes('offline_access')) return undefined;
+    return [...new Set([...(info.resourceMetadata?.scopes_supported ?? []), 'offline_access'])].join(' ');
+  } catch { return undefined; }
+}
+
 export async function signIn(id: string, serverUrl: string, openExternal: (url: string) => Promise<void> | void, signal: AbortSignal) {
   const previous = load(id);
   const loopback = await startLoopback(previous.port);
   try {
+    const scope = await signInScope(serverUrl);
     // A registration is bound to its redirect URI; register again if the port had to change.
-    const record: OAuthRecord = { ...previous, redirectUrl: loopback.redirectUrl, port: loopback.port, tokens: undefined, verifier: undefined };
+    const record: OAuthRecord = { ...previous, redirectUrl: loopback.redirectUrl, port: loopback.port, tokens: undefined, tokensExpiresAt: undefined, verifier: undefined };
     if (previous.redirectUrl !== loopback.redirectUrl) delete record.client;
+    // A client registered for a narrower scope may not be granted the wider one; register again.
+    if (scope?.includes('offline_access') && previous.client && !((previous.client as { scope?: string }).scope ?? '').split(' ').includes('offline_access')) delete record.client;
     store(id, record);
     let authorizationUrl: URL | undefined;
     const provider = new RelayOAuthProvider(id, url => { authorizationUrl = url; });
-    const first = await auth(provider, { serverUrl });
+    const first = await auth(provider, { serverUrl, scope });
     if (first === 'AUTHORIZED') return;
     if (!authorizationUrl) throw new Error('The service did not provide a sign-in page.');
     assertBrowserUrl(authorizationUrl);
@@ -130,7 +148,7 @@ export async function signIn(id: string, serverUrl: string, openExternal: (url: 
     if (!provider.issuedState || params.get('state') !== provider.issuedState) throw new Error('Sign-in response did not match this request. Try again.');
     const code = params.get('code');
     if (!code) throw new Error('The service did not return an authorization code.');
-    if (await auth(provider, { serverUrl, authorizationCode: code }) !== 'AUTHORIZED') throw new Error('Sign-in did not complete.');
+    if (await auth(provider, { serverUrl, authorizationCode: code, scope }) !== 'AUTHORIZED') throw new Error('Sign-in did not complete.');
   } catch (e) {
     const r = load(id); delete r.verifier; store(id, r);
     throw e;
