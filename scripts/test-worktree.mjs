@@ -46,6 +46,9 @@ const c = new Coordinator(async () => ({ response: 1 }));
 c.state.skillSources = [];
 const project = await c.projects.save({ name: 'Repo', path: repo, instructions: '', instructionFilePolicy: 'ask' });
 const plainProject = await c.projects.save({ name: 'Plain', path: plain, instructions: '', instructionFilePolicy: 'ask' });
+assert.equal(project.isolateAgentTasks, true);
+assert.equal(project.integrationBranch, 'main');
+assert.equal(plainProject.isolateAgentTasks, false);
 await c.projectTrust.confirm(project.id); await c.projectTrust.confirm(plainProject.id);
 const agent = (name, permissions) => {
   const { id } = c.createBot({ name, runtime: 'claude-code' });
@@ -65,7 +68,15 @@ const branchExists = branch => { try { git(repo, 'rev-parse', '-q', '--verify', 
 try {
   const auto = agent('Builder', 'auto');
   await assert.rejects(c.setTaskProject(auto.id, plainProject.id, 'worktree'), /isn't a Git repository/);
-  await c.setTaskProject(auto.id, project.id, 'worktree');
+  await assert.rejects(c.projects.update(plainProject.id, { isolateAgentTasks: true }), /isn't a Git repository/);
+  await assert.rejects(c.projects.update(project.id, { integrationBranch: '../main' }), /branch name/);
+  await assert.rejects(c.projects.update(project.id, { integrationBranch: 'nope' }), /does not exist/);
+  assert.equal(project.integrationBranch, 'main');
+  git(repo, 'checkout', '-q', '-b', 'wip');
+  delete project.integrationBranch;
+  assert.equal(await c.projects.ensureIntegrationBranch(project.id), 'main', 'the recorded branch is not the checkout');
+  git(repo, 'checkout', '-q', 'main');
+  await c.setTaskProject(auto.id, project.id);
   assert.equal(task(auto).workspaceMode, 'worktree');
   assert.equal(task(auto).workspace, undefined, 'created lazily on the next run');
   await assert.rejects(c.taskWorkspaceChanges(auto.id), /no worktree yet/);
@@ -83,7 +94,7 @@ try {
   assert.equal(ctx.projectReadAllowed(path.join(repo, 'a.txt')), true, 'the shared checkout stays readable');
   // Folder instructions travel with Relay's MCP tools, which this harness doesn't start.
   assert.match(c.folderInstructions(auto), /own Git worktree of Repo/);
-  assert.match(c.folderInstructions(auto), /never push, merge or switch branches/);
+  assert.match(c.folderInstructions(auto), /never push, merge or switch branches/i);
   assert.equal(await decide(ctx, 'Edit', { file_path: path.join(ws.executionPath, 'a.txt'), old_string: 'one', new_string: 'two' }), 'allow');
   assert.equal(await decide(ctx, 'Edit', { file_path: path.join(repo, 'a.txt'), old_string: 'one', new_string: 'two' }), 'ask', 'edits to the shared checkout still ask');
   ctx = await capture(auto);
@@ -93,9 +104,18 @@ try {
   fs.writeFileSync(path.join(ws.worktreePath, 'a.txt'), 'two\n');
   fs.writeFileSync(path.join(ws.worktreePath, 'b.txt'), 'new\n');
   const changes = await c.taskWorkspaceChanges(auto.id);
+  assert.equal(changes.integrationBranch, 'main');
+  assert.equal(changes.dirty, true);
   assert.deepEqual(changes.files, [{ status: 'M', path: 'a.txt' }]);
   assert.deepEqual(changes.untracked, ['b.txt']);
   assert.match(changes.diff, /-one\n\+two/);
+  const blocked = () => c.state.messages[auto.id].filter(m => m.role === 'event' && /The worktree was kept/.test(m.text));
+  const blockedBefore = blocked().length;
+  await assert.rejects(c.mergeTaskWorkspace(auto.id), /Commit the remaining changes on/);
+  assert.equal(blocked().length, blockedBefore + 1, 'one request for the uncommitted work');
+  assert.ok(fs.existsSync(ws.worktreePath), 'a failed check keeps the worktree');
+  git(ws.worktreePath, 'add', '.');
+  git(ws.worktreePath, 'commit', '-q', '-m', 'task change');
 
   // A worktree must be merged or discarded before the task changes projects or modes.
   await assert.rejects(c.setTaskProject(auto.id, project.id, 'shared'), /Merge or discard/);
@@ -107,6 +127,7 @@ try {
   c.runs.delete(auto.id);
   const merged = await c.mergeTaskWorkspace(auto.id);
   assert.match(merged, /Merged 1 commit from relay\/task\/[0-9a-f]+ into main/);
+  assert.match(merged, /Nothing was pushed/);
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'two\n');
   assert.equal(fs.readFileSync(path.join(repo, 'b.txt'), 'utf8'), 'new\n');
   assert.match(git(repo, 'log', '-1', '--format=%s'), /^Merge relay\/task\//);
@@ -125,7 +146,11 @@ try {
   fs.writeFileSync(path.join(repo, 'a.txt'), 'main side\n'); git(repo, 'commit', '-q', '-am', 'main change');
   const head = git(repo, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(ws2.worktreePath, 'a.txt'), 'task side\n');
+  git(ws2.worktreePath, 'add', '.');
+  git(ws2.worktreePath, 'commit', '-q', '-m', 'task side');
+  const conflictBefore = blocked().length;
   await assert.rejects(c.mergeTaskWorkspace(auto.id), /conflicts, so nothing was merged/);
+  assert.equal(blocked().length, conflictBefore + 1, 'one request for the conflict');
   assert.equal(git(repo, 'rev-parse', 'HEAD'), head);
   assert.equal(git(repo, 'status', '--porcelain'), '', 'no half-finished merge left behind');
   assert.ok(fs.existsSync(ws2.worktreePath) && task(auto).workspace, 'worktree retained after a conflict');
@@ -148,6 +173,9 @@ try {
   c.startTask(auto.id, false);
   assert.equal(task(auto).workspaceMode, 'worktree');
   assert.equal(task(auto).workspace, undefined, 'a new task gets a fresh worktree on its next run');
+  await c.setTaskProject(auto.id, project.id, 'shared');
+  c.startTask(auto.id, false);
+  assert.equal(task(auto).workspaceMode, 'worktree', 'the project setting isolates the next coding task');
 
   // A handoff moves the worktree with the work; the sender's next worktree never collides with it.
   const sender = agent('Sender', 'auto'), receiver = agent('Receiver', 'auto');
@@ -172,6 +200,35 @@ try {
   assert.equal(c.executionBot(peer).permissions, 'auto');
   assert.deepEqual(c.writableFolders(peer), [task(peer).workspace.executionPath]);
   c.runs.delete(peer.id);
+
+  // Folder trust covers the app-managed worktree. A permission ceiling still excludes it, and standard edits still ask.
+  const editor = agent('Editor', 'standard');
+  await c.setTaskProject(editor.id, project.id, 'worktree');
+  ctx = await capture(editor);
+  const trustedFile = path.join(task(editor).workspace.executionPath, 'a.txt');
+  assert.equal(ctx.projectReadAllowed(trustedFile), true, 'folder trust covers the app-managed worktree');
+  assert.equal(await decide(ctx, 'Read', { file_path: trustedFile }), 'allow');
+  assert.equal(await decide(ctx, 'Edit', { file_path: trustedFile, old_string: 'x', new_string: 'y' }), 'ask', 'standard edits still ask');
+  c.runs.set(editor.id, { id: 'cap', taskSessionId: task(editor).id, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(), ceiling: { permissions: 'standard', folders: [task(editor).workspace.executionPath], connections: [] } });
+  assert.equal(ctx.projectReadAllowed(trustedFile), true, 'the task keeps its own worktree');
+  assert.equal(ctx.projectReadAllowed(path.join(repo, 'a.txt')), false, 'a permission ceiling still blocks the shared checkout');
+  c.runs.delete(editor.id);
+
+  // The merge target is the recorded branch, not whichever branch is checked out.
+  git(repo, 'checkout', '-q', 'wip');
+  await capture(auto);
+  const side = task(auto).workspace;
+  assert.equal(side.baseCommit, git(repo, 'rev-parse', 'main'));
+  fs.writeFileSync(path.join(side.worktreePath, 'c.txt'), 'side\n');
+  git(side.worktreePath, 'add', '.');
+  git(side.worktreePath, 'commit', '-q', '-m', 'from the side checkout');
+  const wrongBefore = blocked().length;
+  await assert.rejects(c.mergeTaskWorkspace(auto.id), /project folder is on wip/);
+  assert.equal(blocked().length, wrongBefore + 1);
+  assert.equal(git(repo, 'symbolic-ref', '--short', 'HEAD'), 'wip');
+  assert.ok(fs.existsSync(side.worktreePath));
+  git(repo, 'checkout', '-q', 'main');
+  assert.match(await c.mergeTaskWorkspace(auto.id), /into main[\s\S]*Nothing was pushed/);
 
   // Read-only agents read the shared checkout; no worktree is created for them.
   const reader = agent('Reader', 'read-only');

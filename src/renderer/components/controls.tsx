@@ -31,9 +31,9 @@ export function Select<T extends string>({ value, options, onChange, disabled, a
   );
 }
 
-export function Toggle({ checked, onChange, ariaLabel }: { checked: boolean; onChange(v: boolean): void; ariaLabel: string }) {
+export function Toggle({ checked, onChange, ariaLabel, disabled }: { checked: boolean; onChange(v: boolean): void; ariaLabel: string; disabled?: boolean }) {
   return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={ariaLabel} className={'switch' + (checked ? ' is-on' : '')} onClick={() => onChange(!checked)}>
+    <button type="button" role="switch" aria-checked={checked} aria-label={ariaLabel} disabled={disabled} className={'switch' + (checked ? ' is-on' : '')} onClick={() => onChange(!checked)}>
       <span className="switch__thumb" />
     </button>
   );

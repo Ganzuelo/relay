@@ -13,6 +13,35 @@ import { validProjectFolderTrust, type ProjectFolderTrust } from './projectTrust
 import { quote, runSsh } from './ssh';
 import { isUnknownHostKey } from './sshHostKeys';
 
+/** A local folder that is a Git checkout, or a subfolder of one. A missing folder is not. */
+export function localRepositoryMarker(folder: string): boolean {
+  if (!folder || !path.isAbsolute(folder)) return false;
+  let current = path.resolve(folder);
+  try { if (!fs.existsSync(current)) return false; } catch { return false; }
+  for (let i = 0; i < 40; i++) {
+    try { if (fs.existsSync(path.join(current, '.git'))) return true; } catch { return false; }
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  return false;
+}
+
+/** Coding tasks in this project each get a branch and worktree. Off for remote folders and when the user turned it off. */
+export function isolatesAgentTasks(project: { location?: unknown; path?: string; isolateAgentTasks?: boolean }): boolean {
+  if (project.location || project.isolateAgentTasks === false) return false;
+  if (project.isolateAgentTasks === true) return true;
+  return !!project.path && localRepositoryMarker(project.path);
+}
+
+/** A merge or check that must stop. The worktree is unchanged; `message` is the one thing to do next. */
+export class IntegrationBlocked extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IntegrationBlocked';
+  }
+}
+
 /** Fills sidebar fields that projects saved before them don't have. */
 export function withProjectDefaults(project: Project): Project {
   if (typeof project.icon !== 'string') project.icon = 'folder';
@@ -23,6 +52,9 @@ export function withProjectDefaults(project: Project): Project {
   }
   if (typeof project.pinned !== 'boolean') project.pinned = false;
   if (typeof project.lastActivityAt !== 'number') project.lastActivityAt = project.createdAt ?? Date.now();
+  if (project.isolateAgentTasks === undefined && !project.location) {
+    try { if (fs.existsSync(project.path)) project.isolateAgentTasks = localRepositoryMarker(project.path); } catch { /* leave unset */ }
+  }
   return project;
 }
 
@@ -368,6 +400,20 @@ async function baseBranch(folder: string, names: Set<string>, current?: string):
   return [remote, 'main', 'master', current].find(n => n && names.has(n));
 }
 
+/** Origin's default, else main, else master. Never the branch that happens to be checked out. */
+async function resolveIntegrationBranch(root: string): Promise<string | undefined> {
+  const names = new Set((await git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).split('\n').filter(Boolean));
+  const remote = (await git(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).replace(/^origin\//, '');
+  return [remote, 'main', 'master'].find(name => !!name && names.has(name));
+}
+
+function safeBranchName(name: string): string {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(name) || name.includes('..') || name.endsWith('/') || name.endsWith('.lock') || name.includes('@{')) {
+    throw new Error('Enter a branch name such as main.');
+  }
+  return name;
+}
+
 export interface ProjectLocation { folder: string; repositoryRoot?: string; resourceKey: string }
 export async function projectLocation(input: string): Promise<ProjectLocation> {
   const folder = canonicalFolder(input);
@@ -446,13 +492,19 @@ export class ProjectService {
       // link later brings the module in, so linking a repo makes it appear.
       let savedModules = modules ?? existing?.modules ?? (existing ? undefined : ('repositoryRoot' in location && location.repositoryRoot) || savedRepository ? [{ kind: 'repository' as const }] : []);
       if (savedModules && repository && !existing?.repository && !savedModules.some(m => m.kind === 'repository')) savedModules = [{ kind: 'repository' }, ...savedModules];
+      const gitRoot = !remote && 'repositoryRoot' in location ? location.repositoryRoot : undefined;
+      const moved = !!existing && this.folderKey(existing.path, existing.location) !== key;
+      let integrationBranch = moved ? undefined : existing?.integrationBranch;
+      if (!existing && gitRoot) integrationBranch = await resolveIntegrationBranch(gitRoot);
       const project: Project = { ...(savedModules ? { modules: savedModules } : {}),
         ...(savedRepository !== undefined ? { repository: savedRepository } : {}),
         ...(savedLinks !== undefined ? { deploymentLinks: savedLinks } : {}),
         ...(existing?.deploymentConnections ? { deploymentConnections: existing.deploymentConnections } : {}),
         id: id ?? randomUUID(), name, path: location.folder, ...(remote ? { location: remote } : {}), instructions: input.instructions.trim(), instructionFilePolicy: input.instructionFilePolicy,
         icon: input.icon ?? existing?.icon ?? 'folder', color: input.color ?? existing?.color ?? 'black', pinned: existing?.pinned ?? false,
-        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, ...(existing?.ticketPrefix ? { ticketPrefix: existing.ticketPrefix } : {}) };
+        lastActivityAt: existing?.lastActivityAt ?? now, createdAt: existing?.createdAt ?? now, ...(existing?.ticketPrefix ? { ticketPrefix: existing.ticketPrefix } : {}),
+        ...(!existing ? { isolateAgentTasks: !!gitRoot } : existing?.isolateAgentTasks !== undefined ? { isolateAgentTasks: existing.isolateAgentTasks } : {}),
+        ...(integrationBranch ? { integrationBranch } : {}) };
       // Consent is application-owned, never copied from ProjectInput/agent payloads.
       const revision = existing?.folderTrustRevision;
       project.folderTrustRevision = existing && this.folderKey(existing.path, existing.location) === key ? revision : randomUUID();
@@ -461,6 +513,7 @@ export class ProjectService {
       if (priorTrust && validProjectFolderTrust(project, priorTrust)) Object.assign(project, { folderTrust: priorTrust });
       if (existing) {
         delete (existing as Project & { folderTrust?: ProjectFolderTrust }).folderTrust;
+        if (moved) delete existing.integrationBranch;
         Object.assign(existing, project);
       } else this.host.state.projects.push(project);
       if (existing && !remote) delete existing.location;
@@ -496,12 +549,70 @@ export class ProjectService {
   /** Pinning applies directly; other fields go through save's validation. */
   async update(id: string, patch: ProjectPatch): Promise<Project> {
     const existing = this.get(id);
-    const { pinned, ...fields } = patch ?? {};
+    const { pinned, isolateAgentTasks, integrationBranch, ...fields } = patch ?? {};
     if (pinned !== undefined && typeof pinned !== 'boolean') throw new Error('Invalid pinned value.');
     const project = Object.keys(fields).length ? await this.save({ name: existing.name, path: existing.path, instructions: existing.instructions,
       instructionFilePolicy: existing.instructionFilePolicy, icon: existing.icon, color: existing.color, location: existing.location, ...fields }, id) : existing;
     if (pinned !== undefined && project.pinned !== pinned) { project.pinned = pinned; this.host.changed(); }
+    if (integrationBranch !== undefined) await this.setIntegrationBranch(project, integrationBranch);
+    if (isolateAgentTasks !== undefined) await this.applyIsolation(project, isolateAgentTasks);
     return project;
+  }
+
+  /** Records the local branch task work merges into. Refuses a name that is not already a branch. */
+  private async setIntegrationBranch(project: Project, name: string): Promise<void> {
+    if (project.location) throw new Error('Remote projects do not record a local integration branch.');
+    const branch = safeBranchName(name.trim());
+    const location = await projectLocation(project.path);
+    if (!location.repositoryRoot) throw new Error(`${project.name} isn't a Git repository.`);
+    await git(location.repositoryRoot, ['check-ref-format', '--branch', branch]).catch(() => { throw new Error('Enter a branch name such as main.'); });
+    const exists = await git(location.repositoryRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(() => true, () => false);
+    if (!exists) throw new Error(`Branch ${branch} does not exist in ${project.name}. Relay will not use whichever branch is checked out.`);
+    if (project.integrationBranch === branch) return;
+    project.integrationBranch = branch;
+    this.host.changed();
+  }
+
+  /** Turns worktree isolation on or off. Turning it on records the integration branch when one can be named without looking at the checkout. */
+  private async applyIsolation(project: Project, on: boolean): Promise<void> {
+    if (!on) {
+      if (project.isolateAgentTasks === false) return;
+      project.isolateAgentTasks = false;
+      this.host.changed();
+      return;
+    }
+    if (project.location) throw new Error('Remote projects keep their folder on the server. Worktrees are only for local Git projects.');
+    const location = await projectLocation(project.path);
+    if (!location.repositoryRoot) throw new Error(`${project.name} isn't a Git repository, so coding tasks can't get their own worktrees.`);
+    let branch = project.integrationBranch;
+    if (!branch) {
+      branch = await resolveIntegrationBranch(location.repositoryRoot);
+      if (!branch) throw new Error(`Set the integration branch to an existing local branch, such as main. Relay will not use whichever branch is checked out.`);
+    } else await this.setIntegrationBranch(project, branch);
+    project.isolateAgentTasks = true;
+    project.integrationBranch = branch;
+    this.host.changed();
+  }
+
+  /**
+   * The branch this project integrates into. Recorded on the project the first time it is needed.
+   * Origin's default, then main, then master — never the branch that happens to be checked out.
+   */
+  async ensureIntegrationBranch(projectId: string): Promise<string> {
+    const project = this.get(projectId);
+    if (project.location) throw new IntegrationBlocked('Remote projects do not merge local worktrees.');
+    if (project.integrationBranch) {
+      try { await this.setIntegrationBranch(project, project.integrationBranch); }
+      catch (error) { throw new IntegrationBlocked(`${(error as Error).message} The worktree was kept.`); }
+      return project.integrationBranch;
+    }
+    const location = await projectLocation(project.path);
+    if (!location.repositoryRoot) throw new IntegrationBlocked(`${project.name} isn't a Git repository, so it has no integration branch.`);
+    const branch = await resolveIntegrationBranch(location.repositoryRoot);
+    if (!branch) throw new IntegrationBlocked(`Set the integration branch for ${project.name} to an existing local branch, such as main. Relay will not use whichever branch is checked out.`);
+    project.integrationBranch = branch;
+    this.host.changed();
+    return branch;
   }
 
   /** Forgets the project in Relay. Its folder, branches and task worktrees are never touched. */
@@ -605,7 +716,7 @@ export class ProjectService {
     if (result.exitCode === 3) throw new Error(`The folder ${project.path} wasn’t found on the server.`);
     const known = result.exitCode === null ? undefined : exits[result.exitCode];
     if (known) throw new Error(known);
-    if (isUnknownHostKey(result.stderr)) throw new Error('Relay hasn’t confirmed this server’s fingerprint yet. Use Test connection in Edit project.');
+    if (isUnknownHostKey(result.stderr)) throw new Error('Relay hasn’t confirmed this server’s fingerprint yet. Use Test connection in Project settings.');
     throw new Error(result.stderr.trim().slice(0, 400) || fallback);
   }
 
@@ -743,12 +854,13 @@ export class ProjectService {
     const workspace: ProjectWorkspace = { id: createHash('sha256').update(`${projectId}\0${taskId}`).digest('hex').slice(0, 32), projectId, projectPath: location.folder,
       executionPath: location.folder, resourceKey: location.resourceKey, mode: readOnly ? 'read-only' : 'shared-serialized', createdAt: Date.now() };
     if (readOnly || !location.repositoryRoot) return workspace;
+    const integration = await this.ensureIntegrationBranch(projectId);
     const root = futureFolder(this.host.workspaceRoot);
     // Prevent a configured worktree store from aliasing the checkout or nesting in it.
     if (foldersOverlap(root, location.repositoryRoot)) throw new Error('Task workspaces must be stored outside the project repository.');
     fs.mkdirSync(root, { recursive: true });
     workspace.repositoryRoot = location.repositoryRoot;
-    workspace.baseCommit = await git(location.folder, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    workspace.baseCommit = await git(location.repositoryRoot, ['rev-parse', '--verify', `${integration}^{commit}`]);
     workspace.sourceDirty = (await git(location.folder, ['status', '--porcelain=v1', '--untracked-files=normal'])).length > 0;
     workspace.branch = `relay/task/${workspace.id}`;
     workspace.worktreePath = path.join(root, workspace.id);
@@ -776,38 +888,51 @@ export class ProjectService {
     const files = (await git(worktreePath, ['diff', '--name-status', '--no-renames', baseCommit])).split('\n').filter(Boolean)
       .map(line => { const [status, ...rest] = line.split('\t'); return { status, path: rest.join('\t') }; });
     const untracked = (await git(worktreePath, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
+    const dirty = (await git(worktreePath, ['status', '--porcelain=v1', '--untracked-files=normal'])).length > 0;
     const full = await git(worktreePath, ['diff', '--no-color', '--no-renames', baseCommit], 32 * 1024 * 1024);
-    return { branch, baseCommit, worktreePath, commits, files, untracked, diff: full.slice(0, MAX_REVIEW_DIFF), diffTruncated: full.length > MAX_REVIEW_DIFF };
+    const project = this.get(workspace.projectId);
+    return { branch, baseCommit, worktreePath, commits, files, untracked, dirty, integrationBranch: project.integrationBranch ?? '', diff: full.slice(0, MAX_REVIEW_DIFF), diffTruncated: full.length > MAX_REVIEW_DIFF };
   }
 
   /**
-   * Commits pending worktree changes on the task branch, merges the branch into whatever the project checkout has
-   * checked out, then removes the worktree. Git refuses to overwrite the user's own uncommitted changes; a conflicted
-   * merge is aborted so the checkout is left as it was.
+   * Merges the task branch into the recorded integration branch, verifies that result, then removes the worktree.
+   * The agent commits on the task branch first. A dirty worktree, a checkout that is not the integration branch,
+   * or a conflict keeps the worktree and raises one IntegrationBlocked request. This never pushes.
    */
-  async mergeWorktree(workspace: ProjectWorkspace, title: string): Promise<{ commits: number; target: string }> {
-    const { worktreePath, branch, repositoryRoot } = await this.checkedWorktree(workspace);
-    const target = await git(repositoryRoot, ['symbolic-ref', '--short', 'HEAD'])
-      .catch(() => { throw new Error('The project checkout is not on a branch. Check out a branch before merging.'); });
+  async mergeWorktree(workspace: ProjectWorkspace, title: string, integrationBranch: string): Promise<{ commits: number; target: string }> {
+    const target = safeBranchName(integrationBranch);
+    const { worktreePath, branch, baseCommit, repositoryRoot } = await this.checkedWorktree(workspace);
     if (await git(worktreePath, ['status', '--porcelain=v1', '--untracked-files=normal'])) {
-      await git(worktreePath, ['add', '-A']);
-      await git(worktreePath, ['commit', '-m', title.trim().slice(0, 200) || 'Task changes']);
+      throw new IntegrationBlocked(`Commit the remaining changes on ${branch}, then merge into ${target} again. The worktree was kept.`);
     }
-    const commits = Number(await git(repositoryRoot, ['rev-list', '--count', `HEAD..${branch}`]));
+    const commits = Number(await git(worktreePath, ['rev-list', '--count', `${baseCommit}..HEAD`]));
+    let landed = 0;
     if (commits > 0) {
-      try {
-        await git(repositoryRoot, ['merge', '--no-ff', '-m', `Merge ${branch}: ${title.trim().slice(0, 150) || 'task changes'}`, branch]);
-      } catch (error) {
-        const conflicted = await git(repositoryRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false);
-        if (conflicted) {
-          await git(repositoryRoot, ['merge', '--abort']);
-          throw new Error(`Merging ${branch} into ${target} conflicts, so nothing was merged. Ask the agent to bring its branch up to date with ${target}, or merge it yourself.`);
+      const current = await git(repositoryRoot, ['symbolic-ref', '--short', 'HEAD'])
+        .catch(() => { throw new IntegrationBlocked(`The project folder is not on ${target}. Check out ${target}, then merge again. The worktree was kept.`); });
+      if (current !== target) throw new IntegrationBlocked(`This project integrates into ${target}, and the project folder is on ${current}. Check out ${target}, then merge again. The worktree was kept.`);
+      const ahead = Number(await git(repositoryRoot, ['rev-list', '--count', `HEAD..${branch}`]));
+      if (ahead > 0) {
+        landed = ahead;
+        try {
+          await git(repositoryRoot, ['merge', '--no-ff', '-m', `Merge ${branch}: ${title.trim().slice(0, 150) || 'task changes'}`, branch]);
+        } catch (error) {
+          const conflicted = await git(repositoryRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false);
+          if (conflicted) {
+            await git(repositoryRoot, ['merge', '--abort']);
+            throw new IntegrationBlocked(`Merging ${branch} into ${target} conflicts, so nothing was merged. Update the task branch with ${target}, then merge again. The worktree was kept.`);
+          }
+          throw new IntegrationBlocked(`Couldn't merge ${branch} into ${target}: ${(error as Error).message} The worktree was kept.`);
         }
-        throw new Error(`Couldn't merge ${branch} into ${target}: ${(error as Error).message}`);
       }
+      const still = await git(repositoryRoot, ['symbolic-ref', '--short', 'HEAD']).catch(() => '');
+      if (still !== target) throw new IntegrationBlocked(`The merge did not leave the project folder on ${target}, so the worktree was kept.`);
+      try { await git(repositoryRoot, ['merge-base', '--is-ancestor', branch, 'HEAD']); }
+      catch { throw new IntegrationBlocked(`The merge into ${target} did not verify, so the worktree was kept.`); }
+      if (await git(repositoryRoot, ['status', '--porcelain=v1'])) throw new IntegrationBlocked(`The merge into ${target} left the project folder dirty, so the worktree was kept.`);
     }
     await this.removeWorktree(workspace);
-    return { commits, target };
+    return { commits: landed, target };
   }
 
   /** Deletes a task's worktree folder and branch. Only ever touches Relay's own workspace store. */

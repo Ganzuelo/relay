@@ -23,6 +23,20 @@ export function ago(ts: number, now = Date.now()): string {
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d > 330 ? 'numeric' : undefined });
 }
 
+/** Placeholder rows shaped like the settings rows they stand in for, so the page keeps its layout while loading. */
+export function SkeletonRows({ label, count = 1, widths = ['42%', '68%'], heads = [18, 16], icon = true }: { label: string; count?: number; widths?: string[]; heads?: number[]; icon?: boolean }) {
+  return <div className="skeleton-rows" role="status" aria-busy="true" aria-label={label}>
+    {Array.from({ length: count }, (_, i) => (
+      <div key={i} className="settings-row skeleton-row" aria-hidden="true">
+        {icon && <span className="skeleton skeleton--icon" />}
+        <span className="settings-row__stack skeleton-row__lines">
+          {widths.map((width, j) => <span key={j} className="skeleton-row__line" style={{ height: heads[j] ?? 16 }}><span className="skeleton" style={{ width: j ? `calc(${width} - ${i * 9}%)` : width }} /></span>)}
+        </span>
+      </div>
+    ))}
+  </div>;
+}
+
 export function useProjectGit(projectId: string, folderMissing: boolean) {
   const [git, setGit] = useState<ProjectGit | null>(null);
   const [loading, setLoading] = useState(false);
@@ -46,6 +60,9 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
   const [commits, setCommits] = useState<Record<string, GitCommit[] | string>>({});
   const [picker, setPicker] = useState<HTMLElement | null>(null);
   const [viewing, setViewing] = useState(false);
+  // The commit list starts collapsed; the summary row already shows the last commit.
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => { setExpanded(false); }, [project.id]);
   // Branch tips move on refresh, so commit lists are fetched again.
   useEffect(() => { setCommits({}); }, [git]);
 
@@ -61,8 +78,8 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
     <ProjectSectionHeader title="Repository" menu={menu} actions={git?.repo && <button className="icon-button icon-button--ghost icon-button--small" aria-label="Refresh Git" title="Refresh" disabled={loading} onClick={onRefresh}><Icon name="refresh-cw" size={14} /></button>} />
     {remote && <div className="project-repository-link"><a className="git-section__repo" href={remote.url} target="_blank" rel="noreferrer" title={`Open ${remote.provider === 'other' ? new URL(remote.url).hostname : PROVIDER_NAMES[remote.provider]} repository ${remote.label}`} aria-label={`Open ${remote.provider === 'other' ? new URL(remote.url).hostname : PROVIDER_NAMES[remote.provider]} repository ${remote.label}`}><ProjectProviderIcon provider={remote.provider} />{remote.label}<Icon name="external-link" size={13} /></a></div>}
   </>;
-  if (!git) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">Reading Git…</div></div></div>;
-  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{unavailable ?? (project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.')}{!remote && ' Add a repository link in Edit project.'}</div></div></div>;
+  if (!git) return <div className="settings-section">{head}<div className="settings-card"><SkeletonRows label="Reading Git" widths={['38%', '64%']} heads={[20, 16]} /></div></div>;
+  if (!git.repo) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row text-tertiary">{unavailable ?? (project.location ? 'This server folder isn’t a Git repository.' : 'This folder isn’t a Git repository.')}</div></div></div>;
   if (git.error) return <div className="settings-section">{head}<div className="settings-card"><div className="settings-row"><span className="confirm-dialog__error">{git.error}</span></div></div></div>;
 
   const current = git.branches.find(b => b.current);
@@ -78,7 +95,8 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
   const item = (b: GitBranch): MenuItem => ({
     label: b.name, sub: `${b.current ? 'Checked out · ' : ''}${ago(b.last.at)}`,
     trailing: b.name === (name ?? '') ? '✓' : b.relayTask ? 'Agent task' : b.name === git.base ? 'Base' : undefined,
-    onSelect: () => setSelected(b.current ? null : b.name),
+    // Picking another branch is a request to see its commits.
+    onSelect: () => { setSelected(b.current ? null : b.name); if (!b.current) setExpanded(true); },
   });
   const items: MenuItem[] = [
     ...(current ? [item(current)] : [{ label: 'Detached HEAD', sub: 'Checked out', trailing: other ? undefined : '✓', onSelect: () => setSelected(null) }]),
@@ -113,13 +131,17 @@ export function ProjectGitSection({ project, git, loading, onRefresh, unavailabl
             <span className="text-secondary git-branch__last">{last ? `Last commit ${ago(last.at)}: ${last.subject} (${last.author})` : 'No commits yet.'}</span>
           </span>
           {other && <button type="button" className="git-summary__back text-secondary" onClick={() => setSelected(null)}>Back to {git.current ?? 'HEAD'}</button>}
+          {(other || git.recent.length > 0) && <button type="button" className="icon-button icon-button--ghost icon-button--small git-summary__toggle" aria-expanded={expanded} aria-controls={`git-commits-${project.id}`}
+            aria-label={expanded ? 'Hide commits' : 'Show commits'} title={expanded ? 'Hide commits' : 'Show commits'} onClick={() => setExpanded(v => !v)}>
+            <Icon name="chevron-down" size={14} />
+          </button>}
         </div>
-        <div className="git-commits">
-          {!list ? <div className="text-tertiary">Loading…</div>
+        {expanded && (other || git.recent.length > 0) && <div className="git-commits" id={`git-commits-${project.id}`}>
+          {!list ? <SkeletonRows label="Loading commits" icon={false} count={3} widths={['70%']} heads={[18]} />
             : typeof list === 'string' ? <div className="confirm-dialog__error">{list}</div>
             : list.length === 0 ? <div className="text-tertiary">{other ? `No commits beyond ${git.base}.` : 'No commits yet.'}</div>
             : <CommitList commits={list} note={other && other.name !== git.base ? `Not on ${git.base} yet` : 'Latest commits'} />}
-        </div>
+        </div>}
       </div>
       {picker && <Menu anchor={picker} placement="below-start" className="branch-menu" items={items} onClose={() => { setPicker(null); picker.focus(); }} />}
       {viewing && <ChangesDialog project={project} onClose={() => setViewing(false)} />}
@@ -189,6 +211,8 @@ function CommitList({ commits, note }: { commits: GitCommit[]; note?: string }) 
 }
 
 const DOCS_SHOWN = 8;
+/** Rows each project's docs list showed last time, so its skeleton reserves the same space on the next visit. */
+const docRows = new Map<string, number>();
 
 /** Markdown in the project root and docs-like folders, most recently changed first; each opens in the default app. */
 export function ProjectDocs({ project, folderMissing, menu }: { project: Project; folderMissing: boolean; menu?: ReactNode }) {
@@ -204,11 +228,13 @@ export function ProjectDocs({ project, folderMissing, menu }: { project: Project
 
   const open = (doc: ProjectDoc) => api().openProjectDoc(project.id, doc.path).catch(e => setDocs(cleanError(e)));
   const shown = Array.isArray(docs) ? (all ? docs : docs.slice(0, DOCS_SHOWN)) : [];
+  // Shown rows plus the "Show all" row; 0 means the one-line empty message.
+  if (Array.isArray(docs)) docRows.set(project.id, Math.min(docs.length, DOCS_SHOWN) + (docs.length > DOCS_SHOWN ? 1 : 0));
   return (
     <div className="settings-section">
       <ProjectSectionHeader title="Docs" menu={menu} meta={Array.isArray(docs) && <span className="text-tertiary project-todos__count">{docs.length}</span>} />
       <div className="settings-card">
-        {folderMissing ? <div className="settings-row text-tertiary">Locate the project folder to read docs.</div> : docs === null && <div className="settings-row text-tertiary">Looking for docs…</div>}
+        {folderMissing ? <div className="settings-row text-tertiary">Locate the project folder to read docs.</div> : docs === null && (docRows.get(project.id) === 0 ? <SkeletonRows label="Looking for docs" icon={false} widths={['58%']} heads={[18]} /> : <SkeletonRows label="Looking for docs" count={docRows.get(project.id) ?? 3} widths={['34%', '52%']} />)}
         {typeof docs === 'string' && <div className="settings-row"><span className="confirm-dialog__error">{docs}</span></div>}
         {Array.isArray(docs) && docs.length === 0 && <div className="settings-row text-tertiary">{folders ? 'No Markdown files in the chosen folders.' : 'No Markdown files in the project root or a docs folder.'} Choose docs folders from the module menu.</div>}
         {shown.map(doc => (

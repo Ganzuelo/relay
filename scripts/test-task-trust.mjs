@@ -2,6 +2,7 @@
 // Real Coordinator and real Claude Code adapter callback; the vendor SDK and runtime registry are mocked.
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -33,10 +34,12 @@ const { Coordinator, saveState, realClaude, RELAY_TOOLS } = createRequire(import
 
 let c = new Coordinator(async () => ({ response: 1 }));
 c.state.skillSources = [];
-const projectPath = path.join(dir, 'project'); fs.mkdirSync(path.join(projectPath, 'src'), { recursive: true });
+// Project folders live outside this repository: inside it, Git projects would get task worktrees, which Relay refuses to nest in the repo.
+const fixtures = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-task-trust-'));
+const projectPath = path.join(fixtures, 'project'); fs.mkdirSync(path.join(projectPath, 'src'), { recursive: true });
 const file = path.join(projectPath, 'src', 'a.ts'); fs.writeFileSync(file, 'x');
-const outside = path.join(dir, 'outside'); fs.mkdirSync(outside);
-const otherPath = path.join(dir, 'other'); fs.mkdirSync(otherPath);
+const outside = path.join(fixtures, 'outside'); fs.mkdirSync(outside);
+const otherPath = path.join(fixtures, 'other'); fs.mkdirSync(otherPath);
 const project = await c.projects.save({ name: 'Trusted', path: projectPath, instructions: '', instructionFilePolicy: 'ask' });
 const other = await c.projects.save({ name: 'Other', path: otherPath, instructions: '', instructionFilePolicy: 'ask' });
 const agent = (name, permissions, runtime = 'claude-code') => {
@@ -160,12 +163,13 @@ try {
   assert.equal(task(restored).trustedProjectId, project.id);
   assert.equal(c.trustedProjectRead(restored, file), true, 'binding survives restart');
 
-  // Coordination tools that only read or report the agent's own work don't prompt; ownership changes still do.
-  for (const tool of ['list_work', 'list_tickets', 'report_work']) assert.ok(RELAY_TOOLS.includes(tool), tool);
-  for (const tool of ['review_work', 'manage_ticket', 'set_task_contract']) assert.ok(!RELAY_TOOLS.includes(tool), tool);
+  // Coordination tools that read or report the agent's own work don't prompt, nor do tickets (Relay enforces their
+  // rules itself; see test-ticket-permissions). Review acceptance and contract changes still ask.
+  for (const tool of ['list_work', 'list_tickets', 'manage_ticket', 'report_work']) assert.ok(RELAY_TOOLS.includes(tool), tool);
+  for (const tool of ['review_work', 'set_task_contract']) assert.ok(!RELAY_TOOLS.includes(tool), tool);
 
   console.log('task trust: all checks passed');
 } finally {
   c.closeMemory?.();
-  fs.rmSync(dir, { recursive: true, force: true });
+  for (const d of [dir, fixtures]) fs.rmSync(d, { recursive: true, force: true });
 }

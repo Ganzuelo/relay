@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { DeploymentConnection, DeploymentConnectionInput, DeploymentLink, DeploymentStatus, Project, RepositoryProvider } from '../../shared/types';
 import { deploymentUrl, validateDeploymentLinks } from '../../shared/deployments';
 import { commitUrl } from '../../shared/repository';
@@ -6,7 +6,7 @@ import '../styles/project-modules.css';
 import { api, Icon } from '../lib/ui';
 import { Select } from './controls';
 import { Modal } from './Modal';
-import { ago } from './ProjectPanels';
+import { ago, SkeletonRows } from './ProjectPanels';
 import { PROVIDER_NAMES, ProjectProviderIcon } from './ProjectProviders';
 import { ProjectSectionHeader } from './ProjectSectionHeader';
 import '../styles/project-integrations.css';
@@ -18,19 +18,22 @@ export function DeploymentFields({ value, onChange, disabled, projectId }: { pro
   const [connections, setConnections] = useState<DeploymentConnection[]>([]);
   useEffect(() => { let live = true; if (projectId && api().listDeploymentConnections) api().listDeploymentConnections(projectId).then(items => { if (live) setConnections(items); }, () => {}); return () => { live = false; }; }, [projectId]);
   const patch = (id: string, patch: Partial<DeploymentLink>) => onChange(value.map(link => link.id === id ? { ...link, ...patch } : link));
-  return <section className="project-integrations" aria-label="Deployment settings"><h3 className="settings-section__title">Deployments</h3>
-    <p className="settings-section__note">Save site links without signing in. Removing a link leaves the hosted site in place.</p>
-    {value.map(link => <div className="project-integrations__entry" key={link.id}>
-      <label className="role-field">Label<input className="field" aria-label="Deployment label" maxLength={80} disabled={disabled} value={link.label} onChange={e => patch(link.id, { label: e.target.value })} /></label>
-      <Select ariaLabel="Deployment provider" disabled={disabled} value={link.provider} options={['vercel', 'github-pages', 'other'].map(value => ({ value, label: PROVIDER_NAMES[value as keyof typeof PROVIDER_NAMES] }))} onChange={provider => patch(link.id, { provider: provider as DeploymentLink['provider'], connectionId: undefined })} />
-      <label className="role-field">Site URL<input className="field" aria-label="Deployment site URL" type="url" disabled={disabled} value={link.url} placeholder="https://example.com" onChange={e => patch(link.id, { url: e.target.value })} /></label>
-      <label className="role-field">Environment (optional)<input className="field" aria-label="Deployment environment" disabled={disabled} maxLength={80} value={link.environment ?? ''} placeholder="Production, preview, or your own label" onChange={e => patch(link.id, { environment: e.target.value || undefined })} /></label>
-      <label className="role-field">Dashboard URL (optional)<input className="field" aria-label="Deployment dashboard URL" disabled={disabled} value={link.dashboardUrl ?? ''} placeholder="https://vercel.com/…" onChange={e => patch(link.id, { dashboardUrl: e.target.value || undefined })} /></label>
-      {projectId && <Select ariaLabel={`Status connection for ${link.label || 'site'}`} disabled={disabled} value={link.connectionId ?? ''} options={[{ value: '', label: 'No status connection' }, ...connections.filter(c => c.provider === link.provider).map(c => ({ value: c.id, label: c.name })), ...(link.connectionId && !connections.some(c => c.id === link.connectionId) ? [{ value: link.connectionId, label: 'Disconnected connection' }] : [])]} onChange={connectionId => patch(link.id, { connectionId: connectionId || undefined })} />}
-      <button type="button" className="icon-button icon-button--small" disabled={disabled} aria-label={`Remove ${link.label || 'site link'}`} title="Remove site link" onClick={() => onChange(value.filter(item => item.id !== link.id))}><Icon name="trash" size={14} /></button>
-    </div>)}
-    <button type="button" className="pill-button" disabled={disabled || value.length >= 30} onClick={() => onChange([...value, { id: crypto.randomUUID(), label: '', url: '', provider: 'other' }])}><Icon name="plus" size={14} />Add site link</button>
-  </section>;
+  const providers = ['vercel', 'github-pages', 'other'].map(item => ({ value: item, label: PROVIDER_NAMES[item as keyof typeof PROVIDER_NAMES] }));
+  return <>
+    {value.map(link => {
+      const name = link.label || 'Site';
+      return <Fragment key={link.id}>
+        <div className="settings-row"><span>Label</span><input className="field field--wide" aria-label="Deployment label" maxLength={80} disabled={disabled} value={link.label} onChange={e => patch(link.id, { label: e.target.value })} /></div>
+        <div className="settings-row"><span>Provider</span><Select ariaLabel="Deployment provider" disabled={disabled} value={link.provider} options={providers} onChange={provider => patch(link.id, { provider: provider as DeploymentLink['provider'], connectionId: undefined })} /></div>
+        <div className="settings-row"><span>Site URL</span><input className="field field--wide" aria-label="Deployment site URL" type="url" disabled={disabled} value={link.url} placeholder="https://example.com" onChange={e => patch(link.id, { url: e.target.value })} /></div>
+        <div className="settings-row"><span>Environment</span><input className="field field--wide" aria-label="Deployment environment" disabled={disabled} maxLength={80} value={link.environment ?? ''} placeholder="Production or preview" onChange={e => patch(link.id, { environment: e.target.value || undefined })} /></div>
+        <div className="settings-row"><span>Dashboard</span><input className="field field--wide" aria-label="Deployment dashboard URL" disabled={disabled} value={link.dashboardUrl ?? ''} placeholder="https://vercel.com/…" onChange={e => patch(link.id, { dashboardUrl: e.target.value || undefined })} /></div>
+        {projectId && <div className="settings-row"><span>Status</span><Select ariaLabel={`Status connection for ${link.label || 'site'}`} disabled={disabled} value={link.connectionId ?? ''} options={[{ value: '', label: 'No status connection' }, ...connections.filter(c => c.provider === link.provider).map(c => ({ value: c.id, label: c.name })), ...(link.connectionId && !connections.some(c => c.id === link.connectionId) ? [{ value: link.connectionId, label: 'Disconnected connection' }] : [])]} onChange={connectionId => patch(link.id, { connectionId: connectionId || undefined })} /></div>}
+        <div className="settings-row"><span className="settings-row__stack"><span>Remove {name}</span><span className="text-secondary">The hosted site stays where it is.</span></span><button type="button" className="pill-button pill-button--small pill-button--danger" disabled={disabled} aria-label={`Remove ${link.label || 'site link'}`} onClick={() => onChange(value.filter(item => item.id !== link.id))}>Remove</button></div>
+      </Fragment>;
+    })}
+    <div className="settings-row"><span className="settings-row__stack"><span>Add a site</span><span className="text-secondary">A link only. Relay does not publish or change the hosted site.</span></span><button type="button" className="pill-button pill-button--small" disabled={disabled || value.length >= 30} onClick={() => onChange([...value, { id: crypto.randomUUID(), label: '', url: '', provider: 'other' }])}><Icon name="plus" size={14} />Add site link</button></div>
+  </>;
 }
 
 function WebLink({ url, label }: { url: string; label: string }) {
@@ -88,7 +91,7 @@ function ConnectionStatus({ projectId, connection, repository, onRemove, onEdit 
     <button type="button" className="icon-button icon-button--small" disabled={busy} aria-label={`Edit ${connection.name} connection`} title="Edit connection or replace token" onClick={onEdit}><Icon name="pencil-square" size={14} /></button>
     <button type="button" className="icon-button icon-button--small" disabled={busy} aria-label={`Remove ${connection.name} connection`} title="Remove connection and saved token" onClick={onRemove}><Icon name="trash" size={14} /></button>
   </div><div className="project-integrations__status" aria-live="polite">
-    {busy && <p className="text-secondary">Checking status…</p>}
+    {busy && !snapshot && <SkeletonRows label="Checking status" icon={false} count={2} widths={['30%']} heads={[18]} />}
     {error && <p className="confirm-dialog__error" role="alert">{error}{snapshot ? ' Showing the last successful check.' : ' Try refreshing again.'}</p>}
     {snapshot ? <><p>{STATUS_NAMES[snapshot.state]} <span className="text-tertiary">Checked {ago(snapshot.checkedAt)}{error ? ' · Stale' : ''}</span>{snapshot.url && <WebLink url={snapshot.url} label={`Open ${connection.name} site`} />}</p>{snapshot.detail && <p className="text-secondary">{snapshot.detail}</p>}
       {snapshot.branch && <p className="text-secondary">Branch: {snapshot.branch}</p>}
@@ -96,15 +99,30 @@ function ConnectionStatus({ projectId, connection, repository, onRemove, onEdit 
   </div></div>;
 }
 
-export function ProjectDeployments({ project, repository, menu }: { project: Project; repository?: Repo; menu?: ReactNode }) {
+/** How many status connections each project had last time, so the loading skeleton reserves their rows. */
+const connectionRows = new Map<string, number>();
+
+export function ProjectDeployments({ project, repository, menu, onConfigure }: { project: Project; repository?: Repo; menu?: ReactNode; onConfigure?(): void }) {
   const [connections, setConnections] = useState<DeploymentConnection[]>([]);
+  // Until the first list arrives, a skeleton holds the space instead of a premature empty state.
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<DeploymentConnection | undefined>();
-  useEffect(() => { let live = true; setConnections([]); setError(''); if (api().listDeploymentConnections) api().listDeploymentConnections(project.id).then(list => { if (live) setConnections(list); }, e => { if (live) setError(cleanError(e)); }); return () => { live = false; }; }, [project.id]);
+  useEffect(() => {
+    let live = true; setConnections([]); setError('');
+    if (!api().listDeploymentConnections) { setLoaded(true); return; }
+    setLoaded(false);
+    api().listDeploymentConnections(project.id).then(list => { connectionRows.set(project.id, list.length); if (live) setConnections(list); }, e => { if (live) setError(cleanError(e)); }).finally(() => { if (live) setLoaded(true); });
+    return () => { live = false; };
+  }, [project.id]);
   const remove = async (id: string) => { try { await api().removeDeploymentConnection(project.id, id); setConnections(items => items.filter(item => item.id !== id)); } catch (e) { setError(cleanError(e)); } };
   return <section className="settings-section" aria-label="Project deployments"><ProjectSectionHeader title="Deployments" menu={menu} actions={<button type="button" className="icon-button icon-button--ghost icon-button--small" title="Connect deployment status" aria-label="Connect deployment status" onClick={() => setAdding(true)}><Icon name="plus" size={14} /></button>} />
-    <div className="settings-card">{!project.deploymentLinks?.length && !connections.length && <div className="settings-row text-tertiary">Add site links in Edit project, or connect a provider to check status.</div>}
+    <div className="settings-card">{!loaded && (() => {
+        // First visit: one row stands in for the empty state, unless saved links already fill the card.
+        const rows = connectionRows.get(project.id) ?? (project.deploymentLinks?.length ? 0 : 1);
+        return rows > 0 && <SkeletonRows label="Loading deployments" count={rows * 2} />;
+      })()}{loaded && !project.deploymentLinks?.length && !connections.length && <div className="settings-row text-tertiary">{onConfigure ? <button type="button" className="text-button" onClick={onConfigure}>Add site links in Project settings</button> : 'Add site links in Project settings'}, or connect a provider to check status.</div>}
       {project.deploymentLinks?.map(link => <div className="settings-row project-integrations__launch" key={link.id}><ProjectProviderIcon provider={link.provider} /><span className="settings-row__stack"><span>{link.label}{link.environment ? ` · ${link.environment}` : ''}</span><span className="text-secondary">Saved link · {PROVIDER_NAMES[link.provider]}{link.connectionId ? ` · ${connections.find(c => c.id === link.connectionId)?.name ?? 'Disconnected connection'}` : ''}</span></span><WebLink url={link.url} label={`Open ${link.label} site`} />{link.dashboardUrl && <WebLink url={link.dashboardUrl} label={`Open ${link.label} dashboard`} />}</div>)}
       {connections.map(connection => <ConnectionStatus key={project.id + connection.id + JSON.stringify(connection)} projectId={project.id} connection={connection} repository={repository} onRemove={() => void remove(connection.id)} onEdit={() => setEditing(connection)} />)}
     </div>{error && <p className="confirm-dialog__error" role="alert">{error}</p>}

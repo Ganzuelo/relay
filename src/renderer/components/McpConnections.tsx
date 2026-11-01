@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { AppState, McpConnection, McpConnectionInput, McpCredentials, SshHostKey } from '../../shared/types';
 import { isUnknownHostKey } from '../../shared/sshHostKey';
 import { MCP_PRESETS, type McpPreset } from '../../shared/mcpPresets';
 import { api, Icon } from '../lib/ui';
 import { Callout, Select, type CalloutTone } from './controls';
 import { connectorLogo } from '../lib/connectorLogos';
-import { ProjectSectionHeader } from './ProjectSectionHeader';
 import { SshFields } from './SshFields';
 
 export const presetFor = (id: string | null | undefined) => MCP_PRESETS.find(p => p.id === id);
@@ -86,11 +85,12 @@ export function ConnectionBadge({ connection: c }: { connection: McpConnection }
   </span>;
 }
 
-function ConnectionStatus({ connection: c }: { connection: McpConnection }) {
+function ConnectionStatus({ connection: c, action }: { connection: McpConnection; action?: ReactNode }) {
   const detail = c.status !== 'connected' ? c.detail : undefined;
   const unknownHost = c.transport === 'ssh' && c.status === 'error' && isUnknownHostKey(detail);
   return <div className="mcp-status"><Callout tone={statusTone(c)} title={unknownHost ? 'Confirm this server' : statusText(c)}>
     {unknownHost ? <HostKeyPrompt connection={c} /> : detail && <p>{detail}</p>}
+    {action}
   </Callout></div>;
 }
 
@@ -264,15 +264,15 @@ function CustomServer({ connection, busy, perform, onSaved, onBack }: FormProps)
 }
 
 /** Keep actionable SSH feedback near the project title when access controls appear lower down. */
-export function ConnectionProblem({ connection }: { connection: McpConnection }) {
-  return ['warn', 'danger'].includes(statusTone(connection)) ? <ConnectionStatus connection={connection} /> : null;
+export function ConnectionProblem({ connection, action }: { connection: McpConnection; action?: ReactNode }) {
+  return ['warn', 'danger'].includes(statusTone(connection)) ? <ConnectionStatus connection={connection} action={action} /> : null;
 }
 
-export function ConnectionAccess({ state, connection, busy, perform, problemsOnly, projectOverview }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform; problemsOnly?: boolean; projectOverview?: boolean }) {
+export function ConnectionAccess({ state, connection, busy, perform, problemsOnly, projectOverview, headingId }: { state: AppState; connection: McpConnection; busy: boolean; perform: Perform; problemsOnly?: boolean; projectOverview?: boolean; headingId?: string }) {
   const tools = <div className="settings-card">{connection.tools.map(tool => <details className="mcp-tool" key={tool.name}><summary>{tool.name}{tool.readOnlyHint && <span className="mcp-tool__hint" title="Declared read-only" aria-label="Declared read-only"><Icon name="shield" size={13} /></span>}</summary><p>{tool.description}</p><pre>{JSON.stringify(tool.inputSchema, null, 2)}</pre></details>)}</div>;
   return <>
     {(!projectOverview && (!problemsOnly || ['warn', 'danger'].includes(statusTone(connection)))) && <ConnectionStatus connection={connection} />}
-    {projectOverview ? <ProjectSectionHeader title="Agent access" /> : <h3 className="detail-group-title">Agent access</h3>}<p className="settings-section__note">{connection.transport === 'ssh' ? 'Choose which agents can run commands on this server. Every command asks for approval, including for Auto agents. Read-only agents cannot run SSH shell commands.' : 'Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.'}</p>
+    {projectOverview ? <h3 id={headingId} tabIndex={headingId ? -1 : undefined} className="settings-section__title">Agent access</h3> : <h3 className="detail-group-title">Agent access</h3>}<p className="settings-section__note">{connection.transport === 'ssh' ? 'Choose which agents can run commands on this server. Every command asks for approval, including for Auto agents. Read-only agents cannot run SSH shell commands.' : 'Choose which agents can use this service. Each tool call asks for approval; tools the server marks read-only can be set to Always allow from the approval card. Read-only agents can only request read-only tools.'}</p>
     <div className="settings-card">{state.bots.map(bot => {
       const supported = bot.runtime === 'codex' || bot.runtime === 'claude-code' || (['openai', 'anthropic'].includes(bot.runtime) && (state.providers[bot.runtime as 'openai' | 'anthropic'].authMode ?? 'account') === 'account');
       const grants = bot.appGrants?.[connection.id] ?? [];
