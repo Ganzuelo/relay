@@ -620,7 +620,10 @@ export class Coordinator implements AgentToolHost {
   private memoryContext(bot: Bot, prompt: string): string {
     if (!this.memoryEnabled()) return '';
     let facts: MemoryFact[];
-    try { facts = this.memory.relevant(prompt, bot.id); } catch { return ''; }
+    try { facts = this.memory.relevant(prompt, bot.id); } catch (error) {
+      console.error('Relay memory retrieval failed:', error);
+      return 'Relay memory retrieval is unavailable for this turn. Do not assume no saved memories exist.';
+    }
     if (!facts.length) return '';
     return ['Relay memory (saved earlier by you, the user or your team; may be outdated, so check anything important):',
       ...facts.map(f => `- #${f.id} ${f.content}${f.authorId ? '' : ' (from the user)'}`)].join('\n');

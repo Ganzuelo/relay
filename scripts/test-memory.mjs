@@ -84,10 +84,41 @@ await check('store: relevant() gives pinned first within budget and counts uses'
 });
 s.close();
 
+await check('retrieval evaluation: crowded pins preserve relevant, visible, trusted context', () => {
+  const store = new MemoryStore(':memory:');
+  try {
+    for (let i = 0; i < 15; i++) store.add({ content: `Pinned convention ${i}: ${String.fromCharCode(65 + i).repeat(70)}`, pinned: true });
+    const target = store.add({ content: 'Deployment requires approval from Morgan.', authorId: 'a' }).fact;
+    const secret = store.add({ content: 'Deployment credentials belong to Casey.', authorId: 'b', private: true }).fact;
+    const stale = store.add({ content: 'Deployment uses the retired cluster.', authorId: 'a' }).fact;
+    for (let i = 0; i < 4; i++) store.feedback(stale.id, false);
+    const facts = store.relevant('deployment approval', 'a');
+    assert.ok(facts.some(f => f.id === target.id), 'relevant fact survives crowded pins');
+    assert.ok(!facts.some(f => f.id === secret.id), 'private fact is excluded');
+    assert.ok(!facts.some(f => f.id === stale.id), 'low-trust fact is excluded');
+    assert.ok(facts.length <= 12);
+    assert.ok(facts.reduce((n, f) => n + f.content.length + 24, 0) <= 2000);
+    assert.equal(new Set(facts.map(f => f.id)).size, facts.length);
+    assert.ok(store.relevant('deployments', 'a').some(f => f.id === target.id), 'stemmed phrasing retrieves target');
+    assert.ok(store.relevant('unrelated zebras', 'a').every(f => f.pinned), 'unmatched query supplies only pins');
+  } finally { store.close(); }
+});
+
 // ---- Coordinator + MCP ----
 const c = new Coordinator(); c.state.skillSources = []; c.state.settings.userName = 'Josh';
 const mcp = new RelayMcp(c.skills, c.connections, c.ui, c, c.memoryTools); await mcp.start(); c.setMcp(mcp);
 const A = c.createBot({ name: 'Ada', runtime: 'codex' }), B = c.createBot({ name: 'Bea', runtime: 'claude-code' });
+await check('retrieval failure is logged and disclosed in model context', () => {
+  const original = c.memory.relevant;
+  const log = console.error;
+  const errors = [];
+  try {
+    c.memory.relevant = () => { throw new Error('fixture failure'); };
+    console.error = (...args) => errors.push(args);
+    assert.match(c.memoryContext(A, 'hello'), /retrieval is unavailable/);
+    assert.equal(errors.length, 1);
+  } finally { c.memory.relevant = original; console.error = log; }
+});
 const clients = new Map();
 const bridge = async id => {
   if (!clients.has(id)) {

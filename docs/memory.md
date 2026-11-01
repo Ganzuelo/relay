@@ -33,6 +33,18 @@ Data: `%APPDATA%\Relay\relay\memory.db` (separate from state.json). `Settings.me
 
 ## Possible next steps
 
+## Retrieval improvement plan (2026-10-31)
+
+Implemented first phase:
+
+1. Log retrieval errors and tell the model that memory retrieval is unavailable, rather than silently supplying empty context.
+2. Retrieve 50 ranked candidates. Give prompt matches first access to half the character and fact budget, then fill remaining space with pins and matches. Present pins first and include each fact once. The existing 12-fact / 2,000-character default remains.
+3. Add offline retrieval evaluations for crowded pins, stemmed queries, unmatched queries, privacy, low trust, context budgets, and failure diagnostics. Run `npm run test:memory` and `npm run typecheck`.
+
+Follow-up phases, requiring separate implementation: build a representative paraphrase evaluation set before choosing hybrid embedding search; add source-message provenance and explicit superseding facts; evaluate optional end-of-task extraction. Semantic deduplication and semantic paraphrase recall are not implemented in this phase.
+
+## Further possibilities
+
 - Embeddings for meaning-level recall if keyword search proves too literal.
 - Optional auto-extraction at task end (Hermes `auto_extract`), off by default because it costs a model call.
 - Memory scope per project/working folder.

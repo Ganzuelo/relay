@@ -343,15 +343,19 @@ export class MemoryStore {
    */
   relevant(prompt: string, viewerId: string, maxChars = 2000, maxFacts = 12): MemoryFact[] {
     const pinned = this.search('', { viewerId, limit: 50 }).filter(f => f.pinned);
-    const matches = this.search(prompt, { viewerId, limit: maxFacts }).filter(f => f.score >= 0.15);
+    const matches = this.search(prompt, { viewerId, limit: 50 }).filter(f => f.score >= 0.15);
     const picked: MemoryFact[] = [];
     let used = 0;
-    for (const f of [...pinned, ...matches]) {
-      if (picked.length >= maxFacts || picked.some(p => p.id === f.id)) continue;
+    const add = (f: MemoryFact, chars: number, count: number) => {
+      if (picked.length >= count || picked.some(p => p.id === f.id)) return;
       const cost = f.content.length + 24;
-      if (used + cost > maxChars) continue;
+      if (used + cost > chars) return;
       picked.push(f); used += cost;
-    }
+    };
+    // Reserve half the slots and characters for prompt matches before filling with pins.
+    for (const f of matches) add(f, Math.floor(maxChars / 2), Math.ceil(maxFacts / 2));
+    for (const f of [...pinned, ...matches]) add(f, maxChars, maxFacts);
+    picked.sort((a, b) => Number(b.pinned) - Number(a.pinned));
     this.markUsed(picked.map(f => f.id));
     return picked;
   }
