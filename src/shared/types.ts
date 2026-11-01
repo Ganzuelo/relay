@@ -931,6 +931,8 @@ export interface RelayNotification {
   approval?: ApprovalInfo;
 }
 
+/** A shadow-git checkpoint of a task folder, taken before an agent turn. The folder's real .git is never touched. */
+export interface CheckpointInfo { id: string; folder: string; label: string; createdAt: number }
 /** One writing task per repository at a time. Keyed by the workspace resourceKey in AppState.projectLeases. */
 export interface ProjectWriterLease {
   /** Record key in AppState.projectLeases: one entry per claiming task, not per repository. */
@@ -1078,6 +1080,9 @@ export interface RelayApi {
   startTask(botId: string, carryContext: boolean): Promise<void>;
   /** User-only: start a fresh task for an agent in a trusted local project (project execution). */
   startProjectTask(projectId: string, botId: string, areas?: string[]): Promise<{ sessionId: string }>;
+  /** User-only shadow checkpoints for the active task's folder. */
+  listTaskCheckpoints(botId: string): Promise<CheckpointInfo[]>;
+  restoreTaskCheckpoint(botId: string, checkpointId: string): Promise<void>;
   /** User-only: binds the agent's current task to a trusted local project, or clears the binding with null. */
   setTaskProject(botId: string, projectId: string | null, mode?: 'shared' | 'worktree'): Promise<void>;
   taskWorkspaceChanges(botId: string): Promise<TaskWorkspaceChanges>;

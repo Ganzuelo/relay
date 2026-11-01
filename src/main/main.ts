@@ -192,6 +192,8 @@ function registerIpc() {
   handle('resetSession', id => coordinator.resetSession(id));
   handle('startTask', (...args) => coordinator.startTask(...args as Parameters<Coordinator['startTask']>));
   handle('startProjectTask', (projectId, botId) => coordinator.startProjectTask(projectId, botId));
+  handle('listTaskCheckpoints', botId => coordinator.listTaskCheckpoints(botId));
+  handle('restoreTaskCheckpoint', (botId, checkpointId) => coordinator.restoreTaskCheckpoint(botId, checkpointId));
   handle('setTaskProject', (botId, projectId, mode) => coordinator.setTaskProject(botId, projectId, mode));
   handle('taskWorkspaceChanges', botId => coordinator.taskWorkspaceChanges(botId));
   handle('mergeTaskWorkspace', botId => coordinator.mergeTaskWorkspace(botId));

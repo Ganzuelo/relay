@@ -49,6 +49,8 @@ const api: RelayApi = {
   resetSession: call('resetSession') as RelayApi['resetSession'],
   startTask: call('startTask') as RelayApi['startTask'],
   startProjectTask: call('startProjectTask') as RelayApi['startProjectTask'],
+  listTaskCheckpoints: call('listTaskCheckpoints') as RelayApi['listTaskCheckpoints'],
+  restoreTaskCheckpoint: call('restoreTaskCheckpoint') as RelayApi['restoreTaskCheckpoint'],
   setTaskProject: call('setTaskProject') as RelayApi['setTaskProject'],
   taskWorkspaceChanges: call('taskWorkspaceChanges') as RelayApi['taskWorkspaceChanges'],
   mergeTaskWorkspace: call('mergeTaskWorkspace') as RelayApi['mergeTaskWorkspace'],

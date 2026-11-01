@@ -75,5 +75,6 @@ and profiles (= Bots). The value is in the deltas below.
   `@project` mentions, AGENTS.md/CLAUDE.md policy enforcement, and item 1 (FTS5
   session search: transcript index in the memory database, backfilled from saved
   history, exposed as the agent-owned `session_search` tool) shipped (see
-  [todo.md](todo.md)). Item 2 (shadow checkpoints) remains undone and is the next
-  Hermes-derived candidate.
+  [todo.md](todo.md)). Item 2 (shadow checkpoints) shipped as pre-turn snapshots with
+  user rollback ([checkpoints.md](checkpoints.md)); mid-turn snapshots before destructive
+  shell commands were left out.

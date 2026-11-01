@@ -29,6 +29,7 @@
     "test:project-integrations-ui": "node scripts/test-project-integrations-ui.mjs",
     "test:project-settings-ui": "node scripts/test-project-settings-ui.mjs",
     "test:project-trust": "node scripts/test-project-trust.mjs && node scripts/test-project-trust-integration.mjs && node scripts/test-task-trust.mjs && node scripts/test-session-adapters.mjs && node scripts/test-project-trust-ui.mjs",
+    "test:checkpoints": "node scripts/test-checkpoints.mjs",
     "test:worktree": "node scripts/test-worktree.mjs && node scripts/test-worktree-ui.mjs",
     "test:projects": "node scripts/test-projects.mjs",
     "test:project-execution": "node scripts/test-project-execution.mjs",

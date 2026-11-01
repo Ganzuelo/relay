@@ -29,12 +29,15 @@ const state: any = { bots: [bot], messages: { b1: [] }, projects: ${JSON.stringi
 const calls: any[] = [];
 (window as any).calls = calls;
 let mergeResult: any = Promise.resolve('Merged');
+let checkpoints: any[] = [{ id: '2'.repeat(40), folder: 'repo', label: "Before Builder's turn", createdAt: Date.now() }, { id: '1'.repeat(40), folder: 'repo', label: "Before Builder's turn", createdAt: Date.now() - 60000 }];
 const changes = { branch: ${JSON.stringify(workspace.branch)}, baseCommit: 'abcdef1234567', worktreePath: 'C:\\\\store\\\\x', commits: 1,
   files: [{ status: 'M', path: 'a.txt' }], untracked: ['b.txt'], dirty: false, integrationBranch: 'main', diff: 'diff --git a/a.txt b/a.txt\\n-one\\n+two', diffTruncated: false };
 (window as any).relay = { listSkills: async () => [], listModels: async () => [], listMcpConnections: async () => [], listProjects: async () => [], listTickets: async () => [], listCommands: async () => [], onEvent: () => () => {},
   taskWorkspaceChanges: async (id: string) => { calls.push(['changes', id]); return changes; },
   mergeTaskWorkspace: (id: string) => { calls.push(['merge', id]); return mergeResult; },
   discardTaskWorkspace: async (id: string) => { calls.push(['discard', id]); return 'Discarded'; },
+  listTaskCheckpoints: async (id: string) => { calls.push(['checkpoints', id]); return checkpoints; },
+  restoreTaskCheckpoint: async (id: string, checkpointId: string) => { calls.push(['rollback', id, checkpointId]); checkpoints = [{ id: 'c'.repeat(40), folder: 'repo', label: 'Restored checkpoint 1111111', createdAt: Date.now() }, ...checkpoints]; },
   setTaskProject: async (...args: any[]) => { calls.push(['bind', ...args]); },
   submitPrompt: async (...args: any[]) => { calls.push(['submit', ...args]); } };
 const root = createRoot(document.getElementById('root')!);
@@ -95,6 +98,19 @@ app.whenReady().then(async () => {
     await wait('!document.querySelector(".worktree-dialog")');
     assert.deepEqual(await evaluate('window.calls.map(c => c[0])'), ['changes', 'merge', 'discard']);
 
+    // Checkpoints: newest first, and rolling back takes two clicks.
+    await evaluate('document.querySelector(".task-project__checkpoints").click()');
+    await wait('document.querySelectorAll(".checkpoint-list li").length === 2');
+    assert.match(await evaluate('document.querySelector(".checkpoint-list li").textContent'), /latest/);
+    await evaluate('document.querySelectorAll(".checkpoint-list li")[1].querySelector("button").click()');
+    assert.equal(await evaluate('window.calls.filter(c => c[0] === "rollback").length'), 0, 'first click only asks for confirmation');
+    await evaluate(button('Roll back folder') + '.click()');
+    await wait('document.querySelectorAll(".checkpoint-list li").length === 3');
+    assert.deepEqual(await evaluate('window.calls.find(c => c[0] === "rollback")'), ['rollback', 'b1', '1'.repeat(40)]);
+    assert.match(await evaluate('document.body.textContent'), /saved as a checkpoint/);
+    await evaluate('Array.from(document.querySelectorAll("button")).find(b => b.getAttribute("aria-label") === "Close checkpoints").click()');
+    await wait('!document.querySelector(".checkpoint-list")');
+
     // Before the first run, the chip says when the worktree will appear and there is nothing to review.
     await evaluate('window.fixture.noWorktree()');
     await wait('document.querySelector(".task-project .chip").textContent.includes("worktree on next run")');
@@ -117,7 +133,7 @@ app.whenReady().then(async () => {
     await wait('window.calls.some(c => c[0] === "submit")');
     assert.deepEqual(await evaluate('window.calls.filter(c => c[0] === "bind").at(-1)'), ['bind', 'b1', 'p2'], 'sending a @project mention binds the task to that project');
     assert.deepEqual(await evaluate('window.calls.find(c => c[0] === "submit")'), ['submit', 'b1', '@Other fix the thing', [], []]);
-    console.log('PASS: real ChatView shows the worktree chip, offers shared and worktree binding per trusted project, reviews files and diff, keeps merge errors in the dialog, needs two clicks to discard, and binds a task to a @project mention on send.');
+    console.log('PASS: real ChatView shows the worktree chip, offers shared and worktree binding per trusted project, reviews files and diff, keeps merge errors in the dialog, needs two clicks to discard, lists checkpoints and needs two clicks to roll back, and binds a task to a @project mention on send.');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 });

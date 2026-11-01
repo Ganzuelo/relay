@@ -30,6 +30,8 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [x] AGENTS.md/CLAUDE.md upkeep policy enforcement: the Allow / Ask first / Never setting is enforced for file edits and shell writes in both runtimes, and stated in the agent's project instructions (2026-10-31, `npm run test:project-execution`).
 - [x] One integration owner per repository: the user reviews & merges from Review; conflicts and retained-workspace recovery keep the worktree (2026-10-31).
 - [x] Call `ProjectService.touch` when a project task changes state (2026-10-31).
+- [x] Shadow-git checkpoints: a hidden-repo snapshot of the task folder before each turn, user rollback from **Checkpoints** (undoable), 20-snapshot / 500 MB caps; see [checkpoints.md](checkpoints.md) (2026-10-31, `npm run test:checkpoints`).
+- [ ] Checkpoints: per-file restore in the UI, and mid-turn snapshots before destructive shell commands (Hermes does both).
 - [ ] Remote projects: general file browsing and full remote execution.
 - [ ] Live account check for Vercel and GitHub Pages status connections (only injected responses so far).
 - [ ] Later: project memory scope and per-project connectors.
@@ -72,6 +74,7 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 - [ ] Packaging: installer and exe icon (the `.ico` is ready).
 
 ## Verify live (built, only tested offline)
+- [ ] Checkpoint rollback after a real agent turn on a large repository (snapshot time and store size).
 - [ ] Guided new-agent setup interview with a real model (quality depends on the prompt in `src/main/setup.ts`).
 - [ ] Auto permissions with real Claude Code and Codex runs (Codex `untrusted` on Windows is unverified).
 - [ ] A runtime/model switch with a real vendor.

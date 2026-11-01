@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentRef, AppEvent, HandoffInfo, PeerMessageInfo, AppState, AvatarColor, Bot, MemoryFact, MemoryInput, MemoryNote, Message, NewAgentInit, PermissionMode, ProviderKind, Settings, RoleDecision, RoleInput, RoleTemplate, RelayNotification, RuntimeKind, SetupApproval, SetupProposal, TaskCheckpoint, TaskSession } from '../shared/types';
-import type { InstructionFilePolicy, Project, ProjectWorkspace, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
+import type { CheckpointInfo, InstructionFilePolicy, Project, ProjectWorkspace, QueueCommand, QueuedMessage, Ticket, TicketInput, TicketPriority, TicketStatus, TicketType, TodoRef, WorkContract, WorkContractInput } from '../shared/types';
 import { TICKET_PRIORITIES, TICKET_STATUSES, ticketClosed } from '../shared/types';
 import { MAX_MENTIONS, mentionSegments } from '../shared/mentions';
 import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote, TASK_USAGE, TICKET_USAGE, type LocalSlashCommand, type SlashCommand } from '../shared/commands';
@@ -40,6 +40,7 @@ import { accentHex, previewHtml, UI_INSTRUCTIONS, validateForm, validateTable, v
 import { RoutineService } from './routines';
 import { IntegrationBlocked, ProjectService, isolatesAgentTasks, projectLocation } from './projects';
 import { acquireProjectLease, claimAreasFromText, leaseAvailable, normalizeClaimAreas, reconcileProjectLeases, releaseProjectLease, PROJECT_LEASE_TTL_MS } from './projectLeases';
+import { CheckpointService } from './checkpoints';
 import { insideFolder, isInstructionFile, suggestedFolder, tooBroad } from './risk';
 import { realFolderPath } from './paths';
 import { resolveAttachments } from './attachments';
@@ -955,6 +956,45 @@ export class Coordinator implements AgentToolHost {
       if (!roots.some(root => insideFolder(root, target))) return undefined;
     }
     return project.instructionFilePolicy;
+  }
+
+
+  private checkpointService?: CheckpointService;
+
+  private get checkpoints(): CheckpointService {
+    return this.checkpointService ??= new CheckpointService(path.join(app.getPath('userData'), 'relay', 'checkpoints'));
+  }
+
+  /** The folder a task's checkpoints cover: its worktree, or the trusted project folder for shared tasks. */
+  private taskCheckpointFolder(bot: Bot): string | undefined {
+    const worktree = this.taskWorktree(bot);
+    if (worktree) return worktree.executionPath;
+    const project = this.trustedTaskProject(bot);
+    return project?.folderTrust?.root;
+  }
+
+  /** Pre-turn shadow snapshot of a project task's folder. Fail-open: a snapshot problem never blocks a turn. */
+  private async snapshotTaskCheckpoint(bot: Bot, session: TaskSession) {
+    if (!session.projectId && !session.trustedProjectId) return;
+    const folder = this.taskCheckpointFolder(bot);
+    if (!folder) return;
+    try { await this.checkpoints.snapshot(folder, `Before ${bot.name}'s turn`); } catch { /* checkpoints are a safety net, not a gate */ }
+  }
+
+  async listTaskCheckpoints(botId: string): Promise<CheckpointInfo[]> {
+    const bot = this.bot(botId);
+    const folder = this.taskCheckpointFolder(bot);
+    return folder ? this.checkpoints.list(folder) : [];
+  }
+
+  /** User-only rollback. The service snapshots the current state first, so the rollback is itself undoable. */
+  async restoreTaskCheckpoint(botId: string, checkpointId: string): Promise<void> {
+    const bot = this.bot(botId);
+    if (this.runs.has(botId)) throw new Error(`Stop ${bot.name} or wait for the turn to finish before rolling back.`);
+    const folder = this.taskCheckpointFolder(bot);
+    if (!folder) throw new Error('This task has no project folder to roll back.');
+    await this.checkpoints.restore(folder, checkpointId);
+    this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: `Rolled back ${folder} to checkpoint ${checkpointId.slice(0, 7)}. A safety snapshot of the previous state was taken first.` });
   }
 
   /** Creates (or re-validates) the active task's worktree before a run. Read-only agents read the shared checkout instead. */
@@ -2044,6 +2084,7 @@ export class Coordinator implements AgentToolHost {
     if (session.workspaceMode === 'worktree') await this.prepareTaskWorktree(bot, session);
     if (session.projectId) this.verifyProjectBoundary(bot, session);
     if (session.trustedProjectId) this.projects.touch(session.trustedProjectId);
+    await this.snapshotTaskCheckpoint(bot, session);
     // Preparation can yield. Recheck immediately before committing delivery; no await below.
     if (opts.queuedId) {
       const item = bot.queue?.find(q => q.id === opts.queuedId);
