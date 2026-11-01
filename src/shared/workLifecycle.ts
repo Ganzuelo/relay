@@ -6,7 +6,7 @@ export const routineWorkTransition = (w: WorkLifecycle) =>
   || (w.state === 'waiting' && w.cause !== 'explicit-report');
 
 /** Read-only projection. Raw revision events remain in state.messages for diagnostics and reload. */
-function classify(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Map<Message, WorkLifecycle> {
+function classify(messages: Message[], bots: Bot[], history: Record<string, Message[]>, privatePlacement = false): Map<Message, WorkLifecycle> {
   const found = new Map<Message, WorkLifecycle>();
   const assignments = new Map<string, { owner: Bot; session: NonNullable<Bot['sessions']>[number] } | null>();
   for (const owner of bots) for (const session of owner.sessions ?? []) {
@@ -21,7 +21,7 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
   };
   for (const m of messages) {
     // Cards, authored text and events with extra payloads cannot be historical lifecycle records.
-    if (m.role !== 'event' || m.fromAgent || m.peer || m.exchange || m.approval || m.audio || m.ui || m.table || m.form || m.tool || m.question || m.setup || m.memory || m.skill || m.attachments?.length || m.workIndicator) continue;
+    if (m.role !== 'event' || m.fromAgent || m.peer || m.exchange || m.approval || m.audio || m.image || m.ui || m.table || m.form || m.tool || m.question || m.setup || m.memory || m.skill || m.attachments?.length || m.workIndicator) continue;
     if (m.workLifecycle) {
       const w = m.workLifecycle;
       if (m.sessionId === w.targetSessionId && m.id === `work:${w.assignmentId}:${w.revision}:${m.botId}`
@@ -38,6 +38,16 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
     const targetSession = m.botId === owner.id ? session.id : m.botId === c.coordinatorId ? p.supervisorSessionId : undefined;
     if (!targetSession || m.sessionId !== targetSession) continue;
     const revision = Number(match[2]), prefix = `${owner.name}: ${c.deliverable} \u2014 `;
+    // Older generated rows have reserved IDs plus a saved assignment/session and exact generated prefix.
+    // Keep arbitrary events and authored lookalikes; placement does not alter adapter history policy.
+    if (privatePlacement && revision <= p.revision && m.text.startsWith(prefix)) {
+      const state = /^(queued|running|waiting|blocked|error|idle-unfinished|review|complete)(?:$|\. )/.exec(m.text.slice(prefix.length))?.[1] as WorkLifecycle['state'] | undefined;
+      if (state) {
+        found.set(m, { assignmentId: p.id, ownerId: owner.id, ownerSessionId: session.id, targetSessionId: targetSession,
+          revision, state, cause: 'lifecycle' });
+        continue;
+      }
+    }
     const waiting = m.text === prefix + 'waiting. Waiting for user approval';
     if (!waiting && m.text !== prefix + 'running') {
       // Corroborate the latest generated event against the saved contract. Blockers/errors remain visible.
@@ -74,6 +84,16 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
 export function workConversation(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {
   const classified = classify(messages, bots, history);
   return messages.filter(m => !m.internal && !m.workIndicator && !(classified.has(m) && routineWorkTransition(classified.get(m)!)));
+}
+
+/** Presentation only: lifecycle records belong to the private task/pair history. */
+export function workHistory(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {
+  return [...classify(messages, bots, history, true)].map(([m, workLifecycle]) => ({ ...m, workLifecycle }));
+}
+
+export function primaryWorkMessages(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {
+  const classified = classify(messages, bots, history, true);
+  return messages.filter(m => !m.internal && !m.workIndicator && !classified.has(m));
 }
 
 export function projectWorkMessages(messages: Message[], bots: Bot[], history: Record<string, Message[]>): Message[] {

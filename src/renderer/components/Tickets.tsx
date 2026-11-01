@@ -554,7 +554,8 @@ export function TicketsPage({ state, onOpenAgent, onCapture }: { state: AppState
         </div>
         {error && <div className="confirm-dialog__error" role="alert">{error}</div>}
 
-        <WorkBoard state={state} onOpenAgent={onOpenAgent} />
+        <WorkBoard state={state} onOpenAgent={onOpenAgent}
+          matches={(projectId, ownerId) => (project === ANY || (projectId ?? NO_PROJECT) === project) && (assignee === ANY || ownerId === assignee)} />
         {state.tickets.length === 0 ? (
           <div className="settings-card"><div className="settings-row text-tertiary tickets-page__empty">
             Nothing tracked yet. Press {shortcutLabel(state.settings.captureShortcut || 'CommandOrControl+Shift+K')} to write a ticket, or type /ticket in a chat to drop a thought in the Inbox.

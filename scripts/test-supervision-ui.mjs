@@ -63,19 +63,18 @@ app.whenReady().then(async () => {
   try {
     for (const version of ${JSON.stringify([...baseline ? ['before'] : [], 'after'])}) {
       await window.loadFile(path.join(${JSON.stringify(fixture)}, version, 'ui.html'));
-      await wait('document.querySelectorAll(".work-status").length === 1');
+      await wait(version === 'before' ? 'document.querySelectorAll(".work-status").length === 1' : 'document.body.innerText.includes("Task history with")');
       const assertProjection = async () => {
         const rawQueue = await evaluate('document.documentElement.outerHTML.includes("INTERNAL QUEUE PAYLOAD")');
         const standaloneCompletion = await evaluate('Array.from(document.querySelectorAll(".event-line:not(.work-status)")).some(el => el.textContent.includes("Accepted after review"))');
         assert.equal(rawQueue, version === 'before');
         assert.equal(standaloneCompletion, version === 'before');
         assert.equal(await evaluate('document.body.innerText.includes("INTERNAL SUPERVISION SECRET FIXTURE")'), false);
-        assert.equal(await evaluate('document.querySelectorAll(".work-status").length'), 1);
+        assert.equal(await evaluate('document.querySelectorAll(".work-status").length'), version === 'before' ? 1 : 0);
         assert.equal(await evaluate('document.querySelectorAll(".request-panel--chat").length'), 5);
         for (const text of ['Substantive review result preserved', 'Substantive error preserved', 'Relay supervision: authored lookalike', 'Rusty: Lifecycle status fix \u2014 complete. Accepted after review']) assert.equal(await evaluate('document.body.innerText.includes(' + JSON.stringify(text) + ')'), true);
         if (version === 'after') {
-          assert.equal(await evaluate('document.querySelectorAll(".work-status li").length'), 12);
-          assert.ok(await evaluate('document.querySelector(".work-status summary").textContent.includes("complete")'));
+          assert.equal(await evaluate('document.querySelectorAll(".event-line").length && Array.from(document.querySelectorAll(".event-line")).some(el => el.textContent.includes("Lifecycle status fix"))'), false);
           assert.equal(await evaluate('document.querySelectorAll(".message-queue__steer, .message-queue__editor").length'), 0);
         }
       };
@@ -86,12 +85,16 @@ app.whenReady().then(async () => {
         await new Promise(r => setTimeout(r, 100));
         fs.writeFileSync(path.join(${JSON.stringify(captures)}, version + '-' + width + '.png'), await capture());
       }
+      if (version === 'after') {
+        await evaluate('Array.from(document.querySelectorAll("button")).find(b => b.textContent.includes("Task history with")).click()');
+        await wait('document.querySelectorAll(".pair-view .work-status li").length === 12');
+      }
       await evaluate('document.querySelector(".work-status summary").click()');
       assert.equal(await evaluate('document.querySelector(".work-status").open'), true);
       if (version === 'after') {
         await evaluate('document.querySelector(".transcript").scrollTop = document.querySelector(".transcript").scrollHeight');
         fs.writeFileSync(path.join(${JSON.stringify(captures)}, 'after-diagnostics.png'), await capture());
-        await window.reload(); await wait('document.querySelectorAll(".work-status").length === 1'); await assertProjection();
+        await window.reload(); await wait('document.body.innerText.includes("Task history with")'); await assertProjection();
         await evaluate('window.otherTask()'); await wait('document.querySelectorAll(".work-status").length === 0');
       }
     }

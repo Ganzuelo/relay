@@ -81,7 +81,7 @@ app.whenReady().then(async()=>{
   await run(${page(`window.__render('work');await wait(()=>text().includes('Up next'));
     for(const s of ['Now','Needs you','Inbox','Up next','Done this week'])if(!text().includes(s))throw Error('Missing section '+s);
     const keyOf=row=>row.querySelector('.ticket-key')?.textContent;
-    const sections=[...document.querySelectorAll('.settings-section')].map(s=>[s.querySelector('h2').textContent,[...s.querySelectorAll('.todo-row')].map(keyOf)]);
+    const sections=[...document.querySelectorAll('.settings-section:not(.work-board)')].map(s=>[s.querySelector('h2').textContent,[...s.querySelectorAll('.todo-row')].map(keyOf)]);
     const now=document.querySelector('.todo-row.is-doing');
     const end=[...now.querySelector('.todo-row__end').children].map(el=>el.tagName);
     if(now.querySelector('.ticket-title').textContent!=='Count = needs you + inbox. Layout done, wiring the count next.')throw Error('Board should show the description');

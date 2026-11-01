@@ -32,7 +32,7 @@ await build({
 });
 const require = createRequire(import.meta.url);
 
-const { actualApiAdapter, Coordinator, loadState, saveState, projectWorkMessages, workConversation, boundedHistory, recentExcerpts } = require(path.join(dir, 'test.cjs'));
+const { actualApiAdapter, Coordinator, loadState, saveState, projectWorkMessages, primaryWorkMessages, workHistory, workConversation, boundedHistory, recentExcerpts } = require(path.join(dir, 'test.cjs'));
 const c = new Coordinator(); c.state.skillSources = [];
 const boss = c.createBot({ name: 'Bandit', runtime: 'codex' });
 const worker = c.createBot({ name: 'Rusty', runtime: 'codex' });
@@ -244,6 +244,21 @@ try {
 
   // Pass a production-derived fixture to the real ChatView renderer test.
   fs.writeFileSync(path.join(root, 'work-lifecycle-render-fixture.json'), JSON.stringify(snapshot));
+  for (const saved of [snapshot, legacy]) {
+    const before = JSON.stringify(saved);
+    for (const id of [worker.id, boss.id]) {
+      const rows = saved.messages[id];
+      const diagnostics = workHistory(rows, saved.bots, saved.messages);
+      const primary = primaryWorkMessages(rows, saved.bots, saved.messages);
+      assert.equal(diagnostics.length, 10);
+      assert.equal(primary.some(m => diagnostics.some(d => d.id === m.id)), false);
+      assert.equal(primary.filter(m => m.approval).length, rows.filter(m => m.approval).length);
+      const authored = { ...rows.find(m => m.id.startsWith('work:')), id: 'authored-status', role: 'assistant' };
+      assert.ok(primaryWorkMessages([...rows, authored], saved.bots, saved.messages).includes(authored));
+    }
+    assert.equal(JSON.stringify(saved), before, 'private placement preserves diagnostic storage');
+  }
+  console.log('ok - primary placement excludes new and saved lifecycle records; private history, authored messages and approvals survive');
   const visual = structuredClone(snapshot);
   for (const bot of visual.bots) bot.status = 'idle';
   visual.messages[worker.id].push({ id: 'authored-complete-lookalike', botId: worker.id, sessionId: session.id, role: 'assistant',
