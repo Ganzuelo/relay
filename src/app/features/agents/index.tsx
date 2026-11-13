@@ -1,12 +1,21 @@
 import { Bot as BotIcon } from 'lucide-react';
 import { RUNTIME_INFO, type Bot } from '../../../shared/types';
 import { AgentAvatar, Dot, StatePill } from '../../components/identity';
-import { Page, Pending } from '../../components/Page';
+import { ghostButton } from '../../components/controls';
+import { Page } from '../../components/Page';
 import { PanelEmpty, PanelRow } from '../../components/PanelRow';
+import { cn } from '../../lib/cn';
 import { useApp } from '../../state/store';
+import { Conversation } from '../conversation';
 import { STATE_LABEL, agentState, taskTitle } from '../../state/tasks';
 import { navigate, useQuery, useRoute, type Route } from '../../state/ui';
 import type { Feature } from '../types';
+import { AgentDetails } from './AgentDetails';
+import { NewAgent } from './NewAgent';
+
+/** `agents/new` is the creation form and `agents/<id>/settings` an agent's details. Agent ids are UUIDs, so "new" never collides. */
+const NEW = 'new';
+const DETAILS = 'settings';
 
 /** With no agent in the route, the first one is shown, so the page is never empty while agents exist. */
 const currentId = (route: Route, agents: Bot[]) => route.id ?? agents[0]?.id;
@@ -41,16 +50,21 @@ function AgentsPanel() {
 function AgentsPage({ route }: { route: Route }) {
   const agents = useApp(s => s.bots);
   const projects = useApp(s => s.projects);
-  if (route.id === 'new') return <Page title="New agent"><Pending what="Creating an agent here" milestone={3} /></Page>;
+  if (route.id === NEW) return <NewAgent />;
   const agent = agents.find(a => a.id === currentId(route, agents));
-  if (!agent) return <Page title="Agents"><p className="text-muted-foreground">No agents yet.</p></Page>;
+  if (!agent) return <Page title="Agents"><p className="text-muted-foreground">{route.id ? 'This agent isn’t in Relay any more.' : 'No agents yet.'}</p></Page>;
+  if (route.sub === DETAILS) return <AgentDetails agent={agent} />;
   const task = currentTask(agent);
   const project = projects.find(p => p.id === (task?.projectId ?? task?.trustedProjectId));
   const model = `${RUNTIME_INFO[agent.runtime].title}${agent.model ? ` · ${agent.model}` : ''}`;
   return (
-    <Page title={agent.name} leading={<AgentAvatar avatar={agent.avatar} />} actions={<StatePill state={agentState(agent)} />}
+    <Page title={agent.name} leading={<AgentAvatar avatar={agent.avatar} />} flush
+      actions={<>
+        <StatePill state={agentState(agent)} />
+        <button type="button" className={cn(ghostButton, 'h-7.5')} onClick={() => navigate({ feature: 'agents', id: agent.id, sub: DETAILS })}>Details</button>
+      </>}
       subtitle={[task ? taskTitle(task) : agent.label, project?.name, model].filter(Boolean).join(' · ')}>
-      <Pending what={`${agent.name}'s conversation`} milestone={1} className="mx-auto" />
+      <Conversation agent={agent} />
     </Page>
   );
 }

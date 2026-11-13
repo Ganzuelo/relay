@@ -10,7 +10,7 @@ export interface Feature {
   title: string;
   /** Shown on the rail. */
   icon: LucideIcon;
-  /** The list in the panel beside the rail: items or filters. Read the search box with useQuery(). Features without one (Settings) show no panel. */
+  /** The list in the panel beside the rail: items or filters. Read the search box with useQuery(). Features without one show no panel. */
   Panel?: ComponentType;
   /** The "+" in the panel header. */
   create?: { label: string; route: Route };

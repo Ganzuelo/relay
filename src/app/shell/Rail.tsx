@@ -52,7 +52,7 @@ export function Rail() {
       <div className="flex-1" />
       <ThemeToggle />
       <Hint label={`${name || 'You'} · Settings`}>
-        <button type="button" aria-label="Settings" aria-current={isActive(route, 'settings') ? 'page' : undefined} onClick={() => navigate({ feature: 'settings' })} className="mt-2 rounded-full">
+        <button type="button" aria-label="Settings" aria-current={isActive(route, 'settings') ? 'page' : undefined} onClick={() => { navigate({ feature: 'settings' }); showPanel(); }} className="mt-2 rounded-full">
           <UserAvatar name={name} avatar={avatar} />
         </button>
       </Hint>

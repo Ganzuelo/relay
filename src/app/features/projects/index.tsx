@@ -1,19 +1,26 @@
 import { useMemo } from 'react';
 import { Folder, GitBranch } from 'lucide-react';
 import type { Project } from '../../../shared/types';
-import { Card } from '../../components/controls';
+import { Card, ghostButton, solidButton } from '../../components/controls';
 import { Dot, StatePill } from '../../components/identity';
-import { Page, Pending } from '../../components/Page';
+import { Page } from '../../components/Page';
 import { PanelEmpty, PanelRow } from '../../components/PanelRow';
+import { cn } from '../../lib/cn';
 import { useApp } from '../../state/store';
-import { STATE_LABEL, STATE_ORDER, allTasks, countByState, taskTitle } from '../../state/tasks';
+import { STATE_LABEL, STATE_ORDER, allTasks, countByState, taskTitle, type TaskItem } from '../../state/tasks';
 import { navigate, useQuery, useRoute, type Route } from '../../state/ui';
+import { Conversation } from '../conversation';
 import type { Feature } from '../types';
+import { GitActivity } from './GitActivity';
+import { NewProject } from './NewProject';
+import { NewTask } from './NewTask';
 
 const ordered = (projects: Project[]) => [...projects].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastActivityAt - a.lastActivityAt);
 /** With no project in the route, the first one is shown. */
 const currentId = (route: Route, projects: Project[]) => route.id ?? ordered(projects)[0]?.id;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** `projects/<id>/new` is the new-task form; task ids are UUIDs, so they never collide with it. */
+const NEW_TASK = 'new';
 
 function ProjectsPanel() {
   const projects = useApp(s => s.projects);
@@ -44,21 +51,29 @@ function ProjectsPage({ route }: { route: Route }) {
   const agents = useApp(s => s.bots);
   const project = projects.find(p => p.id === currentId(route, projects));
   const tasks = useMemo(() => (project ? allTasks(agents).filter(t => t.projectId === project.id) : []), [agents, project]);
-  if (route.id === 'new') return <Page title="New project"><Pending what="Adding a project here" milestone={2} /></Page>;
-  if (!project) return <Page title="Projects"><p className="text-muted-foreground">No projects yet.</p></Page>;
+  if (route.id === 'new') return <NewProject />;
+  if (!project) return <Page title="Projects"><p className="text-muted-foreground">{route.id ? 'This project isn’t in Relay any more.' : 'No projects yet.'}</p></Page>;
+  if (route.sub === NEW_TASK) return <NewTask key={project.id} project={project} />;
 
   const open = tasks.find(t => t.task.id === route.sub);
   if (open) {
     return (
-      <Page title={taskTitle(open.task)} subtitle={`${project.name} · ${open.agent.name}`} actions={<StatePill state={open.state} />}>
-        <Pending what="The task's conversation, changes and history" milestone={1} className="mx-auto" />
+      <Page title={taskTitle(open.task)} subtitle={`${project.name} · ${open.agent.name}`} actions={<StatePill state={open.state} />} flush>
+        <Conversation agent={open.agent} taskId={open.task.id} />
       </Page>
     );
   }
+  return <ProjectSummary project={project} tasks={tasks} />;
+}
 
+function ProjectSummary({ project, tasks }: { project: Project; tasks: TaskItem[] }) {
+  const newTask = () => navigate({ feature: 'projects', id: project.id, sub: NEW_TASK });
   return (
     <Page title={project.name} subtitle={project.path}
-      actions={project.integrationBranch && <span className="inline-flex h-7 items-center gap-1.5 rounded-sm border px-2.5 text-xs"><GitBranch aria-hidden className="size-3.25" />{project.integrationBranch}</span>}>
+      actions={<>
+        {project.integrationBranch && <span className="inline-flex h-7 items-center gap-1.5 rounded-sm border px-2.5 text-xs"><GitBranch aria-hidden className="size-3.25" />{project.integrationBranch}</span>}
+        <button type="button" className={solidButton} onClick={newTask}>New task</button>
+      </>}>
       <div className="flex max-w-300 flex-col gap-5">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
           {STATE_ORDER.map(state => (
@@ -69,10 +84,8 @@ function ProjectsPage({ route }: { route: Route }) {
           ))}
         </div>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(340px,1fr))] items-start gap-5">
-          <Card title="Recent Git activity">
-            <div className="p-4"><Pending what="This project's commit history" milestone={2} className="border-0 p-0" /></div>
-          </Card>
-          <Card title="Tasks">
+          <GitActivity key={project.id} project={project} />
+          <Card title="Tasks" action={<button type="button" className={cn(ghostButton, 'h-7.5')} onClick={newTask}>New task</button>}>
             {tasks.length === 0 && <p className="p-4 text-[13px] text-muted-foreground">No tasks in this project yet.</p>}
             <ul className="px-2 pb-2.5 pt-1.5">
               {tasks.map(item => (

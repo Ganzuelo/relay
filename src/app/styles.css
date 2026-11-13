@@ -32,6 +32,8 @@
 }
 
 [data-theme="dark"] {
+  /* Native scrollbars and form controls follow the theme. */
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --sidebar: oklch(0.205 0 0);
@@ -81,6 +83,18 @@
   button { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 }
+
+/* Live status text in a conversation ("Working…"): a highlight sweeps across muted text. Still for reduced motion. */
+@utility shimmer {
+  background: linear-gradient(90deg, var(--muted-foreground) 0%, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%, var(--muted-foreground) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
+  @media (prefers-reduced-motion: reduce) { animation: none; background: none; color: var(--muted-foreground); }
+}
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 
 @utility drag { -webkit-app-region: drag; app-region: drag; }
 @utility no-drag { -webkit-app-region: no-drag; app-region: no-drag; }
