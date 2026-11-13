@@ -123,8 +123,9 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (url !== win!.webContents.getURL()) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
   guardWidgetFrames(win.webContents);
   attachContextMenu(win);
+  // RELAY_RENDERER=next loads the new renderer (src/app) instead of the old one until cutover.
   if (process.env.VITE_DEV_URL) win.loadURL(process.env.VITE_DEV_URL);
-  else win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  else win.loadFile(path.join(__dirname, process.env.RELAY_RENDERER === 'next' ? '../app/index.html' : '../renderer/index.html'));
   // The first paint is the launch mark. Showing earlier is an empty window.
   revealWindow(win);
 }
