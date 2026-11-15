@@ -73,7 +73,7 @@ createRoot(document.getElementById('root')).render(h(Root));
       const information = document.querySelector('[data-plugin-information]');
       assert(information?.querySelector('[aria-label="Plugin summary"]')?.textContent.length > 40, 'usage summary missing');
       const sections = [...information.querySelectorAll('section')].map(el => el.getAttribute('aria-label'));
-      assert(JSON.stringify(sections) === JSON.stringify(hasSkills ? ['Capabilities', 'Skills', 'Developer information'] : ['Capabilities', 'Developer information']), 'plugin information sections missing or out of order');
+      assert(JSON.stringify(sections) === JSON.stringify(hasSkills ? ['Capabilities', 'Skills', 'Developer information', 'Third-party service'] : ['Capabilities', 'Developer information', 'Third-party service']), 'plugin information sections missing or out of order');
       assert(information.querySelector('[aria-label="Capabilities"] li'), 'capabilities missing');
       assert(information.querySelector('[aria-label="Developer information"] a'), 'developer links missing');
     };
@@ -95,6 +95,17 @@ createRoot(document.getElementById('root')).render(h(Root));
       await wait(() => document.querySelector('h1')?.textContent === preset.name);
       assertInformation();
       assert(document.querySelector('[data-plugin-information]').textContent.includes(preset.details.developer.name), 'wrong developer for ' + preset.name);
+      const notice = document.querySelector('[data-plugin-information] [aria-label="Third-party service"]')?.textContent ?? '';
+      assert(notice.includes(preset.name) && notice.includes(preset.details.developer.name) && notice.includes('not by Relay'), 'third-party notice wrong for ' + preset.name);
+      const devInfo = document.querySelector('[data-plugin-information] [aria-label="Developer information"]');
+      const privacyLink = [...devInfo.querySelectorAll('a')].find(a => a.textContent.trim() === 'Privacy policy');
+      if (preset.details.developer.privacyUrl) {
+        assert(privacyLink, 'privacy policy link missing for ' + preset.name);
+        assert(privacyLink.getAttribute('href') === preset.details.developer.privacyUrl, 'privacy policy href wrong for ' + preset.name);
+        assert(privacyLink.getAttribute('target') === '_blank' && privacyLink.getAttribute('rel') === 'noreferrer', 'privacy policy link target wrong for ' + preset.name);
+      } else {
+        assert(!privacyLink && !devInfo.textContent.includes('Privacy policy'), 'privacy policy row shown without privacyUrl for ' + preset.name);
+      }
     }
     // Fixture-only bundled skill proves the conditional section without inventing skills for the MCP catalog.
     const notionPreset = window.__presets.find(p => p.id === 'notion');
@@ -230,6 +241,12 @@ createRoot(document.getElementById('root')).render(h(Root));
     assert(document.querySelector('[data-plugin-information] [aria-label="Capabilities"]').textContent.includes('List items'), 'custom capabilities did not use discovered tool descriptions');
     assert(document.querySelector('[aria-label="Developer information"]').textContent.includes('has not been supplied'), 'custom developer identity was invented');
     assert(!document.querySelector('[data-plugin-information] [aria-label="Skills"]'), 'custom connection invents bundled skills');
+    const customSections = [...document.querySelectorAll('[data-plugin-information] section')].map(el => el.getAttribute('aria-label'));
+    assert(JSON.stringify(customSections) === JSON.stringify(['Capabilities', 'Developer information', 'Third-party service']), 'custom plugin information sections missing or out of order');
+    const customNotice = document.querySelector('[data-plugin-information] [aria-label="Third-party service"]')?.textContent ?? '';
+    assert(customNotice.includes('This connection goes to a server you added. Relay does not run it or review it. What your agents send to it is handled by whoever operates that server.'), 'custom third-party notice wrong');
+    assert(!customNotice.includes('is run by') && !customNotice.includes('not by Relay'), 'custom third-party notice names a developer');
+    assert(!document.querySelector('[aria-label="Developer information"]').textContent.includes('Privacy policy'), 'custom connection shows privacy policy row');
     assert(Number(allCount()) === visiblePluginCount + 1, 'custom installation did not increase All plugins count');
 
     // Remove takes it off the list and revokes nothing else.
