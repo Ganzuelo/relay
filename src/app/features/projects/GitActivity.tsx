@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/button';
 // The project's Git state as the main process reports it (projectGit): the checked-out branch, how far it is from the
 // base branch, uncommitted files, the origin remote and the latest commits. Read-only, as in the old Repository section.
 import { useCallback, useEffect, useState } from 'react';
@@ -44,9 +45,9 @@ export function GitActivity({ project }: { project: Project }) {
   const remote = !!project.location;
 
   const action = (
-    <button type="button" aria-label="Refresh Git activity" className={cn(ghostButton, 'h-7.5 min-w-7.5 px-0')} disabled={refreshing} onClick={refresh}>
+    <Button variant="outline" size="default" type="button" aria-label="Refresh Git activity" className={cn(ghostButton, 'h-7.5 min-w-7.5 px-0')} disabled={refreshing} onClick={refresh}>
       <RefreshCw aria-hidden className={cn('size-3.5', refreshing && 'motion-safe:animate-spin')} />
-    </button>
+    </Button>
   );
 
   let body;
@@ -97,9 +98,9 @@ export function GitActivity({ project }: { project: Project }) {
         )}
         {git.recent.length > SHOWN && (
           <div className="border-t px-4 py-2">
-            <button type="button" className="rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => setAll(v => !v)}>
+            <Button variant="ghost" size="default" type="button" className="rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => setAll(v => !v)}>
               {all ? 'Show fewer' : `Show ${git.recent.length - SHOWN} more`}
-            </button>
+            </Button>
           </div>
         )}
       </>
