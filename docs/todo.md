@@ -11,6 +11,7 @@ Where: `src/renderer/components/McpConnections.tsx` (connection detail). See [mc
 
 ### Make Relay's look our own
 Grok-derived files and comments must be replaced before the repo could ever go public. Don't use `research/` reference code as the source for new designs.
+- [ ] `npm run test:ui-components` fails (2026-11-15): 29 native controls (button, input, details/summary) remain in the new renderer where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
 - [ ] **Own design tokens.** `src/renderer/styles/tokens.css` holds 295 `--sand-*` tokens captured from Grok. Rename to a Relay prefix (e.g. `--relay-*`) and define our own palette; start at visual parity, then restyle. Also `accentFill`/`accentText` in `lib/ui.tsx` and the avatar SVGs' `--grok-bot-ink` variable (7 files).
 - [ ] **Remove Grok references from code comments and docs** (32 files in `src/` and `docs/` as of 2026-10-27): rewrite as Relay's own behavior. Keep "Grok (xAI)" only as a provider name. Optional: rename the internal `Bot` type to `Agent`.
 - [ ] When done: typecheck, build, the offline and UI test suites, check the README, push to `origin main`.
