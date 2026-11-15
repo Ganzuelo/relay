@@ -46,6 +46,7 @@
     "test:routines": "node scripts/test-routines.mjs",
     "test:routines-ui": "node scripts/test-routines-ui.cjs",
     "test:setup": "node scripts/test-setup.mjs",
+    "test:setup-card-ui": "node scripts/test-setup-card-ui.mjs",
     "test:sandbox": "node scripts/test-sandbox.mjs && node scripts/test-sandbox-install.mjs && node scripts/test-sandbox-ui.mjs && node scripts/test-environments.mjs && node scripts/test-environment-files.mjs",
     "test:sandbox-setup-ui": "npm run build:main && node scripts/test-sandbox-setup-ui.mjs",
     "dev": "node scripts/dev.mjs",

@@ -1,7 +1,7 @@
 import { Button } from '../../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible';
 // One row of the log per message role. Roles with a real rendering here: user, assistant, event, error, tool,
-// approval, question, table, ui, form, peer, agent, memory, skill. The rest (setup, audio, image) fall back to
+// approval, question, table, ui, form, peer, agent, memory, skill, setup. The rest (audio, image) fall back to
 // readable text in a plain card until they get their own design.
 import { memo, useState, type ReactNode } from 'react';
 import { AlertCircle, Brain, ChevronRight, CircleX, FileText, Loader2, SquareTerminal } from 'lucide-react';
@@ -17,6 +17,7 @@ import { memoryLabel, toolLine } from './log';
 import { ActivityMarker, markerButton } from './ActivityMarker';
 import { FormCardView, TableCardView, UiViewCard } from './AgentUi';
 import { MultipleChoice } from './MultipleChoice';
+import { SetupProposalCard } from './SetupProposal';
 import { SkillProposalCard } from '../skills/library';
 import { Badge } from '../../components/ui/badge';
 import { linkify, Markdown } from './Markdown';
@@ -324,6 +325,8 @@ export const MessageRow = memo(function MessageRow({ message: m, ctx }: { messag
       return m.memory ? <MemoryMarker message={m} agent={ctx.agent} /> : <FallbackCard message={m} />;
     case 'skill':
       return m.skill ? <SkillProposalCard message={m} /> : <FallbackCard message={m} />;
+    case 'setup':
+      return m.setup ? <SetupProposalCard message={m} agent={ctx.agent} /> : <FallbackCard message={m} />;
     case 'approval':
       return m.approval ? <ApprovalCard message={m} agent={ctx.agent} /> : <FallbackCard message={m} />;
     case 'question':

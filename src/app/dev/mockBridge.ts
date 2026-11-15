@@ -754,6 +754,14 @@ const moduleCalls: Partial<Record<keyof RelayApi, unknown>> = {
 export const mockBridge = new Proxy({} as RelayApi, {
   get(_target, name) {
     if (name === 'getState') return async () => state;
+    if (name === 'applySetup' || name === 'dismissSetup') return async (botId: string, messageId: string, approval?: Parameters<RelayApi['applySetup']>[2]) => {
+      const message = state.messages[botId]?.find(m => m.id === messageId);
+      if (!message?.setup) throw new Error('Setup proposal not found.');
+      putMessage({ ...message, setup: { ...message.setup,
+        ...(approval ? { role: approval.role, instructions: approval.instructions } : {}),
+        status: name === 'applySetup' ? 'applied' : 'dismissed',
+      } });
+    };
     if (typeof name === 'string' && name in moduleCalls) return moduleCalls[name as keyof RelayApi];
     if (typeof name === 'string' && name in memoryCalls) return memoryCalls[name as keyof RelayApi];
     if (typeof name === 'string' && name in roleCalls) return roleCalls[name as keyof RelayApi];
