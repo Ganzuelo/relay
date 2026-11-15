@@ -50,15 +50,14 @@ On first launch Relay walks you through creating your first agent and connecting
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Vite dev server + Electron with hot reload for the UI |
-| `npm start` | Launch the development app with hot reload and sandbox controls (same as `npm run dev`) |
-| `npm run build` | Bundle the main process (esbuild) and renderer (Vite) into `dist/` |
+| `npm run dev` | Vite dev server + Electron with hot reload for the UI (the new renderer in `src/app`) |
+| `npm start` | Launch the development app with hot reload (same as `npm run dev`) |
+| `npm run dev:legacy` | Same dev loop with the old renderer in `src/renderer` (also `RELAY_RENDERER=legacy`) |
+| `npm run build` | Bundle the main process (esbuild) and both renderers (Vite) into `dist/` |
 | `npm run typecheck` | TypeScript check |
 | `npm run icons` | Regenerate `assets/icon.png` and `assets/icon.ico` from `assets/icon.svg` |
 
 Restart Relay after main-process changes; renderer-only changes need a window reload.
-
-Both `npm start` (also `npm start dev`) and `npm run dev` enable the agent sandbox backend and show its controls in **Settings › Computer**. No flags or environment variables are needed. Sandbox setup runs when requested from those controls; launching Relay does not install it automatically. `RELAY_SANDBOX_INSTALL=dry-run` remains available to preview setup commands.
 
 ### Tests
 
@@ -86,7 +85,6 @@ Tests run offline against fake model transports and local fixtures. They make no
 | Repository and deployment integrations | `npm run test:deployments`, `npm run test:project-integrations-ui` |
 | Tickets | `npm run test:tickets`, `npm run test:tickets-ui` |
 | Guided agent setup | `npm run test:setup` |
-| Agent sandbox runtime and setup | `npm run test:sandbox`, `npm run test:sandbox-setup-ui` |
 | File paths and mapped network drives | `npm run test:paths` |
 | Avatar motion | `npm run test:motion` |
 
@@ -110,7 +108,6 @@ src/main/        Electron main process
   sessions.ts      task sessions
   setup.ts         guided new-agent setup
   routines.ts      schedules and webhooks
-  sandbox/         agent sandbox runtime: checklist, install actions, saved runs, box security policy
   store.ts         JSON state and encrypted secrets
 src/preload/     the typed window.relay bridge
 src/renderer/    React UI (components, styles, lib)
@@ -137,7 +134,6 @@ assets/          app icon
 - [Tool activity](docs/tool-stacks.md)
 - [Projects](docs/projects.md) and the [project integration contract](docs/project-hub-contract.md)
 - [Tickets](docs/tickets.md)
-- [Agent sandbox runtime](docs/sandbox-runtime.md)
 - Plans: [ChatGPT subscription isolation](docs/chatgpt-subscription-isolation-plan.md) (stage 1 built), [agent continuity](docs/agent-continuity-plan.md) (proposed), [multi-device sync](docs/multi-device-agent-sync-plan.md) (deferred)
 - [Todo](docs/todo.md): outstanding work
 

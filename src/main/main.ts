@@ -17,6 +17,7 @@ import { audioSchemePrivileges, handleAudioScheme } from './audio';
 import { imageSchemePrivileges, handleImageScheme } from './image';
 import { LAUNCH_CHROME } from '../shared/launchTheme';
 import { attachWindowControls, customWindowControls, registerWindowControls } from './windowControls';
+import { isLegacyRenderer } from './renderer';
 import { fetchPluginMarketplace } from './pluginMarketplaces';
 import { marketplaceIdentity } from '../shared/pluginMarketplaces';
 
@@ -122,9 +123,9 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (url !== win!.webContents.getURL()) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
   guardWidgetFrames(win.webContents);
   attachContextMenu(win);
-  // RELAY_RENDERER=next loads the new renderer (src/app) instead of the old one until cutover.
+  // The new renderer (src/app) is the default; RELAY_RENDERER=legacy loads the old one (src/renderer).
   if (process.env.VITE_DEV_URL) win.loadURL(process.env.VITE_DEV_URL);
-  else win.loadFile(path.join(__dirname, process.env.RELAY_RENDERER === 'next' ? '../app/index.html' : '../renderer/index.html'));
+  else win.loadFile(path.join(__dirname, isLegacyRenderer() ? '../renderer/index.html' : '../app/index.html'));
   // The first paint is the launch mark. Showing earlier is an empty window.
   revealWindow(win);
 }

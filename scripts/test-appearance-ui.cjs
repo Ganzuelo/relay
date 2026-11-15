@@ -25,7 +25,7 @@ async function choose(label, option) {
   await wait(() => evaluate('!document.querySelector(".menu")'), 'menu closed');
 }
 async function launch(fixture) {
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+  const env = { ...process.env, RELAY_RENDERER: 'legacy' }; delete env.ELECTRON_RUN_AS_NODE;
   electron = spawn(require('electron'), [fixture, '--no-sandbox', '--user-data-dir=' + profile, '--remote-debugging-port=9257', '--remote-debugging-address=127.0.0.1'], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   electron.on('error', error => console.error(error));
   electron.stdout.on('data', data => process.stdout.write(data));

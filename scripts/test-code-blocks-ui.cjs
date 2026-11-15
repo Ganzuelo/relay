@@ -32,7 +32,7 @@ const REPLY = `Here is the prompt, and \`inline code\` stays inline:\n\n\`\`\`te
 let electron, ws, send, evaluate;
 async function launch(fixture, width) {
   fs.rmSync(path.join(profile, 'DevToolsActivePort'), { force: true });
-  electron = spawn(path.join(cwd, 'node_modules/electron/dist/electron.exe'), [fixture, '--user-data-dir=' + profile, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'], { cwd, windowsHide: true, stdio: 'ignore', env: { ...process.env, RELAY_TEST_WIDTH: width ? String(width) : '' } });
+  electron = spawn(path.join(cwd, 'node_modules/electron/dist/electron.exe'), [fixture, '--user-data-dir=' + profile, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'], { cwd, windowsHide: true, stdio: 'ignore', env: { ...process.env, RELAY_RENDERER: 'legacy', RELAY_TEST_WIDTH: width ? String(width) : '' } });
   const portFile = path.join(profile, 'DevToolsActivePort');
   const port = await wait(() => fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').split('\n')[0], 'debug port');
   const target = await wait(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(x => x.type === 'page' && x.url.includes('/code-ui-build/renderer/index.html')), 'renderer');

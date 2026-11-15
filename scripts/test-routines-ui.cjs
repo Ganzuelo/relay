@@ -29,7 +29,7 @@ async function main(){
  const input=(s,v)=>evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(s)});const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(el,${JSON.stringify(v)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
  async function launch(){
   const portFile=path.join(profile,'DevToolsActivePort');if(fs.existsSync(portFile))fs.unlinkSync(portFile);
-  electron=spawn(path.join(cwd,'node_modules/electron/dist/electron.exe'),['.','--user-data-dir='+profile,'--remote-debugging-port=0','--remote-debugging-address=127.0.0.1'],{cwd,windowsHide:true,stdio:'ignore'});
+  electron=spawn(path.join(cwd,'node_modules/electron/dist/electron.exe'),['.','--user-data-dir='+profile,'--remote-debugging-port=0','--remote-debugging-address=127.0.0.1'],{cwd,windowsHide:true,stdio:'ignore',env:{...process.env,RELAY_RENDERER:'legacy'}});
   const port=await wait(()=>fs.existsSync(portFile)&&fs.readFileSync(portFile,'utf8').split('\n')[0],'debug port');
   const target=await wait(async()=> (await(await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(t=>t.type==='page'&&t.url.includes('/dist/renderer/index.html')),'renderer');
   ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});

@@ -46,7 +46,7 @@ async function main() {
     settings:{onboarded:true,primaryIntroSeen:true,notificationSound:false,userName:'Test',spellcheck:false}
   }));
   async function launch() {
-    electron=spawn(path.join(cwd,'node_modules','electron','dist','electron.exe'),[fixtureMain,'--user-data-dir='+profile,'--remote-debugging-port=9249','--remote-debugging-address=127.0.0.1'],{cwd,windowsHide:true,stdio:'ignore'});
+    electron=spawn(path.join(cwd,'node_modules','electron','dist','electron.exe'),[fixtureMain,'--user-data-dir='+profile,'--remote-debugging-port=9249','--remote-debugging-address=127.0.0.1'],{cwd,windowsHide:true,stdio:'ignore',env:{...process.env,RELAY_RENDERER:'legacy'}});
     electron.on('error',e=>{throw e});
     const target=await wait(async()=>{const list=await(await fetch('http://127.0.0.1:9249/json/list')).json();return list.find(x=>x.type==='page'&&x.url.includes('/dist/renderer/index.html'));},'test renderer');
     ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});

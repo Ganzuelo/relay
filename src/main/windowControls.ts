@@ -1,7 +1,10 @@
 import { ipcMain, screen, type BrowserWindow, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import type { WindowControlsState } from '../shared/types';
 
-export const customWindowControls = process.platform === 'win32' && process.env.RELAY_RENDERER === 'next';
+import { isLegacyRenderer } from './renderer';
+
+// The new renderer (the default) draws hover-revealed controls; the legacy one (RELAY_RENDERER=legacy) keeps native overlay controls.
+export const customWindowControls = process.platform === 'win32' && !isLegacyRenderer();
 
 /** Height of the renderer's window bar (h-10). The window grows upward by this much while the bar is open. */
 export const WINDOW_BAR_HEIGHT = 40;
