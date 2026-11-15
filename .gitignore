@@ -10,6 +10,7 @@ scratch/
 research/
 HANDOFF*.md
 DESIGN.md
+!src/app/DESIGN.md
 
 # Generated offline sandbox probe image
 resources/sandbox/*.tar
