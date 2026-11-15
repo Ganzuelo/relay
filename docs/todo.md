@@ -5,8 +5,9 @@ Relay's single list of outstanding work. Add new items here, tick them off when 
 ## Up next
 
 ### Connectors: detail page leftovers
-Where: `src/app/features/plugins/detail.tsx`, `src/shared/pluginDetails.ts`. See [mcp-connections.md](mcp-connections.md). Checked 2026-11-15: plain-language capabilities, agent access, the auth explanation, and developer and documentation links are built.
-- [ ] Third-party service notice on every connector and a privacy policy link per suggested service (sent to Muse 2026-11-15). Open and check each privacy URL it adds; have the notice wording checked before a public release.
+Where: `src/app/features/plugins/detail.tsx`, `src/shared/pluginDetails.ts`. See [mcp-connections.md](mcp-connections.md). Checked 2026-11-15: plain-language capabilities, agent access, the auth explanation, developer, documentation and privacy links, and the third-party notice are built.
+- [ ] Third-party notice wording. Every connector now says it is run by its developer, not Relay (2026-11-15, `npm run test:plugins-ui`). Five suggested connectors run on this computer through `npx` (playwright, snyk, firebase, mongodb, brave-search), and for a local one like Playwright "is run by Microsoft" and "what your agents send to it" are not accurate. Give locally run connectors their own wording, and have all of it checked before a public release.
+- [ ] Privacy policy links: 24 of 28 suggested services have one. Missing: notion, context7 (Upstash), neon (its page now redirects to Databricks) and brave-search (only the website policy was found, not one for the Search API). Add them once Josh confirms the right addresses.
 - [ ] Decide whether related skills should appear. The "Skills" section shows only skills bundled with a service, and none defines any.
 - [ ] Look at the layout in the app: fill the details area, no large empty regions, no lone form floating in a tall panel.
 
