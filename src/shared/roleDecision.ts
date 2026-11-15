@@ -6,6 +6,8 @@ import { roleTitleKey } from './roles';
 const SCOPE = 6;
 const STOP = new Set(['a', 'an', 'the', 'and', 'or', 'to', 'for', 'of', 'in', 'on', 'with', 'my', 'our', 'your', 'it', 'its', 'this', 'that', 'will', 'be', 'is', 'are', 'as', 'at', 'by', 'from', 'into', 'about', 'when', 'while', 'their', 'them', 'they', 'you', 'we', 'do', 'does', 'doing', 'work', 'working', 'help', 'helps', 'agent', 'just', 'also', 'can', 'should', 'would', 'need', 'needs', 'using', 'use', 'used', 'new', 'some', 'any']);
 const FILLER = new Set(['site', 'app', 'thing', 'task', 'project', 'stuff', 'page', 'feature', 'general', 'file', 'files']);
+const GENERIC = ['fix', 'fixes', 'build', 'create', 'write', 'make', 'making', 'add', 'update', 'handle', 'run', 'running', 'use', 'check', 'manage', 'help', 'improve', 'change'];
+const CHANGES = ['create', 'write', 'build', 'make', 'making', 'edit', 'fix', 'fixes', 'implement', 'generate', 'update', 'deploy', 'draft'];
 
 interface Kind { roots: string[]; noun: string; permissions: PermissionMode }
 const KINDS: Kind[] = [
@@ -80,9 +82,10 @@ function kindHits(desc: string[], kind: Kind): number {
 }
 
 function subjectWord(desc: string[], kind: Kind): string | undefined {
-  const topical = kind.roots.find(root => !ACTION.has(root) && desc.some(token => hit(token, root)));
+  const acceptable = (token: string) => !GENERIC.some(root => hit(token, root)) && !hit(token, kind.noun.toLowerCase());
+  const topical = kind.roots.find(root => !ACTION.has(root) && acceptable(root) && desc.some(token => hit(token, root)));
   if (topical) return topical;
-  return desc.find(token => !FILLER.has(token) && !FILLER.has(stem(token)) && !KINDS.some(k => k.roots.some(root => hit(token, root))));
+  return desc.find(token => acceptable(token) && !FILLER.has(token) && !FILLER.has(stem(token)) && !KINDS.some(k => k.roots.some(root => hit(token, root))));
 }
 
 function reasonFor(skill: { name: string; description: string }, desc: string[]): string {
@@ -91,16 +94,40 @@ function reasonFor(skill: { name: string; description: string }, desc: string[])
   return shared.length ? `Covers ${shared.join(', ')}.` : 'Fits this work.';
 }
 
+function specificWords(desc: string[]) {
+  return desc.filter(token => !FILLER.has(token) && !FILLER.has(stem(token)) && !GENERIC.some(root => hit(token, root)));
+}
+
+function scoreSkills(skills: RoleDecisionRequest['skills'], desc: string[], titleTokens: string[] = [], minHits = 2) {
+  const specific = specificWords(desc);
+  return skills.map(skill => {
+    const hay = tokens(`${skill.name} ${skill.description}`);
+    return { skill, score: tokenHits(specific, hay), titleScore: tokenHits(titleTokens, hay) };
+  }).filter(row => row.score >= minHits)
+    .sort((a, b) => b.score - a.score || b.titleScore - a.titleScore || a.skill.name.localeCompare(b.skill.name));
+}
+
+/** Puts relevant skills first, then fills the prompt budget in catalog order. */
+export function rankSkills(description: string, skills: RoleDecisionRequest['skills'], limit: number): RoleDecisionRequest['skills'] {
+  const ranked = scoreSkills(skills, tokens(description)).map(({ skill }) => skill);
+  const scored = new Set(ranked);
+  return [...ranked, ...skills.filter(skill => !scored.has(skill))].slice(0, Math.max(0, limit));
+}
+
+/** Returns only skills that match the specific words in the text, best first. */
+export function matchSkills(description: string, skills: RoleDecisionRequest['skills'], limit: number): RoleDecisionRequest['skills'] {
+  const desc = tokens(description);
+  const count = new Set(specificWords(desc).map(stem)).size;
+  return count ? scoreSkills(skills, desc, [], Math.min(2, count)).slice(0, Math.max(0, limit)).map(({ skill }) => skill) : [];
+}
+
 function chooseSkills(skills: RoleDecisionRequest['skills'], desc: string[], titleTokens: string[], defaults: string[]): RoleSkillChoice[] {
   const included = defaults.flatMap(id => {
     const skill = skills.find(s => s.key === id);
     return skill ? [{ ...skill, reason: 'Included with this role.' }] : [];
   });
-  const ranked = skills
-    .map(skill => ({ skill, score: tokenHits(desc, tokens(`${skill.name} ${skill.description}`)) + tokenHits(titleTokens, tokens(`${skill.name} ${skill.description}`)) }))
-    .filter(row => row.score > 0 && !included.some(s => s.key === row.skill.key))
-    .sort((a, b) => b.score - a.score || a.skill.name.localeCompare(b.skill.name));
-  const extras = ranked.slice(0, Math.max(0, SCOPE - included.length)).map(({ skill }) => ({ ...skill, reason: reasonFor(skill, desc) }));
+  const ranked = scoreSkills(skills, desc, titleTokens).filter(row => !included.some(s => s.key === row.skill.key));
+  const extras = ranked.slice(0, Math.min(3, Math.max(0, SCOPE - included.length))).map(({ skill }) => ({ ...skill, reason: reasonFor(skill, desc) }));
   return [...included, ...extras].slice(0, SCOPE);
 }
 
@@ -124,7 +151,7 @@ export function decideRole(input: RoleDecisionRequest): RoleDecision {
   const subject = subjectWord(desc, chosen);
   const title = [...(subject ? [label(subject)] : []), chosen.noun].join(' ').slice(0, 80);
   return {
-    title, instructions: instructionsFor(description), permissions: chosen.permissions, source: 'library',
+    title, instructions: instructionsFor(description), permissions: desc.some(token => CHANGES.some(root => hit(token, root))) ? 'standard' : chosen.permissions, source: 'library',
     skills: chooseSkills(input.skills, desc, tokens(title), []),
   };
 }

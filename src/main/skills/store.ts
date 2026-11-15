@@ -92,6 +92,11 @@ function pick<T extends object, K extends keyof T>(o: T | undefined, keys: K[]):
 // ---------- library operations ----------
 
 export const skillDir = (id: string) => path.join(libraryDir(), id);
+export const skillExists = (id: string) => fs.existsSync(path.join(skillDir(id), 'SKILL.md'));
+
+function requireSkillFiles(info: SkillInfo) {
+  if (!skillExists(info.id)) throw new Error(`"${info.name}" is unavailable: its files are missing from Relay's library. Continue without it and tell the user if it affects the result.`);
+}
 
 function uniqueId(base: string, taken: Set<string>) {
   let id = slug(base), n = 2;
@@ -132,15 +137,27 @@ export function removeSkillFolder(id: string) {
 
 export function readSkill(info: SkillInfo): SkillDetail {
   const dir = skillDir(info.id);
-  return { info, content: fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), files: listFiles(dir), dir };
+  try { return { info, content: fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), files: listFiles(dir), dir }; }
+  catch {
+    requireSkillFiles(info);
+    throw new Error(`Couldn't read the "${info.name}" skill.`);
+  }
 }
 
 /** Reads a file inside a skill folder; refuses paths that escape it. */
-export function readSkillFile(id: string, rel: string, maxBytes = 200_000): string {
-  const dir = skillDir(id);
+export function readSkillFile(info: SkillInfo, rel: string, maxBytes = 200_000): string {
+  const dir = skillDir(info.id);
   const target = path.resolve(dir, rel);
   if (!target.startsWith(path.resolve(dir) + path.sep)) throw new Error('Path is outside the skill folder.');
-  const buf = fs.readFileSync(target);
+  requireSkillFiles(info);
+  let buf: Buffer;
+  try {
+    if (!fs.statSync(target).isFile()) throw new Error();
+    buf = fs.readFileSync(target);
+  } catch {
+    requireSkillFiles(info);
+    throw new Error(`No file "${path.relative(dir, target)}" in the "${info.name}" skill.`);
+  }
   if (buf.includes(0)) return `(binary file, ${buf.length} bytes; use it from ${target})`;
   return buf.length > maxBytes ? buf.subarray(0, maxBytes).toString('utf8') + `\n…(truncated; full file at ${target})` : buf.toString('utf8');
 }
@@ -187,33 +204,53 @@ export async function syncSource(src: SkillSource): Promise<string> {
   return git(['rev-parse', 'HEAD'], dir);
 }
 
+/** Category folders that hold unfinished or retired skills; a source doesn't list what's inside them. */
+const SKIPPED_CATEGORIES = new Set(['deprecated', 'archive', 'archived', 'in-progress', 'wip', 'draft', 'drafts']);
+
+const subfolders = (dir: string) => fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name);
+
+/**
+ * Lists a source's skills: each folder under the source's path that has a SKILL.md. A folder without one is
+ * read as a category (skills/engineering/code-review), searched one level down, and its name kept on the entry.
+ */
 export function scanSource(src: SkillSource, installed: SkillInfo[]): CatalogEntry[] {
   const base = path.join(sourceCache(src.id), src.path);
   if (!fs.existsSync(base)) return [];
   const out: CatalogEntry[] = [];
-  for (const e of fs.readdirSync(base, { withFileTypes: true })) {
-    if (!e.isDirectory() || e.name.startsWith('.')) continue;
-    const md = path.join(base, e.name, 'SKILL.md');
-    if (!fs.existsSync(md)) continue;
+  const add = (folder: string, category?: string) => {
+    const md = path.join(base, folder, 'SKILL.md');
+    if (!fs.existsSync(md)) return false;
     const { meta } = parseSkillMd(fs.readFileSync(md, 'utf8'));
-    if (!meta.description) continue;
-    const key = `${src.id}/${e.name}`;
+    if (!meta.description) return true;
     out.push({
-      key, sourceId: src.id, sourceLabel: src.label, name: meta.name || e.name, description: meta.description,
-      trusted: src.trusted, license: meta.license,
-      installedId: installed.find(s => s.source?.repo === src.repo && s.source?.path === `${src.path}/${e.name}`)?.id,
+      key: `${src.id}/${folder}`, sourceId: src.id, sourceLabel: src.label, name: meta.name || path.basename(folder), description: meta.description,
+      trusted: src.trusted, license: meta.license, category,
+      installedId: installed.find(s => s.source?.repo === src.repo && s.source?.path === `${src.path}/${folder}`)?.id,
     });
+    return true;
+  };
+  for (const name of subfolders(base)) {
+    if (add(name) || SKIPPED_CATEGORIES.has(name.toLowerCase())) continue;
+    for (const child of subfolders(path.join(base, name))) add(`${name}/${child}`, name);
   }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
+  return out.sort((a, b) => (a.category ?? '').localeCompare(b.category ?? '') || a.name.localeCompare(b.name));
 }
 
+/** A catalog skill's folder in the source's checkout. Folders come from catalog keys, so they must stay inside it. */
 export function catalogEntryDir(src: SkillSource, folder: string) {
-  return path.join(sourceCache(src.id), src.path, folder);
+  const base = path.resolve(sourceCache(src.id), src.path);
+  const dir = path.resolve(base, folder);
+  if (!dir.startsWith(base + path.sep)) throw new Error('Unknown skill.');
+  return dir;
 }
 
 export function readCatalogEntry(src: SkillSource, folder: string): { content: string; files: string[] } {
   const dir = catalogEntryDir(src, folder);
   return { content: fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), files: listFiles(dir) };
+}
+
+export function catalogEntryHasScripts(src: SkillSource, folder: string): boolean {
+  return readCatalogEntry(src, folder).files.some(f => SCRIPT_EXT.test(f));
 }
 
 /** Skill folders found in the user's own CLI skill directories (imported as copies, never moved). */

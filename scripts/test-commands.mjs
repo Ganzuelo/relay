@@ -79,6 +79,8 @@ try {
   c.state.skills = [skill('pdf', 'pdf', 'Read PDFs'), skill('ticket-skill', 'ticket', 'Should stay a skill')];
   const agent = c.createBot({ name: 'Ada', runtime: 'codex' });
   agent.skills = ['pdf', 'ticket-skill'];
+  // A skill is offered as a command only while its files exist.
+  for (const id of agent.skills) { const folder = path.join(dir, 'relay', 'skills', 'library', id); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'SKILL.md'), `---\nname: ${id}\ndescription: test\n---\n\nBody\n`); }
   const bot = () => c.state.bots.find(item => item.id === agent.id);
   const users = () => c.state.messages[agent.id].filter(message => message.role === 'user');
   const tickets = () => c.state.tickets.filter(item => item.title.includes('sidebar') || item.title.startsWith('From') || item.title.startsWith('Dispatched') || item.title.startsWith('Case'));

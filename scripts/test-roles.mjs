@@ -122,8 +122,11 @@ let scheduled=0;
 const realSchedule=c.skills.scheduleScout.bind(c.skills);
 c.skills.scheduleScout=()=>{scheduled++};
 c.updateBot(a.id,{instructions:a.instructions}); assert.equal(scheduled,0);
-c.updateBot(a.id,{instructions:'Changed addition'}); assert.equal(scheduled,1);
+c.updateBot(a.id,{instructions:'Changed addition'}); assert.equal(scheduled,0);
+c.updateBot(a.id,{label:'Scout Probe'}); assert.equal(scheduled,1);
 c.skills.scheduleScout=realSchedule;
+// Back to the role the persistence check below expects.
+c.assignRole(a.id,'starter-researcher'); c.skills.cancelScout(a.id);
 
 // Busy roles cannot change, and run contexts keep the role instructions.
 let finish;
