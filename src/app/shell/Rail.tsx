@@ -1,4 +1,3 @@
-import { Notifications } from '../features/notifications/Notifications';
 import { Button } from '../components/ui/button';
 import { Moon, Settings, Sun, Workflow } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -52,7 +51,6 @@ export function Rail() {
         );
       })}
       <div className="flex-1" />
-      <Notifications />
       <ThemeToggle />
       <RailButton label="Settings" onClick={() => openSettings()}><Settings aria-hidden className="size-4.5" /></RailButton>
       <div role="img" aria-label={name || 'You'} className="mt-2 grid size-9 shrink-0 place-items-center" title={name || 'You'}>

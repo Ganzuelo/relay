@@ -1,7 +1,7 @@
 import { Button } from '../../components/ui/button';
 // An agent asking before it acts. Not in the mock: drawn in its language (a bordered card in the log, the request
 // in mono, the decision as one filled button and outline ones). Behaviour from the old RequestPanel.
-import { useId, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, ShieldQuestion, X } from 'lucide-react';
 import type { ApprovalInfo, Bot, Message } from '../../../shared/types';
 import { relay } from '../../bridge';
@@ -22,11 +22,7 @@ function resolvedLabel(a: ApprovalInfo) {
 }
 
 export function ApprovalCard({ message, agent }: { message: Message; agent: Pick<Bot, 'id' | 'name'> }) {
-  return <ApprovalRequest approval={message.approval!} agent={agent} />;
-}
-
-/** Shared request and response controls for chat and notification review. */
-export function ApprovalRequest({ approval: a, agent }: { approval: ApprovalInfo; agent: Pick<Bot, 'id' | 'name'> }) {
+  const a = message.approval!;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // A double click must not answer twice.
@@ -39,7 +35,7 @@ export function ApprovalRequest({ approval: a, agent }: { approval: ApprovalInfo
     finally { responding.current = false; setBusy(false); }
   };
   const pending = a.status === 'pending';
-  const titleId = useId();
+  const titleId = `approval-${message.id}`;
   return (
     <section aria-labelledby={titleId} className={cn('rounded-lg border bg-card', pending && 'border-warn/60')}>
       <div className="flex items-start gap-3 px-4 pt-3.5">
