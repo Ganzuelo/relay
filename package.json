@@ -49,8 +49,6 @@
     "test:setup": "node scripts/test-setup.mjs",
     "test:setup-card-ui": "node scripts/test-setup-card-ui.mjs",
     "test:primary-agent-ui": "node scripts/test-primary-agent-ui.mjs",
-    "test:sandbox": "node scripts/test-sandbox.mjs && node scripts/test-sandbox-install.mjs && node scripts/test-sandbox-ui.mjs && node scripts/test-environments.mjs && node scripts/test-environment-files.mjs",
-    "test:sandbox-setup-ui": "npm run build:main && node scripts/test-sandbox-setup-ui.mjs",
     "dev": "node scripts/dev.mjs",
     "build:main": "node scripts/build-main.mjs",
     "build:renderer": "vite build",

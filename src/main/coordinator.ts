@@ -1,7 +1,6 @@
 import { ProjectTrustController } from './projectTrustController';
 import { projectTrustContains, validProjectFolderTrust } from './projectTrust';
 // Owns app state and runs: routes prompts to the Bot's runtime adapter and turns adapter events into messages.
-import { ENVIRONMENT_INSTRUCTIONS, type AgentEnvironments } from './sandbox/environments';
 import { randomUUID } from 'node:crypto';
 import { CollaborationAuthority, lesserPermission, type CollaborationGrant } from './collaboration';
 import fs from 'node:fs';
@@ -411,29 +410,6 @@ export class Coordinator implements AgentToolHost {
   }
   closeMemory() { clearInterval(this.supervisionTimer); clearTimeout(this.coordinationTimer); this.memoryStore?.close(); this.memoryStore = undefined; }
 
-  private environments?: AgentEnvironments;
-  setEnvironments(environments: AgentEnvironments) { this.environments = environments; }
-  async environmentFiles(agentId: string, request: import('../shared/environmentFiles').EnvironmentFileRequest) {
-    this.bot(agentId);
-    if (!this.environments) throw new Error('Private workspaces are unavailable in this build.');
-    return this.environments.files(agentId, request);
-  }
-  async environmentStatus(agentId: string) {
-    this.bot(agentId);
-    if (!this.environments) throw new Error('Agent environments are unavailable in this build.');
-    return this.environments.status(agentId);
-  }
-  async environmentExec(agentId: string, command: string, timeoutMs?: number) {
-    const bot = this.executionBot(this.bot(agentId)), run = this.runs.get(agentId);
-    if (!run || run.abort.signal.aborted) throw new Error('An active agent run is required.');
-    if (bot.permissions === 'read-only') throw new Error('This agent has read-only permissions.');
-    if (!this.environments) throw new Error('Agent environments are unavailable in this build.');
-    if (bot.permissions !== 'auto') await this.authorize(agentId, `${bot.name} wants to run a command in its environment`, command);
-    if (this.runs.get(agentId) !== run) throw new Error('The agent run has ended.');
-    const signal = AbortSignal.any([run.abort.signal, run.toolAbort.signal]);
-    signal.throwIfAborted();
-    return this.environments.exec(agentId, command, timeoutMs, signal);
-  }
   private mcp?: RelayMcp;
   setMcp(mcp: RelayMcp) {
     this.mcp = mcp;
@@ -2499,7 +2475,6 @@ export class Coordinator implements AgentToolHost {
       const mcp = this.mcp;
       const relay = mcp && this.hasRelayTools(bot)
         ? [
-          stateful && this.environments ? ENVIRONMENT_INSTRUCTIONS : '',
           stateful && bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '',
           stateful ? '' : 'Use the Relay functions listed for this turn. For work that requires a shell or direct file access, ask a workspace-capable teammate.',
           this.skills.instructionsFor(bot),

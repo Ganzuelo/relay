@@ -40,7 +40,7 @@ export function reduce(state: AppState, e: AppEvent): AppState {
     case 'settings': return { ...state, settings: e.settings };
     case 'memories': return { ...state, memoryCount: e.count };
     // Signals, not state: features subscribe to these through onSignal.
-    case 'notification-alert': case 'open-notification': case 'notify': case 'open-bot': case 'open-capture': case 'sandbox-install': return state;
+    case 'notification-alert': case 'open-notification': case 'notify': case 'open-bot': case 'open-capture': return state;
     default: {
       const unexpected: never = e;
       return unexpected;

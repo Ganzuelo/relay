@@ -98,13 +98,13 @@ const unlisten = c.onEvent(e => {
 try {
   const reasoning = { type: 'reasoning', id: 'rs_fixture', summary: [], encrypted_content: 'fixture-reasoning' };
   script(openai, responses(reasoning,
-    responseCall('bad', 'remember', '{bad json'), responseCall('unknown', 'environment_exec', '{}'),
+    responseCall('bad', 'remember', '{bad json'), responseCall('unknown', 'unknown_tool', '{}'),
     responseCall('memory', 'remember', '{"content":"The project uses the fixture color palette."}')),
   responses(responseCall('read', 'recall', '{"query":"color palette"}')), answer('Memory verified.'));
   await run(openai, 'Remember the fixture palette.');
   const [first, second, third] = requests.get(openai.model);
   assert.ok(['handoff_task', 'load_skill', 'remember', 'manage_routine'].every(name => first.tools.some(tool => tool.name === name)));
-  assert.doesNotMatch(JSON.stringify(first), /127\.0\.0\.1|environment_exec/);
+  assert.doesNotMatch(JSON.stringify(first), /127\.0\.0\.1/);
   assert.equal(first.store, false);
   assert.deepEqual(second.input.find(item => item.type === 'reasoning'), reasoning);
   assert.match(replyTo(second, 'bad'), /Relay tool error/);

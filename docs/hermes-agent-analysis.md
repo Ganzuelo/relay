@@ -62,7 +62,7 @@ and profiles (= Bots). The value is in the deltas below.
   ChatGPT namespace plus OS-keychain storage is the correct opposite.
 - **Autonomous skill create/patch/delete** and Hermes **profiles** (Bots already
   cover this). Hermes wholesale — it is a general personal assistant; copying it
-  dilutes Relay's coding strengths (worktrees, tickets, deployments, sandbox,
+  dilutes Relay's coding strengths (worktrees, tickets, deployments,
   supervision).
 
 ## Caveats

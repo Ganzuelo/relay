@@ -15,10 +15,6 @@ import { closeCodexServers } from './adapters/codex';
 import { importAttachments, attachmentPreview } from './attachments';
 import { audioSchemePrivileges, handleAudioScheme } from './audio';
 import { imageSchemePrivileges, handleImageScheme } from './image';
-import { registerEnvironmentFileIpc } from './sandbox/fileIpc';
-import { AgentEnvironments } from './sandbox/environments';
-import { SandboxService } from './sandbox/service';
-import { registerSandboxIpc, sandboxRuntimeConfig } from './sandbox/ipc';
 import { LAUNCH_CHROME } from '../shared/launchTheme';
 import { attachWindowControls, customWindowControls, registerWindowControls } from './windowControls';
 import { fetchPluginMarketplace } from './pluginMarketplaces';
@@ -29,7 +25,6 @@ if (!app.requestSingleInstanceLock()) app.exit(0);
 
 let win: BrowserWindow | undefined;
 let coordinator: Coordinator;
-let sandbox: SandboxService | undefined;
 
 // One-time migration from the app's previous name. Moves the whole profile (including the
 // encryption key safeStorage needs) so Bots, chats and saved keys carry over.
@@ -138,7 +133,6 @@ function registerIpc() {
   registerWindowControls(() => win);
   const handle = (channel: string, fn: (...args: any[]) => unknown) =>
     ipcMain.handle(channel, async (_e, ...args) => fn(...args));
-  registerEnvironmentFileIpc(handle, coordinator);
   handle('saveRoutine', (botId, input, id) => coordinator.routines.save(botId, input, id));
   handle('setRoutineEnabled', (id, enabled) => coordinator.routines.setEnabled(id, enabled));
   handle('deleteRoutine', id => coordinator.routines.remove(id));
@@ -343,20 +337,6 @@ function registerIpc() {
   handle('deleteMemory', id => coordinator.deleteMemory(id));
   handle('clearMemories', () => coordinator.clearMemories());
   handle('undoMemory', (botId, messageId) => coordinator.undoMemory(botId, messageId));
-  // Agent sandbox backend: development builds only (no service or channels when packaged). Installs execute by default;
-  // RELAY_SANDBOX_INSTALL=dry-run enables previews without changes.
-  const sandboxConfig = sandboxRuntimeConfig(app.isPackaged, process.env);
-  if (sandboxConfig.enabled) {
-    sandbox = new SandboxService({
-      mode: sandboxConfig.mode,
-      appVersion: app.getVersion(),
-      sessionId: process.env.XDG_SESSION_ID,
-      paths: { userData: app.getPath('userData'), resources: path.join(app.getAppPath(), 'resources'), relaunch: [process.execPath, app.getAppPath()] },
-    });
-    coordinator.setEnvironments(new AgentEnvironments(() => sandbox!.agentEngine()));
-    registerSandboxIpc(handle, sandbox, event => win?.webContents.send('event', event));
-  }
-  handle('sandboxAvailable', () => sandboxConfig.enabled);
   coordinator.onEvent(event => {
     win?.webContents.send('event', event);
     if (event.type === 'notify' && !win?.isFocused()) {
@@ -429,6 +409,6 @@ let closing = false;
 app.on('before-quit', e => {
   if (closing || !coordinator) return;
   e.preventDefault(); closing = true; void coordinator.routines.close(); saveState(coordinator.state, true);
-  coordinator.cancelOpenAISignIn(); closeCodexServers(); sandbox?.dispose();
+  coordinator.cancelOpenAISignIn(); closeCodexServers();
   coordinator.connections.close().finally(() => { coordinator.closeMemory(); app.quit(); });
 });

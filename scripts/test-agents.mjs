@@ -1084,19 +1084,17 @@ try {
       const connectionId = `recipient-only-${permission}`;
       c.state.mcpConnections.push({ id: connectionId, name: 'Recipient-only fixture', enabled: true, transport: 'http' });
       c.state.bots.find(b => b.id === target.id).mcpConnectionIds = [connectionId];
-      let received, commandError;
+      let received;
       models.set(source.id, async () => { await c.sendMessage(source.id, { agent: target.id, message: 'Review only within my authority' }); });
       models.set(target.id, async ctx => {
         received = ctx;
         assert.deepEqual(ctx.bot.mcpConnectionIds, []);
         assert.throws(() => c.connections.checkAccess(target.id, connectionId), /not enabled|outside/);
-        try { await c.environmentExec(target.id, 'echo test'); } catch (e) { commandError = e.message; }
       });
       approvals = [];
       await c.sendPrompt(source.id, 'Review with teammate'); await settle();
       assert.equal(received.bot.permissions, permission);
       assert.equal(c.state.bots.find(b => b.id === target.id).permissions, 'auto', 'saved recipient mode unchanged');
-      if (permission === 'read-only') assert.match(commandError, /read-only/);
       assert.equal(approvals.length, 0, 'routing itself does not ask for contact or access approval');
     }
   });
@@ -1581,23 +1579,21 @@ try {
       assert.equal(pendingWorker.queue[0].initiation, 'delegation');
       saveState(before.state, true); before.closeMemory();
       restarted = new Coordinator(); restarted.state.skillSources = [];
-      let supervisorRuns = 0, workerRuns = 0, delegatedRuns = 0, collaboratorRuns = 0, nativeActions = 0;
+      let supervisorRuns = 0, workerRuns = 0, delegatedRuns = 0, collaboratorRuns = 0;
       supervisionModels.add(boss.id);
       models.set(boss.id, async () => {
         supervisorRuns++;
         await restarted.sendMessage(boss.id, { agent: collaborator.id, message: 'Only a renewed user task may delegate this' });
-        await restarted.environmentExec(boss.id, 'echo renewed');
       });
       models.set(worker.id, async () => { workerRuns++; });
       models.set(delegated.id, async () => { delegatedRuns++; });
       models.set(collaborator.id, async () => { collaboratorRuns++; });
-      restarted.setEnvironments({ exec: async () => { nativeActions++; return {}; } });
       restarted.setMcp({ urlFor: () => 'http://127.0.0.1/offline-review-fixture' });
       const resumedBoss = restarted.state.bots.find(b => b.id === boss.id), resumedDelegated = restarted.state.bots.find(b => b.id === delegated.id);
       delete resumedBoss.queuePaused; delete resumedDelegated.queuePaused;
       await restarted.dispatch(boss.id); await restarted.dispatch(delegated.id);
       await new Promise(r => setTimeout(r, 30));
-      assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns, nativeActions], [0, 0, 0, 0, 0]);
+      assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns], [0, 0, 0, 0]);
       assert.equal(restarted.collaboration.get(resumedBoss, resumedBoss.sessions.find(s => s.id === resumedBoss.activeSessionId)), undefined);
       assert.equal(resumedBoss.queue.length, 0, 'expired supervision is dropped, not replayed');
       assert.match(resumedDelegated.queue[0].error, /authority expired/);
@@ -1605,7 +1601,7 @@ try {
       assert.equal(restarted.state.notifications.some(n => n.title === 'Task authority needs renewal'), false);
       await restarted.sendPrompt(boss.id, 'Renew this task and continue the review');
       await until(() => collaboratorRuns === 1 && !restarted.runs.size);
-      assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns, nativeActions], [1, 0, 0, 1, 1]);
+      assert.deepEqual([supervisorRuns, workerRuns, delegatedRuns, collaboratorRuns], [1, 0, 0, 1]);
       assert.ok(restarted.collaboration.get(resumedBoss, resumedBoss.sessions.find(s => s.id === resumedBoss.activeSessionId)));
       restarted.queueCommand(delegated.id, { action: 'send-now', id: resumedDelegated.queue[0].id });
       await until(() => delegatedRuns === 1 && !restarted.runs.size);

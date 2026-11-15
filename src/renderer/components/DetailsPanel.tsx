@@ -12,9 +12,8 @@ import { RolePicker } from './Roles';
 import { ModelSelect } from './ModelSelect';
 import { RoutinesTab } from './Routines';
 import { Modal } from './Modal';
-import { EnvironmentFiles } from './EnvironmentFiles';
 
-type Tab = 'details' | 'routines' | 'skills' | 'library' | 'computer';
+type Tab = 'details' | 'routines' | 'skills' | 'library';
 
 interface Props { state: AppState; bot: Bot; messages: Message[]; onOpenConnect(): void; onBrowseSkills(): void; onViewSkill(id: string): void; onChoosePrimary(mode: 'intro' | 'choose'): void }
 
@@ -34,7 +33,7 @@ export function DetailsPanel({ state, bot, messages, onOpenConnect, onBrowseSkil
             <InlineEdit className="details__name" ariaLabel="Agent name" value={bot.name} placeholder="Name" onSave={name => name && api().updateBot(bot.id, { name })} />
             <RolePicker key={bot.id} state={state} bot={bot} />
             <div className="tabs" role="tablist">
-              {(['details', 'routines', 'skills', 'library', 'computer'] as Tab[]).map(t => (
+              {(['details', 'routines', 'skills', 'library'] as Tab[]).map(t => (
                 <button key={t} role="tab" aria-selected={tab === t} className={'tab' + (tab === t ? ' is-selected' : '')} onClick={() => setTab(t)}>
                   {t[0].toUpperCase() + t.slice(1)}
                 </button>
@@ -49,7 +48,6 @@ export function DetailsPanel({ state, bot, messages, onOpenConnect, onBrowseSkil
           {tab === 'skills' && <SkillsTab state={state} bot={bot} onBrowse={onBrowseSkills} onView={onViewSkill} />}
           {tab === 'routines' && <RoutinesTab state={state} bot={bot} />}
           {tab === 'library' && <LibraryTab messages={messages} />}
-          {tab === 'computer' && <ComputerTab bot={bot} />}
         </div>
       )}
     </aside>
@@ -278,8 +276,4 @@ function LibraryTab({ messages }: { messages: Message[] }) {
       ))}
     </div>
   );
-}
-
-function ComputerTab({ bot }: { bot: Bot }) {
-  return <EnvironmentFiles key={bot.id} bot={bot} />;
 }
