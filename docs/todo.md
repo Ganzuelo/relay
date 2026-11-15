@@ -23,7 +23,7 @@ Port (new renderer still behind the flag):
 - [ ] **7. Project creation and repository** [Codex]. `cloneRepository`, `listGithubRepos`, `suggestRepository`, `pathForFile`, `listSshConnections`, `openProjectFolder`, `branchCommits`, `uncommittedChanges`, `revokeProjectTrust` (`Projects.tsx`, `ProjectPanels.tsx`, `ProjectRepository.tsx`, `ProjectFolderAccess.tsx`).
 - [ ] **8. Tickets** [Muse]. `mergeTicket`, `removeTicket`, `setTicketPrefix` (`Tickets.tsx`).
 - [ ] **9. Environment files** [Codex]. `listEnvironmentFiles`, `previewEnvironmentFile`, `uploadEnvironmentFile`, `downloadEnvironmentFile` (`EnvironmentFiles.tsx`).
-- [ ] **10. Sandbox setup** [Muse]. The 13 sandbox calls (`SandboxDebug.tsx`, `sandboxAvailable` in `SettingsDialog.tsx`). Largest single screen; see [sandbox-runtime.md](sandbox-runtime.md).
+- [x] **10. Sandbox setup: not ported.** Josh dropped sandbox support for now (2026-11-15). The old screen (`SandboxDebug.tsx`, `sandboxAvailable` in `SettingsDialog.tsx`, 13 sandbox calls) goes when the old renderer is deleted, and the new renderer gets no sandbox UI. The main-process sandbox code and [sandbox-runtime.md](sandbox-runtime.md) are untouched; whether to remove them is undecided.
 - [ ] **11. Title bar colour** [Codex]. `setTitleBarColor` (`App.tsx`); check whether the frameless window still needs it before porting.
 - [ ] **12. Clear `npm run test:ui-components`** [Muse]: the 29 native controls listed under Make Relay's look our own, plus any added by the ports above.
 
