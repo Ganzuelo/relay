@@ -16,7 +16,7 @@ Status: approved 2026-10-13 ("follow your recommendations; iterate later"). Deci
 | Sessions | Task context | Implemented before MCP: per-task threads, editable checkpoints, durable agent notes, bounded API history, runtime context events |
 | MCP | App integrations | Implemented: Relay-managed HTTP/stdio clients, encrypted credentials, per-agent access, tool discovery and approval-gated execution |
 | 3 | Agent-initiated handoffs | Allowed, with approval each time |
-| 6.2 | API agents | v1: skills/handoffs for Claude Code and Codex agents; Relay loop for API agents later |
+| 6.2 | API agents | Relay tool loop implemented for Anthropic Messages, Responses and Chat Completions; offline verified |
 
 Remaining **[DECIDE]** markers below are resolved by this table.
 
@@ -190,7 +190,7 @@ Relay combines agent runtimes with connected services. Connect Apps now includes
 - Every external tool call requires a Relay approval card showing service/tool/arguments; declining prevents forwarding. Read-only agents also require a server read-only annotation. Annotations remain untrusted claims, not sandbox enforcement. Calls require an active run and respect cancellation, assignments and disabled state. No automatic write retry.
 - Credentials are encrypted with Electron safeStorage in Relay's profile, never returned in app state or tool instructions. Known secret values are redacted from metadata, results and errors. Command arguments are not secret storage. Changing/removing access while an agent runs is rejected; changing access/config starts a task continuation without a scout.
 - Connections are lazy and shared per service, statuses reset to untested on restart, and local processes close on change/removal/shutdown. Discovery is paginated and bounded; requests time out. Errors are visible, including an explicit message for unsupported browser OAuth.
-- Current boundary: tools only, stdio/Streamable HTTP. OAuth browser login, legacy SSE, resources/prompts, sampling/elicitation, and direct API-agent tools remain unbuilt. Subscription runtimes get tools via the existing Relay bridge. Setup guide: `mcp-connections.md`.
+- Current boundary: tools only, stdio/Streamable HTTP. Legacy SSE, resources/prompts and sampling/elicitation remain unbuilt. Subscription runtimes get tools via the existing Relay bridge; API-key agents get the bounded Relay tool set in §6.2, which does not include external connector calls. See `mcp-connections.md` for OAuth implementation and live verification status.
 
 Verification: typecheck/build, MCP integration (real local HTTP/stdio + Relay bridge + coordinator allow/deny, access isolation, read-only checks, auth errors, redaction, abort, persistence/removal), existing Roles/Sessions regressions, isolated Electron 9225 (create/test/tool schemas/access, actual encrypted credentials and restart, removal, minimum layout). Screenshots: `../captures/mcp-*.png`; report `mcp-verification.json`. No paid prompts or real third-party accounts used. Live vendor invocation of the new app wrapper tools remains unverified; their shared bridge transport was previously verified for skills.
 
