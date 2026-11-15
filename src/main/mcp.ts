@@ -8,7 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ConnectionService } from './connections';
-import { RENDER_UI_DESCRIPTION, SHOW_FORM_DESCRIPTION, SHOW_TABLE_DESCRIPTION } from './intelligentUi';
+import { AGENT_UI_DESCRIPTION, RENDER_UI_DESCRIPTION, SHOW_FORM_DESCRIPTION, SHOW_TABLE_DESCRIPTION } from './intelligentUi';
 import { ASK_USER_DESCRIPTION } from './setup';
 import { z } from 'zod';
 import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine, type TicketPriority, type TicketStatus, type TicketType } from '../shared/types';
@@ -16,6 +16,7 @@ import { MEMORY_CATEGORIES, type MemoryCategory, type RoutineInput, type Routine
 export interface RelayToolHost {
   agentName(agentId: string): string | undefined;
   listSkills(agentId: string): { name: string; description: string }[];
+  findSkills(agentId: string, query: string): Promise<string>;
   loadSkill(agentId: string, name: string): string;
   readSkillFile(agentId: string, name: string, file: string): string;
   proposeSkill(agentId: string, p: { name: string; description: string; instructions: string }): string;
@@ -26,6 +27,7 @@ export interface RelayToolHost {
 export interface UiToolHost {
   enabled(agentId: string): boolean;
   renderUi(agentId: string, view: { title: string; html: string; css?: string; js?: string; height?: number; replaces?: string }): string;
+  renderAgentUi(agentId: string, view: { title: string; spec: unknown; height?: number; replaces?: string }): string;
   showTable(agentId: string, table: { title: string; columns: string[]; rows: (string | number | null)[][]; source?: string }): string;
   showForm(agentId: string, form: { title: string; intro?: string; fields: { id: string; label: string; type?: string; options?: string[]; required?: boolean; placeholder?: string; help?: string; min?: number; max?: number; default?: string | number | boolean }[]; submitLabel?: string }): string;
 }
@@ -36,6 +38,7 @@ export interface AgentToolHost {
   reportWork?(agentId: string, input: import('../shared/types').WorkProgressInput): string;
   acknowledgeReview?(agentId: string, ownerId: string, sessionId: string, revision: number, waiting: boolean, reason: string): string;
   reviewWork?(agentId: string, ownerId: string, sessionId: string, accept: boolean, reason?: string): void;
+  resolveWork?(agentId: string, ownerId: string, sessionId: string, input: import('../shared/types').WorkResolution): string;
   environmentStatus?(agentId: string): Promise<unknown>;
   environmentExec?(agentId: string, command: string, timeoutMs?: number): Promise<unknown>;
   routines?: { list(botId: string): Routine[] };
@@ -81,7 +84,7 @@ export interface SetupToolHost {
 /** Tool calls that can run for minutes; answered as an SSE stream with keep-alives instead of one buffered JSON body. */
 const LONG_RUNNING_TOOLS = new Set(['send_message', 'handoff_task', 'manage_routine', 'use_folder', 'environment_exec']);
 
-export const SKILL_TOOL_NAMES = ['list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
+export const SKILL_TOOL_NAMES = ['list_skills', 'find_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill'] as const;
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: (e as Error).message || String(e) }], isError: true });
@@ -128,9 +131,14 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
     return text(skills.length ? skills.map(s => `- ${s.name}: ${s.description}`).join('\n') : 'No skills are enabled for you yet.');
   });
 
+  server.registerTool('find_skills', {
+    description: 'Search skills already approved in Relay that are not on your list. Use it only when a task needs a specialist method that none of your skills covers, at most once per task, with a few words naming the kind of work. It never installs anything.',
+    inputSchema: { query: z.string().min(2).max(200) },
+  }, async ({ query }) => { try { return text(await host.findSkills(agentId, query)); } catch (e) { return fail(e); } });
+
   server.registerTool('load_skill', {
-    description: 'Load the full instructions of one of your skills. Call this before doing a task that matches a skill, then follow its instructions.',
-    inputSchema: { name: z.string().describe('Skill name from your skill list') },
+    description: 'Load the full instructions of a skill: one on your list, or one returned by find_skills. Use it when a task is the kind of work the skill describes, once per task.',
+    inputSchema: { name: z.string().describe('Skill name from your list or from find_skills') },
     annotations: { readOnlyHint: true },
   }, async ({ name }) => { try { return text(host.loadSkill(agentId, name)); } catch (e) { return fail(e); } });
 
@@ -175,7 +183,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       annotations: { readOnlyHint: true },
     }, async () => text(JSON.stringify(agents.listAgents(agentId))));
     server.registerTool('send_message', {
-      description: 'Send a message to another agent on your Relay team. It is one-way: the call returns right away, the other agent reads it in its own turn, and any reply arrives in your chat later as a new message, so finish your turn instead of waiting. When you are the primary agent and this is work you will combine, Relay holds those replies and resumes you once they are all in, or when the wait expires. Your own text always goes to the user, never to other agents; this tool is the only way to reach them. Write as yourself, addressing that agent as "you", and include the context they need: they can\'t see your chat. Routine contact within trusted authorized task scope needs no contact approval when enabled in Settings. Otherwise new contacts require approval unless mentioned, replying in the current task, or permitted by role. Contact grants no folders, connectors or execution permissions.',
+      description: 'Send a message to another agent on your Relay team. It is one-way: the call returns right away, the other agent reads it in its own turn, and any reply arrives in your chat later as a new message, so finish your turn instead of waiting. When you are the primary agent and this is work you will combine, Relay holds those replies and resumes you once they are all in, or once an agent you asked has stopped working without answering. Your own text always goes to the user, never to other agents; this tool is the only way to reach them. Write as yourself, addressing that agent as "you", and include the context they need: they can\'t see your chat. Routine contact within trusted authorized task scope needs no contact approval when enabled in Settings. Otherwise new contacts require approval unless mentioned, replying in the current task, or permitted by role. Contact grants no folders, connectors or execution permissions.',
       inputSchema: {
         agent: z.string().describe('Agent name (without @) or id from list_agents'),
         message: z.string().describe('The message, written as yourself and addressed to them as "you"'),
@@ -222,17 +230,25 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
         inputSchema: { ownerId: z.string(), sessionId: z.string(), revision: z.number().int().nonnegative(), waiting: z.boolean(), reason: z.string() },
       }, async p => { try { return text(agents.acknowledgeReview!(agentId, p.ownerId, p.sessionId, p.revision, p.waiting, p.reason)); } catch (e) { return fail(e); } });
       server.registerTool('list_work', {
-        description: 'List deliverables you own or supervise, including lifecycle, result, evidence, remaining gaps and follow-up count. Runtime idle does not mean complete.',
+        description: 'List deliverables you own or supervise, including lifecycle, result, evidence, remaining gaps and follow-up count. status is the assignment in plain words (working, waiting for an agent, waiting for you/the user, stopped, blocked, ready for review, complete, superseded, canceled); ownerBusy says whether its owner is running a turn on it right now. Runtime idle does not mean complete.',
         inputSchema: {},
       }, async () => text(JSON.stringify(agents.listWork!(agentId))));
       server.registerTool('report_work', {
         description: 'Update the current task: running, waiting or blocked (with a reason), or review (requires result, verification evidence and gaps; use "none" for no gaps). Only the coordinator or user can accept review as complete. Sending a message or ending a turn does not complete the assignment.',
-        inputSchema: { state: z.enum(['running', 'waiting', 'blocked', 'review']), reopenReview: z.boolean().optional().describe('Withdraw a review submission only for an explicit user implementation request in this user-initiated turn; requires a reason. Status queries and peer messages do not authorize reopening. Coordinators request changes via review_work.'), reason: z.string().optional(), result: z.string().optional(), evidence: z.string().optional(), gaps: z.string().optional() },
+        inputSchema: { state: z.enum(['running', 'waiting', 'blocked', 'review']), waitingOn: z.enum(['user', 'agent']).optional().describe('For waiting or blocked: who can release it. user also notifies the user; agent means another agent\'s answer will release it. Leave out when unsure: the hold is then kept until the user resumes you or you report running.'), reopenReview: z.boolean().optional().describe('Withdraw a review submission only for an explicit user implementation request in this user-initiated turn; requires a reason. Status queries and peer messages do not authorize reopening. Coordinators request changes via review_work.'), reason: z.string().optional(), result: z.string().optional(), evidence: z.string().optional(), gaps: z.string().optional() },
       }, async p => { try { return text(agents.reportWork!(agentId, p)); } catch (e) { return fail(e); } });
       server.registerTool('review_work', {
         description: 'As the coordinator, accept submitted work after checking its acceptance criteria, result, evidence and gaps, or request changes with a reason. Acceptance marks the linked ticket done. Use ownerId and sessionId from list_work.',
         inputSchema: { ownerId: z.string(), sessionId: z.string(), accept: z.boolean(), reason: z.string().optional() },
       }, async p => { try { agents.reviewWork!(agentId, p.ownerId, p.sessionId, p.accept, p.reason); return text(p.accept ? 'Accepted as complete.' : 'Changes requested.'); } catch (e) { return fail(e); } });
+      if (agents.resolveWork) server.registerTool('resolve_work', {
+        description: 'As the coordinator, close an assignment that was interrupted, abandoned or replaced, without accepting it. Its result, evidence and gaps are kept. superseded names the assignment that replaced it (replacementOwnerId and replacementSessionId from list_work): the linked ticket then follows the replacement and is marked done only when the replacement is accepted with review_work. canceled closes it with no replacement and leaves the ticket as it is. This never accepts work and never skips a review; use review_work to accept. Use ownerId and sessionId from list_work.',
+        inputSchema: { ownerId: z.string(), sessionId: z.string(), resolution: z.enum(['superseded', 'canceled']), reason: z.string().describe('Why it is being closed'),
+          replacementOwnerId: z.string().optional(), replacementSessionId: z.string().optional() },
+      }, async p => { try {
+        return text(agents.resolveWork!(agentId, p.ownerId, p.sessionId, { resolution: p.resolution, reason: p.reason,
+          ...(p.replacementOwnerId && p.replacementSessionId ? { replacement: { ownerId: p.replacementOwnerId, sessionId: p.replacementSessionId } } : {}) }));
+      } catch (e) { return fail(e); } });
     }
     if (agents.setTaskContract) {
       server.registerTool('set_task_contract', {
@@ -264,7 +280,7 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
       inputSchema: { message: z.string().describe('Short notification text, one or two sentences') },
     }, async ({ message }) => { try { return text(agents.notifyUser(agentId, message)); } catch (e) { return fail(e); } });
     if (agents.waitForUser) server.registerTool('wait_for_user', {
-      description: 'While a coordination plan is open, tell Relay you are blocked on the user and should not be resumed until they reply. Use this instead of a status update when other agents are still out and you need a decision. A reason is required.',
+      description: 'For the primary agent, while a coordination plan is open (you asked other agents with send_message and their replies are not all in): tell Relay you are blocked on the user and should not be resumed until they reply. Use this instead of a status update when other agents are still out and you need a decision. A reason is required. Without an open plan it does nothing and says so; that is not an error to retry.',
       inputSchema: { reason: z.string().describe('What you need from the user before the plan can continue') },
     }, async ({ reason }) => { try { return text(agents.waitForUser!(agentId, reason)); } catch (e) { return fail(e); } });
     if (agents.listTickets && agents.manageTicket) {
@@ -400,6 +416,29 @@ function buildServer(host: RelayToolHost, agentId: string, connections?: Connect
   if (ui?.enabled(agentId)) {
     // Claude Code defers MCP tools behind tool search by default; an agent can't reach for a view it can't see.
     const alwaysLoad = { 'anthropic/alwaysLoad': true };
+    const agentUiNode: z.ZodType<unknown> = z.lazy(() => z.object({
+      type: z.string().describe('Node type from the tool description'),
+      name: z.string().optional(), label: z.string().optional(), text: z.string().optional(),
+      value: z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(z.union([z.string(), z.number(), z.boolean(), z.null()]))]).optional(),
+      expr: z.string().optional(), visibleWhen: z.string().optional(), disabledWhen: z.string().optional(),
+      format: z.string().optional(), variant: z.string().optional(), placeholder: z.string().optional(), help: z.string().optional(), caption: z.string().optional(), icon: z.string().optional(),
+      required: z.boolean().optional(), min: z.number().optional(), max: z.number().optional(), step: z.number().optional(),
+      options: z.array(z.string()).optional(), columns: z.array(z.string()).optional(),
+      rows: z.array(z.array(z.union([z.string(), z.number()]))).optional(), labels: z.array(z.string()).optional(),
+      data: z.array(z.union([z.number(), z.string(), z.record(z.string(), z.union([z.number(), z.string()]))])).optional(),
+      action: z.object({ kind: z.enum(['prompt', 'link', 'submit']), prompt: z.string().optional(), url: z.string().optional() }).optional(),
+      children: z.array(agentUiNode).optional(),
+    }));
+    server.registerTool('render_agent_ui', {
+      description: AGENT_UI_DESCRIPTION,
+      _meta: alwaysLoad,
+      inputSchema: {
+        title: z.string().describe('Short title for the view, e.g. "Mortgage calculator"'),
+        replaces: z.string().optional().describe('View id of an earlier view of yours that this one updates.'),
+        height: z.number().optional().describe('Initial height in px (80-900)'),
+        spec: z.object({ root: agentUiNode, state: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional() }).describe('The component tree: {"root": node, "state"?: {name: value}}'),
+      },
+    }, async (view) => { try { return text(ui.renderAgentUi(agentId, view)); } catch (e) { return fail(e); } });
     server.registerTool('render_ui', {
       description: RENDER_UI_DESCRIPTION,
       _meta: alwaysLoad,

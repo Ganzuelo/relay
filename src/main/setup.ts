@@ -8,7 +8,8 @@ export const SETUP_TOOL_NAMES = ['ask_user', 'list_skill_catalog', 'propose_setu
 export const ASK_USER_DESCRIPTION = 'Ask the user one multiple-choice question in your chat. Relay shows it as a card with tappable answers; the user can also type their own. The answer arrives as the user\'s next message, so end your turn right after calling this. Use it when a short set of likely answers exists.';
 
 /** The first turn of a new agent's setup (sent by Relay, not shown as a user message). */
-export function setupKickoff(bot: Bot, userName: string): string {
+export function setupKickoff(bot: Bot, userName: string, greeted = false): string {
+  if (greeted) return `You were just created in Relay as "${bot.name}". You already said hello to ${userName || 'the user'}, and they asked you to help decide your role. Start your setup now: without greeting again, ask your first question with ask_user.`;
   return `You were just created in Relay as "${bot.name}". Start your setup now: greet ${userName || 'the user'} in one short sentence, then ask your first question with ask_user.`;
 }
 

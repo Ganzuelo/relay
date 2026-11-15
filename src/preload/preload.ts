@@ -1,10 +1,23 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { AppEvent, RelayApi } from '../shared/types';
+import type { AppEvent, RelayApi, WindowControlsState } from '../shared/types';
 
 const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
 
 const api: RelayApi = {
+  windowControls: {
+    getState: call('window-controls:get-state') as NonNullable<RelayApi['windowControls']>['getState'],
+    setBarOpen: (open: boolean) => ipcRenderer.invoke('window-controls:set-bar-open', open === true),
+    minimize: () => ipcRenderer.invoke('window-controls:minimize'),
+    toggleMaximize: () => ipcRenderer.invoke('window-controls:toggle-maximize'),
+    close: () => ipcRenderer.invoke('window-controls:close'),
+    onState(listener) {
+      const fn = (_event: unknown, state: WindowControlsState) => listener(state);
+      ipcRenderer.on('window-controls:state', fn);
+      return () => { ipcRenderer.removeListener('window-controls:state', fn); };
+    },
+  },
   reviewWork: call('reviewWork') as RelayApi['reviewWork'],
+  resolveWork: call('resolveWork') as RelayApi['resolveWork'],
   listEnvironmentFiles: call('listEnvironmentFiles') as RelayApi['listEnvironmentFiles'],
   previewEnvironmentFile: call('previewEnvironmentFile') as RelayApi['previewEnvironmentFile'],
   uploadEnvironmentFile: call('uploadEnvironmentFile') as RelayApi['uploadEnvironmentFile'],
@@ -22,6 +35,8 @@ const api: RelayApi = {
   runRoutine: call('runRoutine') as RelayApi['runRoutine'],
   getRoutineWebhook: call('getRoutineWebhook') as RelayApi['getRoutineWebhook'],
   listModels: call('listModels') as RelayApi['listModels'],
+  savePluginMarketplace: call('savePluginMarketplace') as RelayApi['savePluginMarketplace'],
+  removePluginMarketplace: call('removePluginMarketplace') as RelayApi['removePluginMarketplace'],
   saveMcpConnection: call('saveMcpConnection') as RelayApi['saveMcpConnection'],
   testMcpConnection: call('testMcpConnection') as RelayApi['testMcpConnection'],
   scanSshHostKey: call('scanSshHostKey') as RelayApi['scanSshHostKey'],

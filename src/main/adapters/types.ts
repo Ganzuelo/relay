@@ -48,10 +48,17 @@ export interface RunContext {
   ephemeral?: boolean;
 }
 
-/** Relay MCP tool names as each runtime exposes them. */
-export const RELAY_TOOLS = ['environment_status', 'environment_exec', 'list_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'generate_image', 'render_ui', 'show_table', 'show_form', 'list_agents', 'send_message', 'handoff_task', 'delegate_task', 'notify_user', 'wait_for_user', 'use_folder', 'list_project_tasks', 'manage_project_task', 'list_tickets', 'manage_ticket', 'list_work', 'report_work', 'acknowledge_review', 'list_routines', 'manage_routine', 'remember', 'recall', 'session_search', 'update_memory', 'forget_memory', 'rate_memory'];
-
-/** Relay tools that prompt in API-key turns and are omitted in read-only mode. */
+/**
+ * Relay tools a runtime may call without its own prompt. Relay enforces each tool's rules and asks for approval
+ * itself where one is needed. On Claude Code a name missing here prompts the user on every call in Standard and is
+ * refused in Read only, so the two lists below must cover every tool mcp.ts registers (`npm run test:harness`).
+ */
+export const RELAY_TOOLS = ['environment_status', 'environment_exec', 'list_skills', 'find_skills', 'load_skill', 'read_skill_file', 'propose_skill', 'update_skill', 'list_apps', 'list_app_tools', 'call_app_tool', 'generate_image', 'render_ui', 'render_agent_ui', 'show_table', 'show_form', 'list_agents', 'send_message', 'handoff_task', 'delegate_task', 'notify_user', 'wait_for_user', 'use_folder', 'list_project_tasks', 'manage_project_task', 'list_tickets', 'manage_ticket', 'list_work', 'report_work', 'acknowledge_review', 'list_routines', 'manage_routine', 'remember', 'recall', 'session_search', 'update_memory', 'forget_memory', 'rate_memory'];
+/**
+ * Relay tools that keep the runtime's own prompt on purpose: accepting or closing someone's work, and changing what a
+ * task is allowed to deliver or touch (docs/project-folder-trust.md). Codex accepts every Relay tool call without a prompt of its own (codex.ts, mcpElicitationResult), so there Relay's
+ * own checks are the only gate.
+ */
 export const RELAY_TOOLS_ASK = ['review_work', 'resolve_work', 'set_task_contract', 'claim_areas'];
 
 export const withRelayInstructions = (base: string | undefined, ctx: RunContext) =>

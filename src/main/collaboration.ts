@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Bot, PermissionMode, TaskSession } from '../shared/types';
+import { workClosed } from '../shared/workLifecycle';
 
 /** Process-local authority. Serialized messages/agent-supplied ids can never mint grants. */
 export interface CollaborationGrant {
@@ -47,14 +48,14 @@ export class CollaborationAuthority {
     const bot = this.bots().find(b => b.id === grant.botId);
     const task = bot?.sessions?.find(s => s.id === grant.sessionId);
     return !!task && this.taskValid(bot!, task) && (!requireActive || bot!.activeSessionId === task.id) && task.projectId === grant.projectId && this.fingerprint(task) === grant.fingerprint
-      && task.contract?.progress?.state !== 'complete' && (!grant.parent || this.valid(grant.parent));
+      && !workClosed(task.contract?.progress?.state) && (!grant.parent || this.valid(grant.parent));
   }
   get(bot: Bot, task: TaskSession, allowInactive = false) {
     const grant = this.grants.get(this.key(bot.id, task.id));
     return this.valid(grant, !allowInactive) ? grant : undefined;
   }
   root(bot: Bot, task: TaskSession, folders: string[]) {
-    if (bot.activeSessionId !== task.id || !this.taskValid(bot, task) || task.contract?.progress?.state === 'complete') throw new Error('This task cannot receive collaboration authority.');
+    if (bot.activeSessionId !== task.id || !this.taskValid(bot, task) || workClosed(task.contract?.progress?.state)) throw new Error('This task cannot receive collaboration authority.');
     const existing = this.get(bot, task);
     if (existing) return existing;
     return this.create(bot, task, folders);

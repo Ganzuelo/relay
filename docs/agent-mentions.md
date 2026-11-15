@@ -20,6 +20,10 @@ Built 2026-10-13, modeled on Grok Bot 0.70.2.
 
 `list_agents` gives agents the team roster (id, name, role, busy). Agent instructions list the team (up to 30).
 
+### New renderer (`src/app`, 2026-11-14)
+
+The chat never shows what agents said to each other. Consecutive agent messages are one centred indicator ("Messaged Bea", "Message from Bea", "2 messages with Bea"; with several agents, each name is its own link). While the agent still waits on someone it messaged, the indicator adds "· working…", "· waiting for a reply" or "· needs your approval". The indicator opens the conversation between the two agents in a side panel (`PairConversation.tsx`, built on `pairHistory()`): every message both ways, opened at the one that was clicked, with the task updates between the two folded at the end and a button to the other agent's chat. It is read-only and can be reopened from any indicator, in either agent's chat. Legacy exchange cards and "Message from" lines open the same panel. Regression: `npm run test:agent-messages-ui`.
+
 ### Handoffs
 
 `send_message` is for messages; giving another agent ownership of work is `handoff_task`, and splitting a project task into a parallel supervised subtask (keeping your own task and worktree) is `delegate_task` (`DELEGATION_INSTRUCTIONS`, tool descriptions). The receiving agent owns the task and works on it with the user, so its turns stay visible. The request shows as "Task from ● X" with its checkpoint card, and `TaskSession.requestedBy` records the delegator. Messaging the delegator back needs no approval.

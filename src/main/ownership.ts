@@ -1,6 +1,7 @@
 // Work ownership (docs/ownership.md): who is responsible for a deliverable, who tracks it, and what done means.
 // Pure helpers; the coordinator applies them to handoffs, tickets and task context.
 import type { Ticket, WorkContract, WorkContractInput } from '../shared/types';
+import { heldForUser } from '../shared/workLifecycle';
 
 export const CONTRACT_FIELD_LIMIT = 2000;
 const FIELDS = ['deliverable', 'scope', 'retained', 'interfaces', 'acceptance', 'exception'] as const;
@@ -32,6 +33,7 @@ export function contractLines(c: WorkContract, nameOf: (id: string) => string, k
     c.acceptance ? `Acceptance criteria: ${c.acceptance}` : '',
     c.exception ? `Recorded exception to role fit: ${c.exception}` : '',
     c.progress ? `Assignment status: ${c.progress.state}${c.progress.reason ? ` (${c.progress.reason})` : ''}. Use report_work for explicit waits, blockers and submission for review; completion requires result, evidence, gaps and coordinator acceptance.` : '',
+    c.progress && selfId === c.ownerId && heldForUser(c.progress) ? `This assignment is on hold until the user resumes it. A message from another agent does not release it: if what you were waiting for is now resolved, call report_work with state running before you continue; otherwise answer without redoing the held work.` : '',
   ].filter(Boolean);
 }
 

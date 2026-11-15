@@ -15,10 +15,10 @@ import { commandsFor, LOCAL_COMMAND_RUN, parseSlashCommand, skillInvocationNote,
 import { ticketsShared, withTicketsModule } from '../shared/projectModules';
 import { effectiveInstructions, roleScope, roleTitleKey } from '../shared/roles';
 import { cleanContractInput, CONTRACT_FIELD_LIMIT, contractLines, ownershipConflict, roleFitInstructions } from './ownership';
-import { workConversation } from '../shared/workLifecycle';
+import { heldForUser, workClosed, workConversation, workStatus } from '../shared/workLifecycle';
 import { MAX_FOLLOWUPS, newProgress, progressInput, SUPERVISION_INTERVAL, transitionProgress } from './supervision';
-import type { WorkProgressInput, WorkState, WorkTransitionCause } from '../shared/types';
-import { decideRole, interpretRoleReply, roleDecisionPrompt } from '../shared/roleDecision';
+import type { WorkDetail, WorkProgressInput, WorkResolution, WorkState, WorkTransitionCause } from '../shared/types';
+import { decideRole, interpretRoleReply, rankSkills, roleDecisionPrompt } from '../shared/roleDecision';
 import { assertAvatar, DEFAULT_AVATAR_SHAPE, MAX_AGENT_SKILLS, MEMORY_CATEGORIES, PERMISSION_MODES, PERMISSION_OPTIONS, RUNTIME_INFO } from '../shared/types';
 import { backupState, getKey, loadState, loadTickets, resolveNotification, saveState, saveTickets, setKey } from './store';
 import { TicketService } from './tickets';
@@ -35,8 +35,9 @@ import { applySshConnection } from './sshConnections';
 import { SkillService } from './skills/service';
 import type { AgentToolHost, MemoryToolHost, RelayMcp, SetupToolHost, UiToolHost } from './mcp';
 import { setupInstructions, setupKickoff } from './setup';
+import { choiceOptions, greeting, modelFamilies, pendingChoice, PICK_AN_OPTION, roleDone, roleQuestion, versionQuestion } from '../shared/onboarding';
 import { MemoryStore } from './memory';
-import { accentHex, previewHtml, UI_INSTRUCTIONS, validateForm, validateTable, validateUi } from './intelligentUi';
+import { accentHex, previewHtml, UI_INSTRUCTIONS, validateAgentUi, validateForm, validateTable, validateUi } from './intelligentUi';
 import { RoutineService } from './routines';
 import { IntegrationBlocked, ProjectService, isolatesAgentTasks, projectLocation } from './projects';
 import { acquireProjectLease, claimAreasFromText, leaseAvailable, normalizeClaimAreas, reconcileProjectLeases, releaseProjectLease, PROJECT_LEASE_TTL_MS } from './projectLeases';
@@ -55,7 +56,7 @@ import { listNames } from '../shared/agentPhase';
 import { samePinList, withPinnedAgent, withoutPinnedAgent } from '../shared/sidebarOrder';
 
 const providerAdapters: Record<ProviderKind, ProviderAdapter> = { anthropic: anthropicAdapter, openai: openaiAdapter, xai: xaiAdapter, muse: museAdapter };
-/** Native runtimes resume their own sessions and can run guided setup. */
+/** Native runtimes resume their own sessions and can run guided setup and remote project work. */
 const NATIVE_RUNTIMES = new Set<Adapter>([codexAdapter, codexChatAdapter, claudeCodeAdapter, claudeChatAdapter]);
 /** Subscription sign-in routes through the vendor's own agent; API-key mode calls the API directly. */
 const accountAdapters: Partial<Record<ProviderKind, Adapter>> = { openai: codexChatAdapter, anthropic: claudeChatAdapter };
@@ -87,6 +88,8 @@ interface ActiveRun {
   coordinationPlanId?: string;
   /** The model called wait_for_user or report_work waiting/blocked for the open plan. */
   userWait?: boolean;
+  /** What this turn was asked to do, in the asker's words. A plan opened in this turn takes it as its goal. */
+  request?: string;
 }
 
 /** handoff_task's arguments: the checkpoint, plus the ownership being transferred (docs/ownership.md). */
@@ -98,12 +101,19 @@ interface HandoffRequest {
 /** Agent messages in a row without a user turn; the next send is refused, so agents can't bounce work around forever. */
 const MAX_PEER_HOPS = 6;
 const MAX_PEER_SENDS = MAX_MENTIONS;
-/** How long a primary combine-plan waits for the slowest reply before resuming with what it has. */
+/**
+ * How often an open combine-plan is checked. It resumes at a check only when nobody it waits on is still working:
+ * an agent that is running, or has the ask waiting in its inbox, is not late.
+ */
 const COORDINATION_HOLD_MS = 90_000;
-function coordinationHoldMs() {
-  const override = (globalThis as { __coordinationHoldMs?: unknown }).__coordinationHoldMs;
-  return typeof override === 'number' && Number.isFinite(override) && override >= 0 ? override : COORDINATION_HOLD_MS;
+/** Replies that arrived are shown to the primary after this long even if another agent is still working, once per batch. */
+const COORDINATION_MAX_HELD_MS = 10 * 60_000;
+function testClock(name: '__coordinationHoldMs' | '__coordinationMaxHeldMs', fallback: number) {
+  const override = (globalThis as Record<string, unknown>)[name];
+  return typeof override === 'number' && Number.isFinite(override) && override >= 0 ? override : fallback;
 }
+const coordinationHoldMs = () => testClock('__coordinationHoldMs', COORDINATION_HOLD_MS);
+const coordinationMaxHeldMs = () => testClock('__coordinationMaxHeldMs', COORDINATION_MAX_HELD_MS);
 const MAX_MEMORY_WRITES = 10;
 const MEMORY_INSTRUCTIONS = [
   'Relay memory is shared by your Relay team across chats, tasks and runtimes. Relevant memories are listed in your instructions under "Relay memory" at the start of each turn.',
@@ -130,6 +140,8 @@ export const MEDIA_INSTRUCTIONS = [
 ].join('\n');
 
 interface RunOutcome { queueRedirect?: boolean; outcome: 'done' | 'stopped' | 'error'; reply: string; error?: string }
+interface TurnOptions { initiation: 'user' | 'peer' | 'handoff' | 'supervision' | 'routine' | 'setup' | 'delegation' | 'automatic' | 'coordination'; mentions?: AgentRef[]; attachments?: Attachment[]; peer?: Message[]; handoff?: { from: AgentRef; exchangeId?: string }; kickoff?: boolean; queuedId?: string; coordinationPlanId?: string }
+interface StartingTurn { id: string; taskSessionId: string; abort: AbortController; projectLeaseKey?: string }
 
 interface QueuedHandoff {
   to: string;
@@ -147,6 +159,13 @@ export class Coordinator implements AgentToolHost {
   private openAIProbes = 0;
   state: AppState = loadState();
   private runs = new Map<string, ActiveRun>();
+  /** Reserves an agent during preparation without granting runtime tools. */
+  private startingTurns = new Map<string, StartingTurn>();
+  private currentTurn(botId: string) { return this.runs.get(botId) ?? this.startingTurns.get(botId); }
+  private turnInProgress(botId: string, sessionId?: string) {
+    const turn = this.currentTurn(botId);
+    return !!turn && (sessionId === undefined || turn.taskSessionId === sessionId);
+  }
   /** Task sessions whose worktree is being merged or removed; runs and handoffs wait for it. */
   private worktreeBusy = new Set<string>();
   /** Messages from other agents (recipient copies), waiting for the recipient to be free. Delivered together in one turn. */
@@ -182,6 +201,8 @@ export class Coordinator implements AgentToolHost {
           this.collaboration.revoke(bot.id, session.id);
           const run = this.runs.get(bot.id);
           if (run?.taskSessionId === session.id) { run.toolAbort.abort(); run.abort.abort(); }
+          const starting = this.startingTurns.get(bot.id);
+          if (starting?.taskSessionId === session.id) starting.abort.abort();
         }
       }
       // Invalidate descendants too, including consultations on a different task.
@@ -198,7 +219,7 @@ export class Coordinator implements AgentToolHost {
   readonly routines = new RoutineService({
     state: this.state,
     changed: () => { this.emit({ type: 'routines', routines: this.state.routines }); saveState(this.state, true); },
-    busy: id => this.runs.has(id),
+    busy: id => this.turnInProgress(id),
     run: (id, prompt) => this.execute(id, prompt, { initiation: 'routine' }),
     notice: (botId, text) => this.putMessage({ id: randomUUID(), botId, role: 'event', text, createdAt: Date.now() }),
   });
@@ -420,6 +441,7 @@ export class Coordinator implements AgentToolHost {
     clearInterval(this.supervisionTimer);
     this.supervisionTimer = setInterval(() => { try { this.reconcileWork(); } catch (e) { console.error('Work reconciliation failed:', e); } }, SUPERVISION_INTERVAL);
     this.supervisionTimer.unref();
+    this.interruptPlans();
     this.armCoordination();
   }
 
@@ -445,6 +467,21 @@ export class Coordinator implements AgentToolHost {
       this.putMessage({ id, botId: agentId, role: 'ui', text: ui.title, ui, createdAt: draft?.createdAt ?? Date.now(), runId: run.id });
       if (old) this.putMessage({ ...old, ui: { ...old.ui!, replacedBy: id } });
       return `Showing "${ui.title}" to the user now (view id: ${id}${old ? `; it replaces the earlier version` : ''}). Don't describe the view again; continue only if you have something to add.`;
+    },
+    renderAgentUi: (agentId, view) => {
+      const run = this.runs.get(agentId);
+      if (!run) throw new Error('Views can only be shown while you are answering the user.');
+      let checked, old: Message | undefined;
+      checked = validateAgentUi(view);
+      if (view.replaces) {
+        old = this.state.messages[agentId]?.find(m => m.id === view.replaces!.trim() && m.role === 'ui' && m.ui);
+        if (!old) throw new Error(`There is no earlier view with id "${view.replaces}" in this chat. Use the view id from that render_ui/render_agent_ui result, or leave replaces out to show a new view.`);
+      }
+      run.breakText?.();
+      const id = randomUUID();
+      this.putMessage({ id, botId: agentId, role: 'ui', text: checked.title, ui: { title: checked.title, html: '', height: checked.height, spec: checked.spec }, createdAt: Date.now(), runId: run.id });
+      if (old) this.putMessage({ ...old, ui: { ...old.ui!, replacedBy: id } });
+      return `Showing "${checked.title}" to the user now (view id: ${id}${old ? '; it replaces the earlier version' : ''}). Don't describe the view again; continue only if you have something to add.`;
     },
     showTable: (agentId, t) => {
       const run = this.runs.get(agentId);
@@ -527,7 +564,7 @@ export class Coordinator implements AgentToolHost {
   /** Applies an approved setup in one step: role, instructions and skills, then a fresh task that runs with them. */
   async applySetup(botId: string, messageId: string, approval: SetupApproval) {
     const { bot, message } = this.setupMessage(botId, messageId);
-    if (this.runs.has(botId)) throw new Error(`Wait for ${bot.name} to finish its reply, then apply the setup.`);
+    if (this.turnInProgress(botId)) throw new Error(`Wait for ${bot.name} to finish its reply, then apply the setup.`);
     const title = approval.role.trim().slice(0, 80);
     const keys = [...new Set(approval.skillKeys)].filter(k => message.setup.skills.some(s => s.key === k));
     if ((bot.skills?.length ?? 0) + keys.length > MAX_AGENT_SKILLS) throw new Error(`An agent can have up to ${MAX_AGENT_SKILLS} skills. Untick some first.`);
@@ -779,6 +816,24 @@ export class Coordinator implements AgentToolHost {
     return folders.filter(f => f === own || ceiling.folders.some(root => insideFolder(root, f)));
   }
 
+  /** The SSH connection backing a remote project, when the project has one. */
+  private remoteConnection(project: Project) {
+    return project.location ? this.state.mcpConnections.find(c => c.id === project.location!.connectionId && c.transport === 'ssh') : undefined;
+  }
+
+  /**
+   * A remote project task works only while its backing connection exists, is turned on, is granted to this
+   * agent, and the agent's runtime can reach Relay's tools (ssh_exec travels through them). Fail closed.
+   */
+  private assertRemoteProjectAccess(bot: Bot, project: Project) {
+    const connection = this.remoteConnection(project);
+    if (!connection) throw new Error(`${project.name}'s SSH connection is missing. Set it up again in Project settings.`);
+    if (!connection.enabled) throw new Error(`${project.name}'s SSH connection is turned off. Turn it on in Project settings before running this task.`);
+    if (!bot.mcpConnectionIds?.includes(connection.id)) throw new Error(`${bot.name} doesn't have access to ${project.name} yet. Give it access in Project settings, under Agent access.`);
+    if (!NATIVE_RUNTIMES.has(this.adapterFor(bot))) throw new Error(`${bot.name}'s runtime can't work on a remote project. Switch what runs this agent first.`);
+    return connection;
+  }
+
   /**
    * User-only (renderer IPC): choose the trusted local project the current task works in, or clear it with null.
    * 'worktree' gives the task its own Git worktree. When mode is omitted, a project that isolates coding tasks uses a worktree.
@@ -788,9 +843,11 @@ export class Coordinator implements AgentToolHost {
     const session = activeSession(bot);
     if (projectId === null) {
       if (this.taskWorktree(bot)) throw new Error('Merge or discard this task’s worktree first.');
-      if (!session.trustedProjectId) return;
-      const name = this.state.projects.find(p => p.id === session.trustedProjectId)?.name ?? 'the project';
-      if (session.projectId === session.trustedProjectId) delete session.projectId;
+      // A remote task is bound by projectId alone (no folder trust), so either field can hold the binding.
+      const boundId = session.trustedProjectId ?? session.projectId;
+      if (!boundId) return;
+      const name = this.state.projects.find(p => p.id === boundId)?.name ?? 'the project';
+      if (session.projectId === boundId) delete session.projectId;
       delete session.trustedProjectId;
       delete session.workspaceMode;
       delete session.claims;
@@ -801,7 +858,21 @@ export class Coordinator implements AgentToolHost {
     }
     const project = this.state.projects.find(p => p.id === projectId);
     if (!project) throw new Error('Project not found.');
-    if (project.location) throw new Error(`${project.name} is on another computer. Only local project folders can be trusted.`);
+    if (project.location) {
+      // Remote project: no folder trust and no worktree; the task is scheduled on the project and the agent
+      // reaches its folder through the project's SSH connection, granted per agent.
+      if (mode === 'worktree') throw new Error(`${project.name} is on another computer. Worktrees are only for local Git projects.`);
+      if (this.taskWorktree(bot)) throw new Error('Merge or discard this task’s worktree first.');
+      this.assertRemoteProjectAccess(bot, project);
+      if (session.projectId === project.id && !session.trustedProjectId) { this.putBot(bot); return; }
+      if (session.projectId || session.trustedProjectId) throw new Error('This task is bound to a different project. Finish or rebind that work first.');
+      session.projectId = project.id;
+      delete session.claims;
+      this.revokeCollaboration(botId, session.id);
+      this.putBot(bot);
+      this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(), text: `This task works on ${project.name} on its server (${project.path}) over SSH. Commands run there with your approval; the project's files stay on the server, and Relay takes no checkpoints of them.` });
+      return;
+    }
     if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`Trust the ${project.name} folder first, from the project's Folder access.`);
     const resolved = mode ?? (isolatesAgentTasks(project) ? 'worktree' : 'shared');
     if (this.taskWorktree(bot) && (projectId !== session.trustedProjectId || resolved !== 'worktree')) throw new Error('Merge or discard this task’s worktree first.');
@@ -811,7 +882,7 @@ export class Coordinator implements AgentToolHost {
       if (!(await projectLocation(project.path)).repositoryRoot) throw new Error(`${project.name} isn't a Git repository, so it can't have isolated worktrees. Use the shared folder instead.`);
       integration = await this.projects.ensureIntegrationBranch(project.id);
     }
-    if (this.runs.has(botId) || activeSession(bot) !== session) throw new Error('The task changed. Try again.');
+    if (this.turnInProgress(botId) || activeSession(bot) !== session) throw new Error('The task changed. Try again.');
     session.trustedProjectId = project.id;
     if (session.projectId !== project.id) delete session.claims;
     session.projectId = project.id;
@@ -831,7 +902,21 @@ export class Coordinator implements AgentToolHost {
   async startProjectTask(projectId: string, botId: string, areas?: string[]): Promise<{ sessionId: string }> {
     const project = this.state.projects.find(p => p.id === projectId);
     if (!project) throw new Error('Project not found.');
-    if (project.location) throw new Error(`${project.name} is on another computer. Project execution runs local projects only.`);
+    if (project.location) {
+      // Remote project: the fresh task is scheduled on the project (projectId only, never folder trust or a
+      // worktree) and runs through the project's SSH connection, which the agent must already be granted.
+      if (areas?.length) throw new Error('Area claims are for local worktree tasks. A remote project task claims the whole project while it writes.');
+      this.assertRemoteProjectAccess(this.idle(botId), project);
+      this.startTask(botId, false);
+      const bot = this.bot(botId);
+      const session = activeSession(bot);
+      session.projectId = project.id;
+      delete session.trustedProjectId; delete session.workspaceMode; delete session.claims;
+      session.configuration = configuration(bot, this.state);
+      this.putBot(bot);
+      this.projects.touch(project.id);
+      return { sessionId: session.id };
+    }
     if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`Trust the ${project.name} folder first, from the project's Folder access.`);
     this.idle(botId);
     this.startTask(botId, false);
@@ -852,7 +937,12 @@ export class Coordinator implements AgentToolHost {
   private async bindProjectExecution(bot: Bot, session: TaskSession) {
     const project = this.state.projects.find(p => p.id === session.projectId);
     if (!project) throw new Error('This task\u2019s project no longer exists. Remove the project from this task before running it.');
-    if (project.location) throw new Error(`${project.name} is on another computer. Project execution runs local projects only.`);
+    if (project.location) {
+      // Remote project: no folder trust or worktree to prepare; the run lives or dies by the SSH grant.
+      if (session.trustedProjectId) throw new Error('This task is bound to a different trusted project. Finish or rebind that work first.');
+      this.assertRemoteProjectAccess(bot, project);
+      return;
+    }
     if (session.trustedProjectId && session.trustedProjectId !== project.id) throw new Error('This task is bound to a different trusted project. Finish or rebind that work first.');
     if (!validProjectFolderTrust(project, project.folderTrust)) throw new Error(`This task works in a project whose folder is no longer trusted. Trust the ${project.name} folder again, or remove the project from this task.`);
     session.trustedProjectId = project.id;
@@ -871,6 +961,7 @@ export class Coordinator implements AgentToolHost {
    */
   private verifyProjectBoundary(bot: Bot, session: TaskSession) {
     const project = this.state.projects.find(p => p.id === session.projectId);
+    if (project?.location) { this.assertRemoteProjectAccess(bot, project); return; }
     if (!project || this.trustedTaskProject(bot)?.id !== project.id) throw new Error('This task works in a project whose folder is no longer trusted. Trust the folder again, or remove the project from this task.');
     const worktree = this.taskWorktree(bot);
     if (session.workspaceMode === 'worktree') {
@@ -896,15 +987,17 @@ export class Coordinator implements AgentToolHost {
   }
 
   /** Waits for the task's area claim, then takes it atomically. Readers never wait. */
-  private async waitForProjectWriter(bot: Bot, session: TaskSession, project: Project): Promise<string> {
-    const resourceKey = session.workspace?.resourceKey ?? (await projectLocation(project.path)).resourceKey;
+  private async waitForProjectWriter(bot: Bot, session: TaskSession, project: Project, signal: AbortSignal): Promise<string> {
+    // A remote project's lease identity is server + folder; never resolve its path on this computer.
+    const resourceKey = project.location ? this.projects.resourceKey(project) : session.workspace?.resourceKey ?? (await projectLocation(project.path)).resourceKey;
     const claim = { projectId: project.id, resourceKey, botId: bot.id, sessionId: session.id, areas: this.taskClaimAreas(bot, session) };
     let announced = false;
     while (!leaseAvailable(this.state, claim)) {
+      signal.throwIfAborted();
       // A holder with no live run in this process gave up without releasing (pre-run failure);
       // its lease is orphaned after a grace period, while its worktree is always kept.
       const held = Object.values(this.state.projectLeases ?? {}).find(l => l.resourceKey === resourceKey && l.botId !== bot.id);
-      if (held && !this.runs.has(held.botId) && Date.now() - held.acquiredAt > 30_000) delete this.state.projectLeases![held.key];
+      if (held && !this.turnInProgress(held.botId) && Date.now() - held.acquiredAt > 30_000) delete this.state.projectLeases![held.key];
       reconcileProjectLeases(this.state);
       if (leaseAvailable(this.state, claim)) break;
       if (!announced) {
@@ -915,8 +1008,10 @@ export class Coordinator implements AgentToolHost {
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
+    signal.throwIfAborted();
     const lease = acquireProjectLease(this.state, claim);
-    saveState(this.state, true);
+    try { saveState(this.state, true); }
+    catch (e) { releaseProjectLease(this.state, lease.key, bot.id, session.id); throw e; }
     return lease.key;
   }
 
@@ -931,6 +1026,7 @@ export class Coordinator implements AgentToolHost {
     if (!run || run.abort.signal.aborted || run.taskSessionId !== bot.activeSessionId) throw new Error('An active run is required.');
     const session = activeSession(bot);
     if (!session.projectId) throw new Error('This task is not working in a project. Bind it to a project first.');
+    if (this.state.projects.find(p => p.id === session.projectId)?.location) throw new Error('A remote project task claims the whole project while it writes; area claims are for local worktree tasks.');
     if (session.workspaceMode !== 'worktree') throw new Error('Only worktree tasks can claim areas; this task shares the project folder, so it claims the whole project.');
     const normalized = normalizeClaimAreas(areas);
     if (!normalized.length) throw new Error('Name at least one project-relative area, such as "src/auth".');
@@ -993,7 +1089,7 @@ export class Coordinator implements AgentToolHost {
   /** User-only rollback. The service snapshots the current state first, so the rollback is itself undoable. */
   async restoreTaskCheckpoint(botId: string, checkpointId: string): Promise<void> {
     const bot = this.bot(botId);
-    if (this.runs.has(botId)) throw new Error(`Stop ${bot.name} or wait for the turn to finish before rolling back.`);
+    if (this.turnInProgress(botId)) throw new Error(`Stop ${bot.name} or wait for the turn to finish before rolling back.`);
     const folder = this.taskCheckpointFolder(bot);
     if (!folder) throw new Error('This task has no project folder to roll back.');
     await this.checkpoints.restore(folder, checkpointId);
@@ -1366,7 +1462,7 @@ export class Coordinator implements AgentToolHost {
           id: 'role-suggest', name: 'Relay', label: '', avatar: { shape: DEFAULT_AVATAR_SHAPE, color: 'blue' },
           runtime, status: 'idle', unread: false, createdAt: now, lastActivityAt: now,
         };
-        const decided = interpretRoleReply(await this.oneShot(probe, roleDecisionPrompt({ ...input, skills: skills.slice(0, 40) })), input);
+        const decided = interpretRoleReply(await this.oneShot(probe, roleDecisionPrompt({ ...input, skills: rankSkills(text, skills, 40) })), input);
         if (decided) return decided;
       } catch { /* the library decision below still names a role */ }
     }
@@ -1405,10 +1501,19 @@ export class Coordinator implements AgentToolHost {
     // Guided setup uses the native runtime flow. Direct API agents get the normal greeting.
     const setup = !!init.setup && NATIVE_RUNTIMES.has(this.adapterFor(bot));
     if (setup) bot.setup = 'pending';
+    // Scripted first chat: the agent asks for its model family and role. It starts on the first ready family.
+    const families = init.onboarding && !role ? modelFamilies(this.state) : [];
+    if (families.length) {
+      bot.runtime = families[0].runtime; bot.model = undefined; bot.onboarding = 'model';
+    } else if (init.onboarding && !role) throw new Error('Set up a model first: sign in to Claude or ChatGPT, or install Claude Code or Codex.');
     this.state.bots.unshift(bot);
     this.state.messages[bot.id] = [];
     initializeSessions(this.state);
     this.putBot(bot);
+    if (bot.onboarding) {
+      this.scripted(bot, greeting(bot, this.state.settings.userName, this.state));
+      return bot;
+    }
     if (setup) {
       void this.execute(bot.id, setupKickoff(bot, this.state.settings.userName), { kickoff: true, initiation: 'setup' }).catch(e =>
         this.putMessage({ id: randomUUID(), botId: bot.id, role: 'error', text: `Setup couldn't start: ${(e as Error).message}`, createdAt: Date.now() }));
@@ -1425,6 +1530,67 @@ export class Coordinator implements AgentToolHost {
     }
     if (role) this.skills.scheduleScout(bot.id);
     return bot;
+  }
+
+  /** Messages Relay writes for the agent in its scripted first chat, a beat apart so they read as typed. */
+  private scripted(bot: Bot, drafts: ReturnType<typeof greeting>) {
+    const now = Date.now();
+    drafts.forEach((d, i) => this.putMessage({ ...d, id: randomUUID(), createdAt: now + i } as Message));
+  }
+
+  /** A pick in the scripted first chat. Only the offered options are accepted; nothing reaches the model. */
+  private answerOnboarding(bot: Bot, text: string) {
+    const answer = text.trim();
+    const card = pendingChoice(bot, this.state.messages[bot.id] ?? []);
+    if (!card?.ui?.choice || !choiceOptions(card).includes(answer)) throw new Error(PICK_AN_OPTION);
+    card.ui.choice.answer = answer;
+    this.putMessage(card);
+    this.putMessage({ id: randomUUID(), botId: bot.id, role: 'user', text: answer, createdAt: Date.now() });
+    if (bot.onboarding === 'model') {
+      const family = modelFamilies(this.state).find(f => f.label === answer);
+      if (!family) throw new Error(PICK_AN_OPTION);
+      bot.runtime = family.runtime;
+      bot.model = undefined;
+      bot.onboarding = 'version'; // no card yet: picks are refused until the versions arrive
+      activeSession(bot).configuration = configuration(bot, this.state); // nothing has run yet
+      this.putBot(bot);
+      void this.listModels(family.runtime).then(r => (r.ok ? r.models : []), () => []).then(models => {
+        const version = versionQuestion(bot, answer, models);
+        if (version.length) { this.scripted(bot, version); return; }
+        bot.onboarding = 'role'; // no list: the runtime's default model
+        this.putBot(bot);
+        this.scripted(bot, roleQuestion(bot, answer, this.state.roles, this.state.bots));
+      });
+      return;
+    }
+    if (bot.onboarding === 'version') {
+      bot.model = card.ui.choice.values?.[answer];
+      bot.onboarding = 'role';
+      activeSession(bot).configuration = configuration(bot, this.state);
+      this.putBot(bot);
+      this.scripted(bot, roleQuestion(bot, answer, this.state.roles, this.state.bots));
+      return;
+    }
+    bot.onboarding = undefined;
+    const role = this.state.roles.find(r => !r.adHoc && r.title === answer);
+    if (role) {
+      this.applyRole(bot, role, false); // the family the user picked stays
+      activeSession(bot).configuration = configuration(bot, this.state);
+      this.putBot(bot);
+      this.scripted(bot, [roleDone(bot, role.title)]);
+      this.skills.scheduleScout(bot.id);
+      return;
+    }
+    // Help me decide opens the native runtime's guided setup interview.
+    if (!NATIVE_RUNTIMES.has(this.adapterFor(bot))) {
+      this.putBot(bot);
+      this.scripted(bot, [{ botId: bot.id, role: 'assistant', text: 'Tell me what you’d like help with. You can give me a role any time in my details.' }]);
+      return;
+    }
+    bot.setup = 'pending';
+    this.putBot(bot);
+    void this.execute(bot.id, setupKickoff(bot, this.state.settings.userName, true), { kickoff: true, initiation: 'setup' }).catch(e =>
+      this.putMessage({ id: randomUUID(), botId: bot.id, role: 'error', text: `Setup couldn't start: ${(e as Error).message}`, createdAt: Date.now() }));
   }
 
   /** Keep the current task when the fingerprint differs only by permission mode. Queued messages for that task follow. */
@@ -1451,7 +1617,7 @@ export class Coordinator implements AgentToolHost {
     if (patch.permissions !== undefined && !(PERMISSION_MODES as readonly string[]).includes(patch.permissions)) throw new Error('Invalid permissions');
     const instructionsChanged = patch.instructions !== undefined && patch.instructions !== bot.instructions;
     const configChanged = ['label', 'runtime', 'model', 'instructions', 'permissions', 'cwd'].some(k => k in patch && patch[k as keyof typeof patch] !== bot[k as keyof Bot]);
-    if (configChanged && this.runs.has(botId)) throw new Error('Stop this agent before changing its configuration.');
+    if (configChanged && this.turnInProgress(botId)) throw new Error('Stop this agent before changing its configuration.');
     if (configChanged) this.revokeCollaboration(botId);
     if (patch.label !== undefined && patch.label.trim() !== bot.label.trim()) {
       const title = patch.label.trim();
@@ -1486,7 +1652,7 @@ export class Coordinator implements AgentToolHost {
     this.putBot(bot);
     if (renamed) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Renamed to ${bot.name}`, createdAt: Date.now() });
     // A new role means the agent should look for skills that fit it.
-    if (relabeled || (instructionsChanged && bot.label.trim())) this.skills.scheduleScout(botId);
+    if (relabeled) this.skills.scheduleScout(botId);
     return bot;
   }
 
@@ -1525,7 +1691,7 @@ export class Coordinator implements AgentToolHost {
 
   assignRole(botId: string, roleId: string | null): Bot {
     const bot = this.bot(botId);
-    if (this.runs.has(botId)) throw new Error('Stop this agent before changing its role.');
+    if (this.turnInProgress(botId)) throw new Error('Stop this agent before changing its role.');
     const role = roleId ? this.state.roles.find(r => r.id === roleId) : undefined;
     if (roleId && !role) throw new Error('Role not found');
     this.applyRole(bot, role, false);
@@ -1606,7 +1772,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   private idle(botId: string) {
-    if (this.runs.has(botId)) throw new Error('Stop this agent before changing tasks or context.');
+    if (this.turnInProgress(botId)) throw new Error('Stop this agent before changing tasks or context.');
     return this.bot(botId);
   }
 
@@ -1714,7 +1880,8 @@ export class Coordinator implements AgentToolHost {
     if (dropped) this.putMessage({ id: randomUUID(), botId, role: 'event', text: `Stopped before reading ${dropped === 1 ? 'a message' : `${dropped} messages`} from other agents.`, createdAt: Date.now() });
     const plan = activeSession(bot).plan;
     if (plan) { plan.stopped = true; delete plan.wake; delete plan.reentry; this.armCoordination(); }
-    try { this.pauseQueue(bot, 'Stopped'); } finally { this.runs.get(botId)?.abort.abort(); }
+    try { this.pauseQueue(bot, 'Stopped'); }
+    finally { this.currentTurn(botId)?.abort.abort(); }
   }
 
   private publishNotifications() {
@@ -1757,13 +1924,13 @@ export class Coordinator implements AgentToolHost {
     run.breakText?.();
     const message: Message = { id: randomUUID(), botId, role: 'approval', text: '', createdAt: Date.now(), runId: run.id,
       approval: { requestId, title, detail, status: 'pending', canRemember: !!remember } };
-    this.putMessage(message); bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval', 'approval-wait'); this.putBot(bot);
+    this.putMessage(message); bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval', 'approval-wait', 'approval'); this.putBot(bot);
     await new Promise<void>((resolve, reject) => {
       const finish = (approved: boolean, aborted = false, keep = false) => {
         run.approvals.delete(requestId); run.abort.signal.removeEventListener('abort', onAbort);
         if (approved && keep && remember) { remember(); message.approval!.remembered = true; }
         message.approval!.status = aborted ? 'expired' : approved ? 'approved' : 'denied'; this.putMessage(message);
-        this.workState(bot, session, approved ? 'running' : 'blocked', approved ? undefined : aborted ? 'The run was stopped' : 'The user declined approval; do not retry', approved ? 'approval-resume' : 'lifecycle');
+        this.workState(bot, session, approved ? 'running' : 'blocked', approved ? undefined : aborted ? 'The run was stopped' : 'The user declined approval; do not retry', approved ? 'approval-resume' : 'lifecycle', approved ? undefined : aborted ? 'stopped' : 'declined');
         if (this.state.bots.includes(bot)) { bot.status = [...run.approvals.keys()].length ? 'waiting' : 'working'; this.putBot(bot); }
         if (approved) resolve(); else reject(new Error(aborted ? 'Run stopped' : 'The user declined this request.'));
       };
@@ -1795,6 +1962,8 @@ export class Coordinator implements AgentToolHost {
 
   /** Legacy awaited immediate send for non-composer flows; busy guards retain their existing semantics. */
   async sendPrompt(botId: string, text: string, mentionIds: string[] = [], attachmentIds: string[] = []) {
+    const onboarding = this.state.bots.find(b => b.id === botId);
+    if (onboarding?.onboarding) { this.answerOnboarding(onboarding, String(text ?? '')); return; }
     const mentions = this.queueMentions(botId, mentionIds);
     const attachments = resolveAttachments(attachmentIds);
     if (typeof text !== 'string' || (!text.trim() && !attachments.length) || text.length > 16000) throw new Error('Write a message or attach files (up to 16,000 characters).');
@@ -1841,6 +2010,7 @@ export class Coordinator implements AgentToolHost {
   submitPrompt(botId: string, text: string, mentionIds: string[] = [], todo?: TodoRef, attachmentIds: string[] = [], delegatedBy?: string) {
     const bot = this.bot(botId);
     if (typeof text !== 'string' || text.length > 16000) throw new Error('Write a message or attach files (up to 16,000 characters).');
+    if (bot.onboarding) { this.answerOnboarding(bot, text); return; }
     if (text.trim() && this.consumeLocalCommand(bot, text)) return;
     const mentions = this.queueMentions(botId, mentionIds);
     const attachments = resolveAttachments(attachmentIds);
@@ -1931,7 +2101,7 @@ export class Coordinator implements AgentToolHost {
     }
     if (command.action === 'send-now') {
       this.preferQueue.add(botId);
-      const run = this.runs.get(botId);
+      const run = this.currentTurn(botId);
       if (run) { this.queueRedirects.set(botId, run.id); run.abort.abort(); }
     }
     this.putBot(bot);
@@ -1971,7 +2141,7 @@ export class Coordinator implements AgentToolHost {
     if (!owner || owner.activeSessionId !== session?.id || !c || !p || c.ownerId !== owner.id
       || c.coordinatorId !== bot.id || p.supervisorSessionId !== item.sessionId || p.id !== ref.assignmentId
       || p.revision !== ref.revision || p.reviewWait?.revision === p.revision
-      || !['idle-unfinished', 'error', 'review'].includes(p.state) || this.runs.has(owner.id)
+      || !['idle-unfinished', 'error', 'review'].includes(p.state) || this.turnInProgress(owner.id)
       || !authority || authority.id !== ref.authorityId || this.supervisionSnapshot(c) !== ref.snapshot
       || item.configuration !== supervisorTask?.configuration || item.configuration !== configuration(bot, this.state)) return false;
     const ticket = c.ticketId ? this.tickets.find(c.ticketId) : undefined;
@@ -1992,7 +2162,7 @@ export class Coordinator implements AgentToolHost {
 
   /** Reports, asynchronous handoffs, and user messages share arbitration, alternating when lanes are ready. A user pause only pauses that lane. */
   private async dispatch(botId: string) {
-    if (this.runs.has(botId) || this.dispatching.has(botId)) return;
+    if (this.turnInProgress(botId) || this.dispatching.has(botId)) return;
     const bot = this.state.bots.find(b => b.id === botId); if (!bot) return;
     const item = !bot.queuePaused && !bot.queueEditing ? bot.queue?.[0] : undefined;
     const inboxed = this.inbox.filter(r => r.to === botId);
@@ -2040,8 +2210,9 @@ export class Coordinator implements AgentToolHost {
   }
 
   /** Runs one turn and resolves with the agent's written reply (for agents without Relay tools, Relay sends it on). */
-  private async execute(botId: string, text: string, opts: { initiation: 'user' | 'peer' | 'handoff' | 'supervision' | 'routine' | 'setup' | 'delegation' | 'automatic' | 'coordination'; mentions?: AgentRef[]; attachments?: Attachment[]; peer?: Message[]; handoff?: { from: AgentRef; exchangeId?: string }; kickoff?: boolean; queuedId?: string; coordinationPlanId?: string }): Promise<RunOutcome> {
+  private async execute(botId: string, text: string, opts: TurnOptions): Promise<RunOutcome> {
     const bot = this.bot(botId);
+    if (this.turnInProgress(botId)) throw new Error(`${bot.name} is still working. Stop it first or wait for it to finish.`);
     if (opts.initiation === 'supervision') {
       const item = bot.queue?.find(q => q.id === opts.queuedId);
       if (!item?.supervision || !this.validSupervision(bot, item)) {
@@ -2058,14 +2229,9 @@ export class Coordinator implements AgentToolHost {
       if (owner && owner !== this.state.accounts.openai.registrationId) throw new Error('This task belongs to another ChatGPT connection. Switch back to that account or start a new task.');
     }
     // Project tasks (session.projectId) are bound, boundary-checked and lease-scheduled below, before delivery.
-    const { handoff } = opts;
-    // Other agents' messages, already in this chat as role 'peer'. They are the turn's prompt, not a user bubble.
-    const incoming = opts.peer ?? [];
-    const mentions = opts.mentions ?? [];
-    if (this.runs.has(botId)) throw new Error(`${bot.name} is still working. Stop it first or wait for it to finish.`);
     if (RUNTIME_INFO[bot.runtime].comingSoon) {
       const notice = `${RUNTIME_INFO[bot.runtime].title} is coming soon. Use Change model in this agent's details to pick another runtime.`;
-      if (incoming.length) throw new Error(`${bot.name} can't answer yet. ${notice}`);
+      if (opts.peer?.length) throw new Error(`${bot.name} can't answer yet. ${notice}`);
       this.putMessage({ id: randomUUID(), botId, role: 'error', text: notice, createdAt: Date.now() });
       return { outcome: 'error', reply: '', error: notice };
     }
@@ -2081,13 +2247,70 @@ export class Coordinator implements AgentToolHost {
       const item = bot.queue!.find(q => q.id === opts.queuedId)!;
       if (item.todo) this.prepareTicketTask(bot, item);
     }
-    if (opts.initiation === 'user' && activeSession(bot).contract?.progress?.state === 'complete') this.startTask(botId, false, 'Previous assignment completed');
+    // Accepted or closed work is never reopened by a new message; the request starts its own task.
+    const closed = opts.initiation === 'user' ? activeSession(bot).contract?.progress?.state : undefined;
+    if (workClosed(closed)) this.startTask(botId, false, closed === 'complete' ? 'Previous assignment completed' : 'Previous assignment was closed');
     const session = activeSession(bot);
-    if (session.projectId) await this.bindProjectExecution(bot, session);
-    if (session.workspaceMode === 'worktree') await this.prepareTaskWorktree(bot, session);
+    const starting: StartingTurn = { id: randomUUID(), taskSessionId: session.id, abort: new AbortController() };
+    const previousStatus = bot.status;
+    let stopped = false;
+    this.startingTurns.set(botId, starting);
+    try {
+      if (session.projectId || session.trustedProjectId) {
+        bot.status = 'working';
+        this.putBot(bot);
+      }
+      return await this.executeTurn(bot, session, text, opts, attachments, starting);
+    } catch (e) {
+      if (this.startingTurns.get(botId) !== starting || !starting.abort.signal.aborted) throw e;
+      stopped = true;
+      return { outcome: 'stopped', reply: '', queueRedirect: this.queueRedirects.get(botId) === starting.id };
+    } finally {
+      if (this.startingTurns.get(botId) === starting) {
+        this.startingTurns.delete(botId);
+        this.queueRedirects.delete(botId);
+        if (starting.projectLeaseKey) releaseProjectLease(this.state, starting.projectLeaseKey, botId, session.id);
+        setImmediate(() => this.flushInbox());
+        if (this.state.bots.includes(bot)) {
+          if (stopped) {
+            const at = Date.now();
+            Object.assign(bot, { status: 'idle', lastActivityAt: at, lastRun: { outcome: 'stopped', at, id: starting.id }, unread: true });
+            this.putMessage({ id: randomUUID(), botId, sessionId: session.id, role: 'event', text: 'Stopped', createdAt: at, runId: starting.id });
+            this.putBot(bot);
+          } else if (bot.status !== previousStatus) {
+            bot.status = previousStatus;
+            this.putBot(bot);
+          }
+        }
+        if (starting.projectLeaseKey) saveState(this.state, true);
+      }
+    }
+  }
+
+  private async executeTurn(bot: Bot, session: TaskSession, text: string, opts: TurnOptions, attachments: Attachment[], starting: StartingTurn): Promise<RunOutcome> {
+    const botId = bot.id;
+    const { handoff } = opts;
+    // Other agents' messages are already in this chat. They are the turn's prompt.
+    const incoming = opts.peer ?? [];
+    const mentions = opts.mentions ?? [];
+    const signal = starting.abort.signal;
+    signal.throwIfAborted();
+    if (session.projectId) { await this.bindProjectExecution(bot, session); signal.throwIfAborted(); }
+    if (session.workspaceMode === 'worktree') { await this.prepareTaskWorktree(bot, session); signal.throwIfAborted(); }
     if (session.projectId) this.verifyProjectBoundary(bot, session);
-    if (session.trustedProjectId) this.projects.touch(session.trustedProjectId);
-    await this.snapshotTaskCheckpoint(bot, session);
+    // Local tasks touch through their trusted binding; a remote task has only its project binding.
+    const projectId = session.trustedProjectId ?? session.projectId;
+    if (projectId) {
+      this.projects.touch(projectId);
+      await this.snapshotTaskCheckpoint(bot, session);
+      signal.throwIfAborted();
+    }
+    if (session.projectId && bot.permissions !== 'read-only') {
+      const project = this.projects.get(session.projectId);
+      starting.projectLeaseKey = await this.waitForProjectWriter(bot, session, project, signal);
+      signal.throwIfAborted();
+    }
+    if (session.projectId) this.verifyProjectBoundary(bot, session);
     // Preparation can yield. Recheck immediately before committing delivery; no await below.
     if (opts.queuedId) {
       const item = bot.queue?.find(q => q.id === opts.queuedId);
@@ -2095,14 +2318,21 @@ export class Coordinator implements AgentToolHost {
         if (item) this.dropSupervision(bot, item);
         return { outcome: 'done', reply: '' };
       }
+      if (!item || bot.queue?.[0] !== item || item.text !== text || bot.queuePaused || bot.queueEditing) throw new Error('The queue changed before delivery.');
     }
+    const delegation = opts.queuedId ? this.delegatedQueues.get(opts.queuedId) : undefined;
+    if (opts.initiation === 'delegation' && (!delegation || !this.collaboration.valid(delegation.source))) throw new Error('Delegated queue authority expired; ask the user to renew this task.');
     if (delegation) { this.collaboration.delegate(delegation.source, bot, session); this.stopRevokedCollaboration(); }
     if (session.contract?.ticketId && !this.agentTickets().some(t => t.id === session.contract!.ticketId)) throw new Error('This task belongs to a private or removed ticket board.');
     const inheritedInitiation = ['peer', 'handoff', 'supervision', 'delegation', 'coordination'].includes(opts.initiation);
     const scopedGrant = opts.initiation === 'user' || inheritedInitiation ? this.collaboration.get(bot, session) : undefined;
     if (inheritedInitiation && !scopedGrant) throw new Error('Originating task authority expired before execution; ask the user to renew it.');
     if (handoff) session.requestedBy = { ...handoff.from, exchangeId: handoff.exchangeId, handoff: true };
-    if (session.contract?.progress?.state !== 'complete') this.workState(bot, session, 'running');
+    // A turn is runtime activity. It moves the assignment to running unless the assignment is held on the user
+    // (an explicit wait or blocker, a stop, a declined approval): only the user's own turn, a dispatch of the
+    // work, or the owner reporting running releases that.
+    const releases = ['user', 'handoff', 'delegation', 'setup'].includes(opts.initiation);
+    if (session.contract?.progress && (releases || !heldForUser(session.contract.progress))) this.workState(bot, session, 'running');
     const history = workConversation((this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id), this.state.bots, this.state.messages);
     // A reply belongs to work this agent already started, so it doesn't name the task or set its objective.
     const isReply = incoming.some(m => m.peer?.replyTo);
@@ -2120,7 +2350,7 @@ export class Coordinator implements AgentToolHost {
     const attachmentCost = attachments.reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
     if (!stateful && text.length + attachmentCost + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message, attachments, and saved context exceed the API context budget. Shorten the message, attachments, checkpoint, or instructions.');
     const bounded = boundedHistory(history.filter(m => !incoming.includes(m)), Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length), bot.name);
-    const runId = randomUUID();
+    const runId = starting.id;
     const historyNotice = !stateful && bounded.limited && !session.historyLimited;
     session.historyLimited = !stateful && bounded.limited;
     const now = Date.now();
@@ -2161,7 +2391,7 @@ export class Coordinator implements AgentToolHost {
     }
 
     const latest = new Map(incoming.map(m => [m.peer!.agent.id, m] as const));
-    const run: ActiveRun = { userInitiated: opts.initiation === 'user', id: runId, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(),
+    const run: ActiveRun = { userInitiated: opts.initiation === 'user', id: runId, abort: starting.abort, toolAbort: new AbortController(), approvals: new Map(), projectLeaseKey: starting.projectLeaseKey,
       notifications: 0, uiDrafts: [], memoryWrites: 0, sends: 0, taskSessionId: session.id,
       collaboration: opts.initiation === 'user'
         ? this.collaboration.root(bot, session, this.writableFolders(bot))
@@ -2169,6 +2399,9 @@ export class Coordinator implements AgentToolHost {
       ...(delegation ? { ceiling: delegation.ceiling, inbound: { hop: delegation.hop, latest: new Map<string, Message>() } } : {}),
       ...(incoming.length ? { inbound: { hop: Math.max(...incoming.map(m => m.peer!.hop)), latest } } : {}),
       ...(opts.coordinationPlanId ? { coordinationPlanId: opts.coordinationPlanId } : {}),
+      // A plan resume continues its own goal; any other turn is about what it was just asked.
+      ...(opts.initiation === 'coordination' ? (session.plan?.goal ? { request: session.plan.goal } : {})
+        : opts.initiation === 'supervision' || opts.kickoff ? {} : { request: topic }),
       // Messaging the agent that handed over this task needs no extra approval; replies never do (sendMessage).
       mentioned: new Set([...mentions.map(m => m.id), ...(handoff ? [handoff.from.id] : [])]) };
     if (incoming.length) {
@@ -2179,19 +2412,6 @@ export class Coordinator implements AgentToolHost {
         folders: caps[0].folders.filter(f => caps.every(cap => cap.folders.some(root => insideFolder(root, f)))),
         connections: caps[0].connections.filter(id => caps.every(cap => cap.connections.includes(id))) };
     }
-    if (session.projectId && bot.permissions !== 'read-only') {
-      const project = this.state.projects.find(p => p.id === session.projectId)!;
-      run.projectLeaseKey = await this.waitForProjectWriter(bot, session, project);
-    }
-    this.runs.set(botId, run);
-    if (run.collaboration) run.collaboration.permissions = this.executionBot(bot).permissions ?? 'standard';
-    if (historyNotice) this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Older messages are outside the task API history budget. The saved checkpoint and recent turns remain in context; the full transcript is kept here.', createdAt: Date.now(), runId });
-    // A turn the user starts moves on from agents that never answered. A plan resume keeps whoever is still out.
-    if (!incoming.length && !(opts.initiation === 'coordination' && session.plan?.outstanding.length)) delete bot.waitingOn;
-    // Any run start, including one another agent's message started, moves the agent to the top of the sidebar.
-    Object.assign(bot, { status: 'working', lastActivityAt: now });
-    this.putBot(bot);
-
     let current: Message | undefined; // the assistant bubble currently receiving text
     let reply = '';
     const tools = new Map<string, Message>();
@@ -2261,45 +2481,57 @@ export class Coordinator implements AgentToolHost {
     };
 
     run.breakText = () => handle({ type: 'text-break' });
-    const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
-    const skillName = !incoming.length && !handoff && !opts.kickoff ? this.invokedSkill(bot, text) : null;
-    const mcp = this.mcp;
-    const relay = mcp && this.hasRelayTools(bot)
-      ? [
-        stateful && this.environments ? ENVIRONMENT_INSTRUCTIONS : '',
-        stateful && bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '',
-        stateful ? '' : 'Use the Relay functions listed for this turn. For work that requires a shell or direct file access, ask a workspace-capable teammate.',
-        this.skills.instructionsFor(bot),
-        stateful ? this.connections.instructions(bot.id) : '',
-        this.agentInstructions(bot, run), this.reportInstructions(bot),
-        stateful ? this.folderInstructions(bot) : '',
-        NOTIFY_INSTRUCTIONS,
-        stateful ? MEDIA_INSTRUCTIONS : '',
-        'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.',
-        stateful && this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '',
-        this.memoryEnabled() ? MEMORY_INSTRUCTIONS : '',
-      ].filter(Boolean).join('\n\n')
-      : undefined;
-    const executionBot = this.executionBot(bot);
-    const asYou = speakAs(bot);
-    const user = this.state.settings.userName || 'the user';
-    const User = this.state.settings.userName || 'The user';
-    const senders = [...latest.values()].map(m => m.peer!.agent.name);
-    let prompt = handoff
-      ? `${asYou} ${handoff.from.name}, another agent on your Relay team, handed this task off to you while working for ${user}. You own it now and work on it directly with ${user}, who reads this chat: address your progress, findings, questions and decisions to ${user}, not to ${handoff.from.name}. A structured task checkpoint and recent conversation excerpts have been loaded into your task context. ${relay ? `Message ${handoff.from.name} with send_message only for what only they know, such as their own records or intent. When the task is done, send ${handoff.from.name} a short note with send_message.` : `Relay sends your final reply to ${handoff.from.name} as your report.`}\n\n${text}`
-      : incoming.length
-        ? `${asYou} ${listNames(senders.map(name => ({ id: name, name })))}, ${senders.length > 1 ? 'other agents' : 'another agent'} on your Relay team, sent you ${incoming.length > 1 ? 'these messages' : 'this message'} while working for ${user}. ${User} reads this chat: everything you write here goes to ${user}, not to ${senders.length > 1 ? 'them' : senders[0]}. ${relay ? `To answer ${senders.length > 1 ? 'an agent' : senders[0]}, call send_message; don't reply to a message that needs no answer.` : `Relay sends your reply to ${senders.length > 1 ? 'them' : senders[0]}.`}\n\n${text}`
-        : text;
-    if (opts.initiation === 'supervision') prompt += '\n\nThis is an internal coordination prompt. Use acknowledge_review with the exact ownerId/sessionId/revision from list_work and waiting=true when you acknowledge a review and explicitly wait on the user. Do not post this prompt or repeat unchanged status in chat. Preserve substantive results, blockers and actual approval requests.';
-    if (opts.initiation === 'user') {
-      const pending = this.consumePlanForUser(bot, session);
-      if (pending) prompt += `\n\n${pending}`;
-    }
-    if (mentions.length && relay) {
-      prompt += `\n\n[Relay: the user @mentioned ${mentions.map(m => m.name).join(', ')}. Message them with the send_message tool. Write each message as yourself, addressing that agent as "you" — not in the third person. Give them the context they need since they can't see this chat. Their replies arrive later as new messages, so tell ${user} who you asked and finish your turn.]`;
-    }
+    this.runs.set(botId, run);
+    this.startingTurns.delete(botId);
     let outcome: RunOutcome = { outcome: 'done', reply: '' };
     try {
+      signal.throwIfAborted();
+      if (run.collaboration) run.collaboration.permissions = this.executionBot(bot).permissions ?? 'standard';
+      if (historyNotice) this.putMessage({ id: randomUUID(), botId, role: 'event', text: 'Older messages are outside the task API history budget. The saved checkpoint and recent turns remain in context; the full transcript is kept here.', createdAt: Date.now(), runId });
+      // A turn the user starts moves on from agents that never answered. A plan resume keeps whoever is still out.
+      if (!incoming.length && !(opts.initiation === 'coordination' && session.plan?.outstanding.length)) delete bot.waitingOn;
+      // Any run start, including one another agent's message started, moves the agent to the top of the sidebar.
+      Object.assign(bot, { status: 'working', lastActivityAt: now });
+      this.putBot(bot);
+
+      const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
+      const skillName = !incoming.length && !handoff && !opts.kickoff ? this.invokedSkill(bot, text) : null;
+      const mcp = this.mcp;
+      const relay = mcp && this.hasRelayTools(bot)
+        ? [
+          stateful && this.environments ? ENVIRONMENT_INSTRUCTIONS : '',
+          stateful && bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '',
+          stateful ? '' : 'Use the Relay functions listed for this turn. For work that requires a shell or direct file access, ask a workspace-capable teammate.',
+          this.skills.instructionsFor(bot),
+          stateful ? this.connections.instructions(bot.id) : '',
+          this.agentInstructions(bot, run), this.reportInstructions(bot),
+          stateful ? this.folderInstructions(bot) : '',
+          NOTIFY_INSTRUCTIONS,
+          stateful ? MEDIA_INSTRUCTIONS : '',
+          'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.',
+          stateful && this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '',
+          this.memoryEnabled() ? MEMORY_INSTRUCTIONS : '',
+        ].filter(Boolean).join('\n\n')
+        : undefined;
+      const executionBot = this.executionBot(bot);
+      const asYou = speakAs(bot);
+      const user = this.state.settings.userName || 'the user';
+      const User = this.state.settings.userName || 'The user';
+      const senders = [...latest.values()].map(m => m.peer!.agent.name);
+      let prompt = handoff
+        ? `${asYou} ${handoff.from.name}, another agent on your Relay team, handed this task off to you while working for ${user}. You own it now and work on it directly with ${user}, who reads this chat: address your progress, findings, questions and decisions to ${user}, not to ${handoff.from.name}. A structured task checkpoint and recent conversation excerpts have been loaded into your task context. ${relay ? `Message ${handoff.from.name} with send_message only for what only they know, such as their own records or intent. When the task is done, send ${handoff.from.name} a short note with send_message.` : `Relay sends your final reply to ${handoff.from.name} as your report.`}\n\n${text}`
+        : incoming.length
+          ? `${asYou} ${listNames(senders.map(name => ({ id: name, name })))}, ${senders.length > 1 ? 'other agents' : 'another agent'} on your Relay team, sent you ${incoming.length > 1 ? 'these messages' : 'this message'} while working for ${user}. ${User} reads this chat: everything you write here goes to ${user}, not to ${senders.length > 1 ? 'them' : senders[0]}. ${relay ? `To answer ${senders.length > 1 ? 'an agent' : senders[0]}, call send_message; don't reply to a message that needs no answer.` : `Relay sends your reply to ${senders.length > 1 ? 'them' : senders[0]}.`}\n\n${text}`
+          : text;
+      if (opts.initiation === 'supervision') prompt += '\n\nThis is an internal coordination prompt. Use acknowledge_review with the exact ownerId/sessionId/revision from list_work and waiting=true when you acknowledge a review and explicitly wait on the user. Do not post this prompt or repeat unchanged status in chat. Preserve substantive results, blockers and actual approval requests.';
+      if (opts.initiation === 'user') {
+        const pending = this.consumePlanForUser(bot, session);
+        if (pending) prompt += `\n\n${pending}`;
+      }
+      if (mentions.length && relay) {
+        prompt += `\n\n[Relay: the user @mentioned ${mentions.map(m => m.name).join(', ')}. Message them with the send_message tool. Write each message as yourself, addressing that agent as "you" — not in the third person. Give them the context they need since they can't see this chat. Their replies arrive later as new messages, so tell ${user} who you asked and finish your turn.]`;
+      }
+      signal.throwIfAborted();
       // Without Relay's tools this agent can't message anyone, so Relay sends the user's message to the mentioned agents itself.
       if (mentions.length && !relay) {
         const sent = mentions.flatMap(m => {
@@ -2333,13 +2565,13 @@ export class Coordinator implements AgentToolHost {
             ...(offer ? { canRemember: true, rememberLabel: `Allow ${path.basename(offer)} for this task`, rememberHint: `Don't ask again while this task is open when ${bot.name} changes files in ${offer}` } : {}) } };
           if (current) handle({ type: 'text-break' });
           this.putMessage(m);
-          bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval', 'approval-wait'); this.putBot(bot);
+          bot.status = 'waiting'; this.workState(bot, session, 'waiting', 'Waiting for user approval', 'approval-wait', 'approval'); this.putBot(bot);
           const finish = (ok: boolean, keep?: boolean) => {
             if (m.approval!.status !== 'pending') return;
             run.approvals.delete(requestId);
             if (ok && keep && offer) { this.grantFolder(bot, offer); m.approval!.remembered = true; }
             m.approval!.status = run.abort.signal.aborted ? 'expired' : ok ? 'approved' : 'denied';
-            this.workState(bot, session, ok ? 'running' : 'blocked', ok ? undefined : 'Approval was declined or stopped; do not retry', ok ? 'approval-resume' : 'lifecycle');
+            this.workState(bot, session, ok ? 'running' : 'blocked', ok ? undefined : 'Approval was declined or stopped; do not retry', ok ? 'approval-resume' : 'lifecycle', ok ? undefined : run.abort.signal.aborted ? 'stopped' : 'declined');
             this.putMessage(m);
             bot.status = 'working'; this.putBot(bot);
             resolve(ok);
@@ -2378,10 +2610,10 @@ export class Coordinator implements AgentToolHost {
       if (run.projectLeaseKey) releaseProjectLease(this.state, run.projectLeaseKey, botId, session.id);
       if (outcome.outcome === 'stopped') {
         if (run.collaborationRevoked && session.contract?.progress) session.contract.progress.escalated = true;
-        this.workState(bot, session, 'blocked', run.collaborationRevoked ? 'Task collaboration was revoked; ask the user to renew authority before resuming' : 'The user stopped this run; resume only when asked');
+        this.workState(bot, session, 'blocked', run.collaborationRevoked ? 'Task collaboration was revoked; ask the user to renew authority before resuming' : 'The user stopped this run; resume only when asked', 'lifecycle', run.collaborationRevoked ? 'revoked' : 'stopped');
       }
       else if (outcome.outcome === 'error' && session.contract?.progress?.state !== 'blocked') this.workState(bot, session, 'error', outcome.error);
-      else if (session.contract?.progress?.state === 'running') this.workState(bot, session, bot.waitingOn?.length ? 'waiting' : 'idle-unfinished', bot.waitingOn?.length ? 'Waiting for another agent' : 'The turn ended without a result submitted for review');
+      else if (session.contract?.progress?.state === 'running') this.workState(bot, session, bot.waitingOn?.length ? 'waiting' : 'idle-unfinished', bot.waitingOn?.length ? 'Waiting for another agent' : 'The turn ended without a result submitted for review', 'lifecycle', bot.waitingOn?.length ? 'agent' : undefined);
       if (run.coordinationPlanId) {
         if (outcome.outcome === 'done') this.finishCoordination(bot, run, reply);
         else {
@@ -2405,12 +2637,12 @@ export class Coordinator implements AgentToolHost {
 
   // ---- Agent-to-agent messages (@mentions): Relay MCP tools list_agents, send_message and handoff_task ----
 
-  private workState(owner: Bot, session: TaskSession, state: WorkState, reason?: string, cause: WorkTransitionCause = 'lifecycle') {
+  private workState(owner: Bot, session: TaskSession, state: WorkState, reason?: string, cause: WorkTransitionCause = 'lifecycle', detail?: WorkDetail) {
     const contract = session.contract, progress = contract?.progress;
-    if (!contract || !progress || progress.state === 'complete') return;
+    if (!contract || !progress || workClosed(progress.state)) return;
     // Runtime activity is not a withdrawal of submitted evidence or its explicit review wait.
     if (progress.state === 'review' && cause !== 'explicit-report' && cause !== 'review-decision') return;
-    if (!transitionProgress(progress, state, reason, Date.now(), cause)) return;
+    if (!transitionProgress(progress, state, reason, Date.now(), cause, detail)) return;
     const text = `${owner.name}: ${contract.deliverable} — ${state}${reason ? `. ${reason}` : ''}`;
     // The assignment/revision id makes restart reconciliation and repeated callbacks idempotent.
     const supervisor = this.state.bots.find(b => b.id === contract.coordinatorId);
@@ -2434,8 +2666,90 @@ export class Coordinator implements AgentToolHost {
       const c = session.contract;
       if (!c?.progress || (c.ownerId !== agentId && c.coordinatorId !== agentId)) return [];
       if (c.ticketId && !this.agentTickets().some(t => t.id === c.ticketId)) return [];
-      return [{ owner: owner.name, ownerId: owner.id, sessionId: session.id, deliverable: c.deliverable, acceptance: c.acceptance, ...(c.fromSessionId ? { fromSessionId: c.fromSessionId } : {}), ...c.progress }];
+      const ticket = c.ticketId ? this.tickets.find(c.ticketId)?.key : undefined;
+      // `status` is the assignment in plain words; `ownerBusy` is runtime activity, which is a separate thing.
+      return [{ owner: owner.name, ownerId: owner.id, sessionId: session.id, deliverable: c.deliverable, acceptance: c.acceptance, ...(ticket ? { ticket } : {}), ...(c.fromSessionId ? { fromSessionId: c.fromSessionId } : {}), ...c.progress,
+        status: workStatus(c.progress).label, closed: workClosed(c.progress.state), ownerBusy: this.turnInProgress(owner.id, session.id) }];
     }));
+  }
+
+  /** Marks one open assignment superseded (by `replacement`) or canceled. Evidence fields are left untouched. */
+  private closeWork(owner: Bot, session: TaskSession, actorId: string, reason: string, replacement?: { owner: Bot; session: TaskSession }) {
+    const c = session.contract!, p = c.progress!;
+    // Queued deliveries of the closed assignment are withdrawn; nothing of it runs later.
+    const queued = this.handoffs.filter(h => h.to === owner.id && h.sessionId === session.id);
+    this.handoffs = this.handoffs.filter(h => !queued.includes(h));
+    for (const handoff of queued) this.cancelHandoff(owner, handoff, `This assignment was ${replacement ? 'superseded' : 'canceled'}; the queued handoff was withdrawn.`);
+    if (c.ticketId && owner.queue?.some(q => q.todo?.todoId === c.ticketId && q.sessionId === session.id)) owner.queue = owner.queue.filter(q => !(q.todo?.todoId === c.ticketId && q.sessionId === session.id));
+    const rp = replacement?.session.contract!.progress;
+    const label = replacement ? `Superseded by ${replacement.owner.name}'s "${replacement.session.contract!.deliverable}". ${reason}` : `Canceled. ${reason}`;
+    this.workState(owner, session, replacement ? 'superseded' : 'canceled', label.slice(0, 4000), 'review-decision');
+    p.closure = { by: actorId, at: Date.now(), reason, ...(replacement && rp ? { replacement: { ownerId: replacement.owner.id, sessionId: replacement.session.id, assignmentId: rp.id } } : {}) };
+    delete p.reviewWait; delete p.escalated;
+    delete session.requestedBy;
+    if (rp) rp.supersedes = [...(rp.supersedes ?? []).filter(s => s.assignmentId !== p.id), { ownerId: owner.id, sessionId: session.id, assignmentId: p.id }];
+    this.putBot(owner);
+  }
+
+  /**
+   * Closes an interrupted or replaced assignment without accepting it (resolve_work, or the user from Delegated work).
+   * Its result, evidence and gaps stay as they were. 'superseded' names the assignment that replaced it: that one
+   * takes over the ticket link, and only its acceptance through review_work marks the ticket done. Nothing here
+   * accepts work or bypasses a review.
+   */
+  resolveWork(actorId: string, ownerId: string, sessionId: string, input: WorkResolution) {
+    const user = this.state.settings.userName || 'the user';
+    if (input?.resolution !== 'superseded' && input?.resolution !== 'canceled') throw new Error('Choose superseded or canceled.');
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (!reason || reason.length > 4000) throw new Error('Explain why this assignment is being closed (up to 4,000 characters).');
+    const owner = this.bot(ownerId), session = owner.sessions?.find(s => s.id === sessionId), c = session?.contract, p = c?.progress;
+    if (!session || !c || !p) throw new Error('There is no assignment on that task. Use ownerId and sessionId from list_work.');
+    if (workClosed(p.state)) throw new Error(`This assignment is already ${p.state}.`);
+    if (actorId !== 'user') {
+      const run = this.runs.get(actorId), actor = this.bot(actorId);
+      if (!run || run.abort.signal.aborted) throw new Error('An active run is required.');
+      if (actorId === ownerId || c.coordinatorId !== actorId) throw new Error(`Only the coordinator of this assignment or ${user} can close it.`);
+      if (!this.collaboration.get(actor, activeSession(actor))) throw new Error('Task authority expired; ask for a fresh user turn.');
+    }
+    if (this.turnInProgress(ownerId, sessionId)) throw new Error(`${owner.name} is working on this assignment right now. Stop that turn or wait for it to end, then close it.`);
+    const original = c.ticketId ? (actorId === 'user' ? this.tickets.find(c.ticketId) : this.agentTickets().find(t => t.id === c.ticketId)) : undefined;
+    if (c.ticketId && !original && actorId !== 'user') throw new Error('The linked ticket is on a board agents cannot use. Ask the user to close this assignment.');
+    let replacement: { owner: Bot; session: TaskSession } | undefined;
+    if (input.resolution === 'superseded') {
+      const ref = input.replacement;
+      const other = ref && this.state.bots.find(b => b.id === ref.ownerId), task = other?.sessions?.find(s => s.id === ref!.sessionId);
+      const rc = task?.contract, rp = rc?.progress;
+      if (!other || !task || !rc || !rp) throw new Error('Name the assignment that replaced this one (replacement ownerId and sessionId from list_work).');
+      if (task === session) throw new Error('An assignment cannot supersede itself.');
+      if (rp.state === 'superseded' || rp.state === 'canceled') throw new Error('The replacement was itself closed without acceptance. Choose the assignment that carries the work now.');
+      if (actorId !== 'user' && rc.coordinatorId !== actorId) throw new Error('You can only name a replacement that you coordinate.');
+      if (original) {
+        if (rc.ticketId && rc.ticketId !== original.id) throw new Error(`The replacement is linked to ${this.tickets.find(rc.ticketId)?.key ?? 'another ticket'}, not ${original.key}. Close this assignment as canceled, or pick the assignment that replaces it.`);
+        if (ticketClosed(original.status) && rp.state !== 'complete') throw new Error(`${original.key} is ${original.status}. Reopen it before moving it to unfinished work.`);
+        if (actorId !== 'user' && original.assigneeId !== other.id && !this.managesTodos(actorId) && original.coordinatorId !== actorId)
+          throw new Error(`${original.key} would move to ${other.name}. Only its coordinator, the agent that keeps the tickets, or ${user} can reassign it.`);
+      }
+      replacement = { owner: other, session: task };
+    }
+    this.closeWork(owner, session, actorId, reason, replacement);
+    const rp = replacement?.session.contract!.progress;
+    if (replacement && rp) {
+      if (original) {
+        const rc = replacement.session.contract!;
+        if (!rc.ticketId) { rc.ticketId = original.id; rc.updatedAt = Date.now(); }
+        // The ticket follows the work. The closed assignment keeps its own record, so its evidence is not dropped.
+        if (original.assigneeId !== replacement.owner.id) this.tickets.update(original.id, { assigneeId: replacement.owner.id }, actorId);
+        if (rp.state === 'complete') { if (!this.openWork(original.id).length) this.tickets.update(original.id, { status: 'done' }, actorId); }
+        else if (rp.state === 'review' && original.status !== 'review') this.tickets.update(original.id, { status: 'review' }, actorId);
+        this.collaboration.refresh(replacement.owner, replacement.session);
+      }
+      this.putBot(replacement.owner);
+    }
+    this.pruneSupervision();
+    this.putBot(owner); saveState(this.state, true);
+    return replacement
+      ? `Closed as superseded by ${replacement.owner.name}'s assignment; its evidence is kept.${original ? this.tickets.find(original.id)?.status === 'done' ? ` ${original.key} is done: the replacement was already accepted.` : ` ${original.key} now follows the replacement and closes when that is accepted with review_work.` : ''}`
+      : `Closed as canceled; its evidence is kept.${original ? ` ${original.key} was not changed.` : ''}`;
   }
 
   acknowledgeReview(agentId: string, ownerId: string, sessionId: string, revision: number, waiting: boolean, reason: string) {
@@ -2463,20 +2777,27 @@ export class Coordinator implements AgentToolHost {
     const owner = this.bot(agentId), session = activeSession(owner), contract = session.contract;
     if (!contract || contract.ownerId !== agentId) throw new Error('Record a task contract before reporting progress.');
     const p = progressInput(input);
-    if (contract.progress?.state === 'complete') throw new Error('This deliverable is complete. Start a new task for new work.');
+    if (workClosed(contract.progress?.state)) throw new Error(`This deliverable is ${contract.progress!.state}. Start a new task for new work.`);
     contract.progress ??= newProgress(randomUUID(), 'running', this.state.bots.find(b => b.id === contract.coordinatorId)?.activeSessionId);
     if (p.state === 'review' && contract.ticketId) {
       const ticket = this.agentTicket(contract.ticketId);
       if (ticket.assigneeId !== agentId || ticketClosed(ticket.status)) throw new Error('This ticket is no longer yours or is closed.');
     }
     const progress = contract.progress;
+    // Repeating the same wait does not notify again.
+    const notifiedRevision = progress.state === p.state && progress.reason === p.reason && progress.detail === p.waitingOn && progress.cause === 'explicit-report' ? progress.revision : -1;
     if (progress.state === 'review' && p.state !== 'review'
       && !(p.reopenReview && p.reason && this.runs.get(agentId)?.userInitiated))
       throw new Error('Submitted review is preserved. Reopen only for an explicit user implementation request with reopenReview=true and a reason, or coordinator-requested changes via review_work.');
     // Evidence updates are distinct revisions, even when the lifecycle state stays the same.
     if (p.state === 'review' && (progress.result !== p.result || progress.evidence !== p.evidence || progress.gaps !== p.gaps)) progress.reason = undefined;
     Object.assign(progress, { ...(p.result ? { result: p.result } : {}), ...(p.evidence ? { evidence: p.evidence } : {}), ...(p.gaps ? { gaps: p.gaps } : {}) });
-    this.workState(owner, session, p.state, p.reason ?? (p.state === 'review' ? 'Result ready for acceptance review' : undefined), 'explicit-report');
+    this.workState(owner, session, p.state, p.reason ?? (p.state === 'review' ? 'Result ready for acceptance review' : undefined), 'explicit-report', p.waitingOn);
+    // A wait on the user is the user's move, so it goes to their inbox instead of sitting silently in a worker's chat.
+    if ((p.state === 'waiting' || p.state === 'blocked') && p.waitingOn === 'user' && progress.revision !== notifiedRevision) {
+      const text = `${owner.name} is ${p.state === 'waiting' ? 'waiting on you' : 'blocked and needs you'}: ${p.reason}`;
+      this.addNotification({ kind: 'ping', botId: owner.id, agentName: owner.name, title: text.slice(0, 300), body: text, sessionId: session.id, createdAt: Date.now() });
+    }
     if ((p.state === 'waiting' || p.state === 'blocked') && session.plan) {
       const active = this.runs.get(agentId);
       if (active) active.userWait = true;
@@ -2494,8 +2815,9 @@ export class Coordinator implements AgentToolHost {
     if (typeof accept !== 'boolean') throw new Error('Choose whether to accept this work.');
     if (reviewerId !== 'user' && !this.runs.has(reviewerId)) throw new Error('An active run is required.');
     const owner = this.bot(ownerId), session = owner.sessions?.find(s => s.id === sessionId), c = session?.contract, p = c?.progress;
-    if (!session || !c || !p || p.state !== 'review') throw new Error('This work has not been submitted for review.');
-    if (this.runs.has(ownerId)) throw new Error('Wait for the owner to finish their turn before reviewing the result.');
+    if (!session || !c || !p || p.state !== 'review') throw new Error(p && workClosed(p.state) ? `This work is already ${p.state}.` : 'This work has not been submitted for review.');
+    // Only a turn on this same assignment can still change what is being reviewed; the owner being busy elsewhere cannot.
+    if (this.turnInProgress(ownerId, sessionId)) throw new Error(`${owner.name} is working on this assignment right now. Review it when that turn ends; the submitted evidence stays as it is.`);
     if (reviewerId !== 'user' && (reviewerId !== c.coordinatorId || reviewerId === ownerId)) throw new Error('Only the coordinator or user can accept this work.');
     if (reviewerId !== 'user') {
       const reviewer = this.bot(reviewerId), task = activeSession(reviewer), run = this.runs.get(reviewerId)!;
@@ -2506,8 +2828,16 @@ export class Coordinator implements AgentToolHost {
     if (!accept && (!reason?.trim() || reason.length > 4000)) throw new Error('Explain the changes required (up to 4,000 characters).');
     const ticket = c.ticketId ? reviewerId === 'user' ? this.tickets.get(c.ticketId) : this.agentTicket(c.ticketId) : undefined;
     if (ticket && (ticket.assigneeId !== ownerId || ticketClosed(ticket.status))) throw new Error('The linked ticket changed owner or is closed; resolve that before review.');
-    this.workState(owner, session, accept ? 'complete' : 'blocked', accept ? 'Accepted after review' : reason!.trim(), 'review-decision');
-    if (ticket) this.tickets.update(ticket.id, { status: accept ? 'done' : 'blocked' }, reviewerId);
+    this.workState(owner, session, accept ? 'complete' : 'blocked', accept ? 'Accepted after review' : reason!.trim(), 'review-decision', accept ? undefined : 'changes-requested');
+    if (ticket && accept) {
+      // The accepted evidence is the ticket's deliverable. Earlier attempts at it that were interrupted or abandoned
+      // are superseded by it, evidence kept. One with its own submission still waits for its own review.
+      for (const stale of this.openWork(ticket.id)) {
+        if (stale.session.contract!.progress!.state === 'review' || this.turnInProgress(stale.owner.id, stale.session.id)) continue;
+        this.closeWork(stale.owner, stale.session, reviewerId, 'The ticket was completed by an assignment accepted after review.', { owner, session });
+      }
+    }
+    if (ticket) this.tickets.update(ticket.id, { status: !accept ? 'blocked' : this.openWork(ticket.id).length ? 'review' : 'done' }, reviewerId);
     if (accept) delete session.requestedBy;
     this.putBot(owner); saveState(this.state, true);
   }
@@ -2516,7 +2846,7 @@ export class Coordinator implements AgentToolHost {
   private reconcileWork(startup = false, now = Date.now()) {
     this.pruneSupervision();
     for (const lease of Object.values(this.state.projectLeases ?? {})) {
-      if (this.runs.get(lease.botId)?.taskSessionId === lease.sessionId) lease.expiresAt = now + PROJECT_LEASE_TTL_MS;
+      if (this.turnInProgress(lease.botId, lease.sessionId)) lease.expiresAt = now + PROJECT_LEASE_TTL_MS;
     }
     reconcileProjectLeases(this.state, now);
     const tasks = this.state.bots.flatMap(owner => (owner.sessions ?? []).filter(session => session.contract?.progress).map(session => ({ owner, session })));
@@ -2525,17 +2855,19 @@ export class Coordinator implements AgentToolHost {
     this.workCursor = this.workCursor + 100 >= tasks.length ? 0 : this.workCursor + 100;
     for (const { owner, session } of batch) {
       const c = session.contract, p = c?.progress;
-      if (!c || !p || p.state === 'complete') continue;
+      if (!c || !p || workClosed(p.state)) continue;
       if (c.ticketId) {
         const ticket = this.tickets.find(c.ticketId);
         if (!ticket || ticket.assigneeId !== owner.id || ticketClosed(ticket.status) || !this.agentTickets().includes(ticket)) continue;
       }
-      const orphaned = !this.runs.has(owner.id) && (p.state === 'running' || (p.state === 'queued'
+      // No run survives a restart: work recorded as running, or as waiting on an approval card that expired with
+      // its run, is unfinished rather than still in progress.
+      const orphaned = !this.turnInProgress(owner.id) && (p.state === 'running' || (p.state === 'waiting' && p.cause === 'approval-wait') || (p.state === 'queued'
         && !this.handoffs.some(h => h.sessionId === session.id)
         && !owner.queue?.some(q => c.ticketId && q.todo?.todoId === c.ticketId)));
       if (orphaned)
-        this.workState(owner, session, 'idle-unfinished', 'Relay restarted before this assignment finished. Review before resuming; no worker command was replayed.');
-      if (this.runs.has(owner.id) || !['idle-unfinished', 'error', 'review'].includes(p.state)) continue;
+        this.workState(owner, session, 'idle-unfinished', 'Relay restarted before this assignment finished. Review before resuming; no worker command was replayed.', 'lifecycle', 'interrupted');
+      if (this.turnInProgress(owner.id) || !['idle-unfinished', 'error', 'review'].includes(p.state)) continue;
       if (p.reviewWait?.revision === p.revision) continue;
       if (!startup && p.followups > 0 && now < p.nextCheckAt) continue;
       const supervisor = this.state.bots.find(b => b.id === c.coordinatorId && b.id !== owner.id);
@@ -2754,21 +3086,38 @@ export class Coordinator implements AgentToolHost {
     return true;
   }
 
+  /**
+   * What a plan is for: the request the delegating turn was answering. The task's checkpoint objective is only what
+   * the task started with, and a long-lived task has usually moved on, so it is the last resort.
+   */
   private planGoal(bot: Bot, session: TaskSession) {
-    const objective = session.checkpoint.objective.trim();
-    if (objective) return objective.slice(0, 2000);
+    const fallback = 'Combine the delegated results into one answer.';
+    const request = this.runs.get(bot.id)?.request?.trim();
+    if (request) return request.slice(0, 2000);
     const user = [...(this.state.messages[bot.id] ?? [])].reverse().find(m => m.role === 'user' && m.sessionId === session.id && !m.internal);
-    return (user?.text ?? 'Combine the delegated results into one answer.').replace(/\s+/g, ' ').trim().slice(0, 2000) || 'Combine the delegated results into one answer.';
+    return (user?.text.trim() || session.checkpoint.objective.trim() || fallback).slice(0, 2000);
+  }
+
+  /** The recipient still has this work in hand: it is running, or the ask is waiting for it to be free. */
+  private inFlight(agentId: string) {
+    return this.turnInProgress(agentId) || this.dispatching.has(agentId) || this.inbox.some(r => r.to === agentId) || this.handoffs.some(h => h.to === agentId);
   }
 
   /** Keep a reply on the primary's plan instead of starting a turn, until the set is complete or the hold expires. */
   private holdReply(to: Bot, from: Bot, copy: Message) {
     if (this.primaryId !== to.id || !copy.peer) return false;
-    const session = (to.sessions ?? []).find(s => s.plan?.outstanding.some(o => o.agentId === from.id));
+    // The reply belongs to the plan whose ask it answers, or failing that the plan of the task it was delivered to.
+    // An older plan on another task that asked the same agent must not swallow it.
+    const asked = (s: TaskSession) => s.plan?.outstanding.find(o => o.agentId === from.id);
+    const sessions = to.sessions ?? [];
+    const session = sessions.find(s => { const o = asked(s); return !!o && (o.messageId === copy.peer!.replyTo || o.messageId === copy.peer!.threadId); })
+      ?? sessions.find(s => !!asked(s) && s.id === copy.sessionId);
     const plan = session?.plan;
     if (!plan) return false;
+    const ask = asked(session!)!;
     plan.outstanding = plan.outstanding.filter(o => o.agentId !== from.id);
-    plan.held.push({ agentId: from.id, messageId: copy.peer.messageId, copyId: copy.id });
+    plan.held.push({ agentId: from.id, messageId: copy.peer.messageId, copyId: copy.id, askId: ask.messageId });
+    plan.heldSince ??= Date.now();
     if (!plan.stopped && plan.outstanding.length === 0) {
       plan.wake = true;
       plan.reentries = 0;
@@ -2820,14 +3169,39 @@ export class Coordinator implements AgentToolHost {
       if (now < plan.holdUntil) continue;
       if (!plan.outstanding.length && !plan.held.length && !plan.shown?.length) { delete session.plan; continue; }
       plan.holdUntil = now + coordinationHoldMs();
+      // An agent that is still working is not late, and prompting the primary about it only produces status noise.
+      // Replies already in are still shown after a bounded wait, once per batch, in case one of them cannot wait.
+      const working = plan.outstanding.some(o => this.inFlight(o.agentId));
+      const overdue = plan.held.length > 0 && now - (plan.heldSince ?? now) >= coordinationMaxHeldMs();
+      if (working && !overdue) continue;
       plan.wake = true;
     }
     this.armCoordination();
   }
 
+  /**
+   * After a restart no run or authority survives, so an open plan cannot resume on its own. Say so once, in the
+   * primary's chat, instead of leaving the user waiting on a combined answer that is not coming.
+   */
+  private interruptPlans() {
+    for (const bot of this.state.bots) for (const session of bot.sessions ?? []) {
+      const plan = session.plan;
+      if (!plan || plan.interrupted || this.collaboration.get(bot, session, true)) continue;
+      plan.interrupted = true;
+      delete plan.wake; delete plan.reentry;
+      const names = [...new Set(plan.outstanding.map(o => this.nameOf(o.agentId)))];
+      if (!names.length && !plan.held.length) { delete session.plan; this.putBot(bot); continue; }
+      plan.blockedOnUser = true;
+      const saved = plan.held.length ? `${plan.held.length === 1 ? 'One reply is' : `${plan.held.length} replies are`} saved and will be included. ` : '';
+      this.putMessage({ id: randomUUID(), botId: bot.id, sessionId: session.id, role: 'event', createdAt: Date.now(),
+        text: `Relay restarted while ${bot.name} was ${names.length ? `waiting on ${names.join(', ')}` : 'combining replies'}. ${saved}Nothing resumes on its own: send ${bot.name} a message to continue.` });
+      this.putBot(bot);
+    }
+  }
+
   private pumpCoordination() {
     for (const bot of this.state.bots) {
-      if (this.runs.has(bot.id) || this.dispatching.has(bot.id)) continue;
+      if (this.turnInProgress(bot.id) || this.dispatching.has(bot.id)) continue;
       const session = (bot.sessions ?? []).find(s => s.plan && (s.plan.wake || s.plan.reentry) && !s.plan.stopped && this.collaboration.get(bot, s, true));
       if (!session?.plan) continue;
       const reentry = !!session.plan.reentry && !session.plan.wake;
@@ -2839,13 +3213,15 @@ export class Coordinator implements AgentToolHost {
 
   private async deliverCoordination(bot: Bot, session: TaskSession, reentry: boolean) {
     const plan = session.plan;
-    if (!plan || this.runs.has(bot.id) || this.dispatching.has(bot.id)) {
+    if (!plan || this.turnInProgress(bot.id) || this.dispatching.has(bot.id)) {
       if (plan) { if (reentry) plan.reentry = true; else plan.wake = true; }
       return;
     }
     if (!this.collaboration.get(bot, session, true)) return;
     this.dispatching.add(bot.id);
     const held = plan.held.splice(0);
+    const heldSince = plan.heldSince;
+    delete plan.heldSince;
     plan.shown = [...(plan.shown ?? []), ...held];
     try {
       if (bot.activeSessionId !== session.id) {
@@ -2859,15 +3235,20 @@ export class Coordinator implements AgentToolHost {
         return message ? [message] : [];
       });
       const user = this.state.settings.userName || 'the user';
-      const still = [...new Set(plan.outstanding.map(o => names.get(o.agentId) ?? 'an agent'))];
-      const results = incoming.map(m => `${m.peer!.agent.name} replied (message ${m.peer!.messageId}):\n\n${m.text}`);
+      const working = [...new Set(plan.outstanding.filter(o => this.inFlight(o.agentId)).map(o => names.get(o.agentId) ?? 'an agent'))];
+      const quiet = [...new Set(plan.outstanding.filter(o => !this.inFlight(o.agentId)).map(o => names.get(o.agentId) ?? 'an agent'))];
+      // Each reply is shown with the ask it answers, in the primary's own words, so the prompt stands on its own.
+      const sent = (id?: string) => { const ask = id ? (this.state.messages[bot.id] ?? []).find(m => m.id === id) : undefined; return ask ? ask.text.replace(/\s+/g, ' ').trim().slice(0, 300) : ''; };
+      const asks = new Map((plan.shown ?? []).map(h => [h.copyId, sent(h.askId)]));
+      const results = incoming.map(m => `${m.peer!.agent.name} replied (message ${m.peer!.messageId})${asks.get(m.id) ? ` to your ask "${asks.get(m.id)}"` : ''}:\n\n${m.text}`);
+      const outstanding = [...working, ...quiet];
       const text = [
         'Relay coordination:',
         `Goal: ${plan.goal}`,
         results.length ? results.join('\n\n---\n\n') : 'No replies have arrived yet.',
-        still.length
-          ? `Still outstanding: ${still.join(', ')}. Continue the work you can do, or call wait_for_user with a reason if you need ${user}. Do not send a status update.`
-          : `Everyone has replied. Combine these results into one answer for ${user}.`,
+        outstanding.length ? `Still outstanding: ${outstanding.join(', ')}.` : `Everyone has replied. Combine these results into one answer for ${user}.`,
+        working.length ? `Still working: ${working.join(', ')}. Relay resumes you when they answer, so do not wait in this turn and do not send a status update. Act on a reply above only if it cannot wait for the rest; otherwise end this turn without writing anything.` : '',
+        quiet.length ? `No answer came from ${quiet.join(', ')}: their turn ended without a reply. Continue with what you have, ask them again with send_message, or call wait_for_user with a reason if you need ${user}. Do not send a status update.` : '',
         reentry ? 'You stopped before finishing this plan. Continue it, or call wait_for_user. Do not repeat a status update.' : '',
         'This is an internal coordination prompt. Do not quote it. Stay quiet unless you have the combined answer or you are blocked on the user.',
       ].filter(Boolean).join('\n\n').slice(0, 16000);
@@ -2875,6 +3256,7 @@ export class Coordinator implements AgentToolHost {
     } catch (e) {
       plan.shown = (plan.shown ?? []).filter(item => !held.some(h => h.copyId === item.copyId));
       plan.held.unshift(...held);
+      if (heldSince !== undefined) plan.heldSince = heldSince;
       plan.blockedOnUser = true;
       delete plan.wake;
       delete plan.reentry;
@@ -2900,19 +3282,28 @@ export class Coordinator implements AgentToolHost {
     const spoke = reply.trim().length > 0;
     if (run.sends > 0) { this.putBot(bot); this.armCoordination(); return; }
     if (!outstanding && spoke) { delete session!.plan; this.putBot(bot); this.armCoordination(); return; }
-    if (plan.reentries < 1 && (outstanding || !spoke)) {
+    if (outstanding && plan.outstanding.some(o => this.inFlight(o.agentId))) {
+      // Someone is still working, so staying quiet was the right answer. Keep holding; their reply resumes the plan.
+      plan.holdUntil = Date.now() + coordinationHoldMs();
+      this.putBot(bot);
+      this.armCoordination();
+      return;
+    }
+    if (!outstanding && plan.reentries < 1) {
+      // Every reply is in and the primary said nothing: one more chance to give the combined answer.
       plan.reentries += 1;
       plan.reentry = true;
       this.putBot(bot);
       return;
     }
     if (outstanding) {
+      // The agents still owed a reply have gone quiet and the primary did not act on it. That is the user's call now.
       plan.blockedOnUser = true;
       delete plan.wake;
       delete plan.reentry;
       const names = [...new Set(plan.outstanding.map(o => this.state.bots.find(b => b.id === o.agentId)?.name ?? 'an agent'))];
-      this.putMessage({ id: randomUUID(), botId: bot.id, sessionId: session!.id, role: 'event',
-        text: `${bot.name} is still waiting on ${names.join(', ')}. Automatic resume stopped until they reply or you send a message.`,
+      if (!spoke) this.putMessage({ id: randomUUID(), botId: bot.id, sessionId: session!.id, role: 'event',
+        text: `${names.join(', ')} did not answer ${bot.name}. Automatic resume stopped until they reply or you send a message.`,
         createdAt: Date.now() });
       this.putBot(bot);
       this.armCoordination();
@@ -3007,8 +3398,9 @@ export class Coordinator implements AgentToolHost {
   }
 
   private agentTicket(id: string) {
-    const ticket = this.tickets.get(id);
-    if (!this.agentTickets().includes(ticket)) throw new Error(`There's no ticket ${id}. Call list_tickets to see them.`);
+    const ticket = this.tickets.find(id);
+    // Same answer whether the key is unknown or on a private board, but clear that signing in would not change it.
+    if (!ticket || !this.agentTickets().includes(ticket)) throw new Error(`There's no ticket ${id} that agents can use: it doesn't exist, or it is on a board the user keeps private. This is not a sign-in or permission prompt problem, so don't retry. Call list_tickets to see the tickets you can use.`);
     return ticket;
   }
 
@@ -3176,9 +3568,15 @@ export class Coordinator implements AgentToolHost {
   }
 
   removeTicket(id: string) { this.tickets.remove(id); }
+  /** Assignments on a ticket that still need acceptance. Superseded and canceled ones were closed and no longer gate it. */
+  private openWork(ticketId: string) {
+    return this.state.bots.flatMap(owner => (owner.sessions ?? []).filter(s => s.contract?.ticketId === ticketId && s.contract.progress && !workClosed(s.contract.progress.state)).map(session => ({ owner, session })));
+  }
   private assertWorkAccepted(ticketId: string) {
-    const progress = this.state.bots.flatMap(b => b.sessions ?? []).filter(s => s.contract?.ticketId === ticketId).map(s => s.contract!.progress).filter(Boolean);
-    if (progress.some(p => p!.state !== 'complete')) throw new Error('Submit this assignment with report_work and accept its evidence with review_work before marking the ticket done.');
+    const open = this.openWork(ticketId);
+    if (!open.length) return;
+    const names = open.slice(0, 3).map(({ owner, session }) => `${owner.name} (${workStatus(session.contract!.progress!).label.toLowerCase()})`).join(', ');
+    throw new Error(`Submit this assignment with report_work and accept its evidence with review_work before marking the ticket done. Still open: ${names}. An interrupted or replaced assignment can be closed with resolve_work, which keeps its evidence.`);
   }
   mergeTicket(id: string, into: string) { return this.tickets.merge(id, into, 'user'); }
 
@@ -3204,7 +3602,7 @@ export class Coordinator implements AgentToolHost {
     if (bot.queue?.some(q => q.todo?.todoId === ticketId)) return true;
     if (this.handoffs.some(h => h.to === bot.id && bot.sessions?.find(s => s.id === h.sessionId)?.contract?.ticketId === ticketId)) return true;
     if (bot.sessions?.some(s => s.contract?.ticketId === ticketId && s.requestedBy?.handoff)) return true;
-    return this.runs.has(bot.id) && bot.sessions?.find(s => s.id === bot.activeSessionId)?.contract?.ticketId === ticketId;
+    return this.turnInProgress(bot.id) && bot.sessions?.find(s => s.id === bot.activeSessionId)?.contract?.ticketId === ticketId;
   }
 
   private ticketBrief(ticket: Ticket, delegatedBy?: string) {
@@ -3231,7 +3629,7 @@ export class Coordinator implements AgentToolHost {
   /** The ticket as a work contract for its owner's task. */
   private ticketContract(ticket: Ticket, ownerId: string, base?: WorkContract): WorkContract {
     const coordinatorId = ticket.coordinatorId ?? base?.coordinatorId ?? 'user';
-    return { ...base, ...(!base?.progress || base.progress.state === 'complete' ? { progress: newProgress(randomUUID(), 'queued', this.state.bots.find(b => b.id === coordinatorId)?.activeSessionId) } : {}), deliverable: base?.deliverable ?? ticket.title, ownerId, scope: ticket.scope ?? base?.scope ?? ticket.title, ticketId: ticket.id,
+    return { ...base, ...(!base?.progress || workClosed(base.progress.state) ? { progress: newProgress(randomUUID(), 'queued', this.state.bots.find(b => b.id === coordinatorId)?.activeSessionId) } : {}), deliverable: base?.deliverable ?? ticket.title, ownerId, scope: ticket.scope ?? base?.scope ?? ticket.title, ticketId: ticket.id,
       coordinatorId,
       ...(ticket.interfaces ? { interfaces: ticket.interfaces } : {}), ...(ticket.acceptance ? { acceptance: ticket.acceptance } : {}), updatedAt: Date.now() };
   }
@@ -3240,7 +3638,8 @@ export class Coordinator implements AgentToolHost {
   private prepareTicketTask(bot: Bot, item: QueuedMessage) {
     const ticket = this.tickets.get(item.todo!.todoId);
     let session = bot.sessions!.find(s => s.id === item.sessionId)!;
-    if (session.contract && session.contract.ticketId !== ticket.id) {
+    // A closed assignment keeps its record (evidence, how it was closed); the ticket's next attempt gets its own task.
+    if (session.contract && (session.contract.ticketId !== ticket.id || workClosed(session.contract.progress?.state))) {
       session = { id: randomUUID(), title: ticket.title.slice(0, 70), createdAt: Date.now(),
         configuration: configuration(bot, this.state), checkpoint: emptyCheckpoint(), carryover: '',
         ...(session.folders ? { folders: [...session.folders] } : {}) };
@@ -3273,7 +3672,7 @@ export class Coordinator implements AgentToolHost {
     return this.state.bots.filter(b => b.id !== agentId).map(b => {
       const scope = roleScope(b.role);
       return { id: b.id, name: b.name, role: b.label || undefined, ...(this.primaryId === b.id ? { primary: true } : {}),
-        ...(scope.responsibilities ? { responsibilities: scope.responsibilities } : {}), ...(scope.handsOff ? { handsOff: scope.handsOff } : {}), busy: this.runs.has(b.id) };
+        ...(scope.responsibilities ? { responsibilities: scope.responsibilities } : {}), ...(scope.handsOff ? { handsOff: scope.handsOff } : {}), busy: this.turnInProgress(b.id) };
     });
   }
 
@@ -3287,6 +3686,13 @@ export class Coordinator implements AgentToolHost {
   /** In Auto, tells the agent where it can change files freely and how to ask for another folder. */
   private folderInstructions(bot: Bot): string {
     bot = this.executionBot(bot);
+    // A remote project task: the project's files exist only on its server. Local file tools would silently
+    // act on this computer, so send the agent to ssh_exec for every project read, edit and test.
+    const session0 = activeSession(bot);
+    const remoteProject = session0.projectId ? this.state.projects.find(p => p.id === session0.projectId && p.location) : undefined;
+    if (remoteProject) {
+      return `This task works on ${remoteProject.name}, whose folder ${remoteProject.path} is on its server, not on this computer. Reach it only with the Relay ssh_exec tool (through list_app_tools/call_app_tool): read, edit and test there, never with local file or shell tools, which act on this computer. Commands default to ${remoteProject.path}; each command runs in its own shell, so cd, exported variables and background jobs do not carry over — chain them in one command or pass cwd. Every command asks ${this.state.settings.userName || 'the user'} for approval. Relay takes no checkpoints of the server, so check the result of each change before building on it.`;
+    }
     const project = this.trustedTaskProject(bot);
     const worktree = this.taskWorktree(bot);
     const user = this.state.settings.userName || 'the user';
@@ -3506,6 +3912,7 @@ export class Coordinator implements AgentToolHost {
     const projectId = fromSession.projectId ?? fromSession.trustedProjectId;
     const project = projectId ? this.state.projects.find(x => x.id === projectId) : undefined;
     if (!project) throw new Error('Delegate from a project task: bind this task to a project first (Start task, Work in a project, or a @project mention). To hand your own task over instead, use handoff_task.');
+    if (project.location) throw new Error(`${project.name} is a remote project, and remote work can't be split into worktree subtasks. Message the other agent directly with send_message, or hand the whole task over with handoff_task.`);
     const to = this.findAgent(p.agent);
     if (!to) throw new Error(`There's no agent named "${p.agent}". Call list_agents to see your team.`);
     if (to.id === fromId) throw new Error("That's you. Choose another agent.");
@@ -3744,7 +4151,7 @@ export class Coordinator implements AgentToolHost {
     // recipient's current one, or delivery would drift into a continuation and lose its grant.
     const previousActive = to.activeSessionId;
     try { to.activeSessionId = session.id; session.configuration = configuration(to, this.state); } finally { to.activeSessionId = previousActive; }
-    const isBusy = this.runs.has(to.id);
+    const isBusy = this.turnInProgress(to.id);
     // The handoff is an agent message whose card carries the checkpoint; the recipient's copy opens its new task.
     const handoff: HandoffInfo = { sessionId: session.id, checkpoint, ...(contract ? { contract } : {}), ...(inheritedFolders.length ? { folders: inheritedFolders } : {}), ...(isBusy ? { queued: true } : {}) };
     const exchangeId = this.postPeer(from, to, summaryText, { hop, initiatedBy, runId, handoff, toSessionId: session.id, deliver: false });

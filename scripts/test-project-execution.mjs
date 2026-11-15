@@ -93,6 +93,31 @@ try {
   await capture(auto);
   assert.ok(project.lastActivityAt >= activityAt, 'project activity is touched by task runs');
 
+  // A checkpoint may take time. Keep the task reserved and let Send now steer its queue.
+  let enteredSnapshot, releaseSnapshot;
+  const snapshotStarted = new Promise(resolve => { enteredSnapshot = resolve; });
+  const snapshotGate = new Promise(resolve => { releaseSnapshot = resolve; });
+  const snapshot = c.snapshotTaskCheckpoint.bind(c);
+  c.snapshotTaskCheckpoint = async (...args) => { enteredSnapshot(); await snapshotGate; await snapshot(...args); };
+  const beforeSnapshot = globalThis.__captured.length;
+  const snapshotTurn = c.execute(auto.id, 'superseded during snapshot', { initiation: 'user' });
+  await snapshotStarted;
+  assert.equal(auto.status, 'working');
+  assert.throws(() => c.switchTask(auto.id, task(auto).id), /Stop this agent/);
+  c.submitPrompt(auto.id, 'queued during snapshot');
+  c.submitPrompt(auto.id, 'steer during snapshot');
+  assert.deepEqual(auto.queue.map(item => item.text), ['queued during snapshot', 'steer during snapshot']);
+  c.queueCommand(auto.id, { action: 'send-now', id: auto.queue[1].id });
+  c.snapshotTaskCheckpoint = snapshot;
+  releaseSnapshot();
+  const redirected = await snapshotTurn;
+  assert.equal(redirected.outcome, 'stopped');
+  assert.equal(redirected.queueRedirect, true);
+  await poll(() => globalThis.__captured.length === beforeSnapshot + 2 && auto.status === 'idle');
+  assert.deepEqual(globalThis.__captured.slice(beforeSnapshot).map(run => run.prompt), ['steer during snapshot', 'queued during snapshot']);
+  assert.ok(!c.state.messages[auto.id].some(m => m.text === 'superseded during snapshot'));
+  assert.ok(!Object.values(c.state.projectLeases ?? {}).length, 'steering during a checkpoint leaves no writer lease behind');
+
   // Writer lease: a second writer on the same repository waits; a reader does not.
   const second = agent('Second', 'auto');
   await c.startProjectTask(project.id, second.id);
@@ -104,6 +129,18 @@ try {
   const p1 = c.execute(auto.id, 'first', { initiation: 'user' });
   await poll(() => globalThis.__captured.length === heldBefore + 1);
   assert.equal(Object.values(c.state.projectLeases ?? {}).length, 1, 'the running writer holds the lease');
+  const preparing = c.execute(second.id, 'stop before delivery', { initiation: 'user' });
+  assert.throws(() => c.startTask(second.id, false), /Stop this agent/);
+  assert.throws(() => c.switchTask(second.id, task(second).id), /Stop this agent/);
+  assert.throws(() => c.updateBot(second.id, { permissions: 'read-only' }), /Stop this agent/);
+  await assert.rejects(c.sendPrompt(second.id, 'overlapping send'), /still working/);
+  await poll(() => c.state.messages[second.id].some(m => m.text.startsWith('Waiting for Builder')));
+  c.interrupt(second.id);
+  assert.equal((await preparing).outcome, 'stopped');
+  assert.equal(second.status, 'idle');
+  assert.equal(second.lastRun.outcome, 'stopped');
+  assert.ok(!c.state.messages[second.id].some(m => m.text === 'stop before delivery'), 'stopping preparation leaves delivery uncommitted');
+  assert.equal(Object.values(c.state.projectLeases ?? {}).length, 1, 'the stopped waiter leaves the running writer’s lease held');
   const p2 = c.execute(second.id, 'second', { initiation: 'user' });
   await new Promise(r => setTimeout(r, 300));
   assert.equal(globalThis.__captured.length, heldBefore + 1, 'second writer waits for the lease');
@@ -222,6 +259,64 @@ try {
   fs.mkdirSync(path.join(outside, 'elsewhere'));
   task(rogue).workspace = { ...task(rogue).workspace, worktreePath: path.join(outside, 'elsewhere'), executionPath: path.join(outside, 'elsewhere') };
   await assert.rejects(capture(rogue), /worktree|workspace|boundary/i);
+
+  // Remote (SSH) project tasks: scheduled on the project without folder trust or a worktree, gated by the
+  // per-agent SSH grant, steered to ssh_exec, and serialized by the SSH writer lease.
+  const sshConn = await c.connections.save({ name: 'Remote app', transport: 'ssh', ssh: { host: 'example.test', username: 'josh' }, enabled: true });
+  const remoteProject = await c.projects.save({ name: 'RemoteProj', path: '/srv/app', instructions: 'Run the checks.', instructionFilePolicy: 'ask', location: { type: 'ssh', connectionId: sshConn.id } });
+  assert.equal(c.projects.resourceKey(remoteProject).includes('example.test'), true, 'remote lease identity is server + folder');
+  const remoteAgent = agent('RemoteWorker', 'auto');
+  await assert.rejects(c.startProjectTask(remoteProject.id, remoteAgent.id), /doesn't have access/, 'an ungranted agent cannot start a remote task');
+  c.connections.setAccess(remoteAgent.id, sshConn.id, true);
+  c.setMcp({ urlFor: () => 'http://127.0.0.1/mcp/test' }); // Relay's MCP endpoint, as in the running app, so relay instructions reach the runtime.
+  const remoteStarted = await c.startProjectTask(remoteProject.id, remoteAgent.id);
+  assert.equal(task(remoteAgent).id, remoteStarted.sessionId);
+  assert.equal(task(remoteAgent).projectId, remoteProject.id, 'remote task is scheduled on its project');
+  assert.equal(task(remoteAgent).trustedProjectId, undefined, 'remote task has no local folder trust');
+  assert.equal(task(remoteAgent).workspaceMode, undefined, 'remote task has no worktree');
+  const remoteCtx = await capture(remoteAgent);
+  const remoteInstructions = remoteCtx.relay?.instructions ?? remoteCtx.bot.instructions;
+  assert.match(remoteInstructions, /ssh_exec/, 'remote task instructions steer the agent to ssh_exec');
+  assert.match(remoteInstructions, /\/srv\/app/, 'remote task instructions name the remote folder');
+  assert.equal(task(remoteAgent).workspace, undefined, 'remote run creates no local workspace');
+  assert.ok(!Object.values(c.state.projectLeases ?? {}).length, 'remote lease released when the run ends');
+  // Revoking the grant fails the next run closed, before any runtime starts.
+  c.connections.setAccess(remoteAgent.id, sshConn.id, false);
+  await assert.rejects(capture(remoteAgent), /doesn't have access/, 'a revoked grant stops a remote run');
+  c.connections.setAccess(remoteAgent.id, sshConn.id, true);
+  // Writer lease: a second granted writer waits for the first; both claim the whole remote project.
+  const remoteSecond = agent('RemoteSecond', 'auto');
+  c.connections.setAccess(remoteSecond.id, sshConn.id, true);
+  await c.startProjectTask(remoteProject.id, remoteSecond.id);
+  let releaseRemoteHold;
+  globalThis.__hold = new Promise(resolve => { releaseRemoteHold = resolve; });
+  const remoteBefore = globalThis.__captured.length;
+  const rp1 = c.execute(remoteAgent.id, 'remote first', { initiation: 'user' });
+  await poll(() => globalThis.__captured.length === remoteBefore + 1);
+  assert.equal(Object.values(c.state.projectLeases ?? {}).length, 1, 'the running remote writer holds the lease');
+  const rp2 = c.execute(remoteSecond.id, 'remote second', { initiation: 'user' });
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(globalThis.__captured.length, remoteBefore + 1, 'second remote writer waits for the lease');
+  globalThis.__hold = null; releaseRemoteHold();
+  await rp1; await rp2;
+  assert.equal(globalThis.__captured.length, remoteBefore + 2, 'second remote writer runs after the first finishes');
+  assert.ok(!Object.values(c.state.projectLeases ?? {}).length, 'remote leases released');
+  // Area claims and worktree delegation refuse remote tasks explicitly.
+  const remoteRun = { id: 'remote-run', taskSessionId: task(remoteAgent).id, abort: new AbortController(), toolAbort: new AbortController(), approvals: new Map(), uiDrafts: [], notifications: 0, memoryWrites: 0, sends: 0, mentioned: new Set(), collaboration: c.collaboration.root(remoteAgent, task(remoteAgent), c.writableFolders(remoteAgent)) };
+  c.runs.set(remoteAgent.id, remoteRun);
+  assert.throws(() => c.claimAreas(remoteAgent.id, ['src']), /remote project task claims the whole project/i);
+  await assert.rejects(c.delegateTask(remoteAgent.id, { agent: 'RemoteSecond', objective: 'Split this' }), /remote work can't be split/);
+  c.runs.delete(remoteAgent.id);
+  // Composer binding: setTaskProject binds and unbinds a remote project without folder trust.
+  const remoteBound = agent('RemoteBound', 'auto');
+  c.startTask(remoteBound.id, false);
+  await assert.rejects(c.setTaskProject(remoteBound.id, remoteProject.id), /doesn't have access/);
+  c.connections.setAccess(remoteBound.id, sshConn.id, true);
+  await c.setTaskProject(remoteBound.id, remoteProject.id);
+  assert.equal(task(remoteBound).projectId, remoteProject.id, 'composer binding schedules a remote task');
+  assert.equal(task(remoteBound).trustedProjectId, undefined);
+  await c.setTaskProject(remoteBound.id, null);
+  assert.equal(task(remoteBound).projectId, undefined, 'unbinding clears remote scheduling');
 
   // Restart reconciliation: leases saved with no live run are dropped by a new Coordinator.
   c.state.projectLeases = { stale: { projectId: project.id, resourceKey: 'stale', botId: auto.id, sessionId: task(auto).id, acquiredAt: Date.now(), expiresAt: Date.now() + 600000 } };

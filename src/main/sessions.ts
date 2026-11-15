@@ -43,7 +43,7 @@ export function initializeSessions(state: AppState) {
       // A damaged contract is dropped rather than trusted; ownership is re-established on the next handoff or ticket.
       if (session.contract && (typeof session.contract.ownerId !== 'string' || typeof session.contract.scope !== 'string' || typeof session.contract.deliverable !== 'string')) delete session.contract;
       const progress = session.contract?.progress;
-      if (progress && (typeof progress.id !== 'string' || !['queued', 'running', 'waiting', 'blocked', 'error', 'idle-unfinished', 'review', 'complete'].includes(progress.state)
+      if (progress && (typeof progress.id !== 'string' || !['queued', 'running', 'waiting', 'blocked', 'error', 'idle-unfinished', 'review', 'complete', 'superseded', 'canceled'].includes(progress.state)
         || !Number.isInteger(progress.revision) || progress.revision < 0 || !Number.isInteger(progress.followups) || progress.followups < 0 || !Number.isFinite(progress.nextCheckAt)))
         delete session.contract!.progress;
       if (codexHistory(session, bot) && session.sessionRef && !session.runtimeBinding) {
@@ -98,7 +98,9 @@ export function recentExcerpts(messages: Message[], agentName: string, limit = 6
 }
 /** `ownership` is the task's work contract already written out (ownership.contractLines). */
 export function contextPacket(bot: Bot, session: TaskSession, recovery?: Message[], ownership?: string[]): string {
-  const fields = Object.entries(session.checkpoint).filter(([, value]) => value.trim()).map(([key, value]) => `${key}: ${value}`);
+  // The objective is what started the task (or what the user saved since). A long-lived task moves on, so say so.
+  const fields = Object.entries(session.checkpoint).filter(([, value]) => value.trim()).map(([key, value]) => key === 'objective'
+    ? `objective when this task started (the current request takes precedence where they differ): ${value}` : `${key}: ${value}`);
   const excerpts = (recovery?.length ? recentExcerpts(recovery, bot.name) : '') || session.carryover;
   const parts = [bot.memoryNotes && `Agent notes:\n${bot.memoryNotes}`, ownership?.length && `Work ownership:\n${ownership.join('\n')}`, ...fields,
     excerpts && `Recent transcript excerpts (partial; not a complete summary):\n${excerpts}`].filter(Boolean);

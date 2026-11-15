@@ -113,7 +113,7 @@ export interface SkillSource {
 }
 
 export interface CatalogEntry {
-  /** `${sourceId}/${skillFolder}` */
+  /** `${sourceId}/${skillFolder}`; the folder is `category/skill` when the source groups skills into categories. */
   key: string;
   sourceId: string;
   sourceLabel: string;
@@ -121,6 +121,8 @@ export interface CatalogEntry {
   description: string;
   trusted: boolean;
   license?: string;
+  /** The category folder the skill sits in, for sources laid out as skills/<category>/<skill>. */
+  category?: string;
   /** Library id when already installed. */
   installedId?: string;
 }
@@ -195,7 +197,14 @@ export interface WorkContract {
 }
 export type WorkContractInput = Partial<Pick<WorkContract, 'deliverable' | 'scope' | 'retained' | 'interfaces' | 'acceptance' | 'exception'>>;
 
-export type WorkState = 'queued' | 'running' | 'waiting' | 'blocked' | 'error' | 'idle-unfinished' | 'review' | 'complete';
+/** 'superseded' and 'canceled' close an assignment without acceptance: its evidence stays, and it never counts as done. */
+export type WorkState = 'queued' | 'running' | 'waiting' | 'blocked' | 'error' | 'idle-unfinished' | 'review' | 'complete' | 'superseded' | 'canceled';
+/** What a waiting, blocked or unfinished assignment is held on. Set by Relay at the transition, never read from message text. */
+export type WorkDetail = 'approval' | 'user' | 'agent' | 'stopped' | 'declined' | 'revoked' | 'changes-requested' | 'interrupted';
+/** Another assignment, by its owner and task session. */
+export interface WorkRef { ownerId: string; sessionId: string; assignmentId: string }
+/** Closing an interrupted or replaced assignment without accepting it. */
+export interface WorkResolution { resolution: 'superseded' | 'canceled'; reason: string; replacement?: { ownerId: string; sessionId: string } }
 export type WorkTransitionCause = 'approval-wait' | 'approval-resume' | 'explicit-report' | 'lifecycle' | 'review-decision';
 /** Persisted diagnostic event; automatic lifecycle transitions are presentation state, not conversation. */
 export interface WorkLifecycle {
@@ -210,6 +219,11 @@ export interface WorkLifecycle {
 export interface WorkProgress {
   reviewWait?: { revision: number; reason: string; supervisorSessionId: string };
   cause?: WorkTransitionCause;
+  detail?: WorkDetail;
+  /** How a superseded or canceled assignment was closed. Result, evidence and gaps are kept as they were. */
+  closure?: { by: string; at: number; reason: string; replacement?: WorkRef };
+  /** Assignments this one replaced. Accepting this one is what closes their ticket. */
+  supersedes?: WorkRef[];
   id: string;
   state: WorkState;
   revision: number;
@@ -227,6 +241,8 @@ export interface WorkProgressInput {
   /** Explicit implementation request in a user-initiated turn; never inferred from message wording. */
   reopenReview?: boolean;
   state: 'running' | 'waiting' | 'blocked' | 'review';
+  /** For waiting or blocked: who can release it. Without it, the hold is kept until the user or the owner releases it. */
+  waitingOn?: 'user' | 'agent';
   reason?: string;
   result?: string;
   evidence?: string;
@@ -309,11 +325,15 @@ export interface CoordinationPlan {
   goal: string;
   /** Recipients that have not answered. One entry per agent; `messageId` is the outbound ask. */
   outstanding: { agentId: string; messageId: string }[];
-  /** Recipient copies of replies kept off the wake path until the plan resumes. */
-  held: { agentId: string; messageId: string; copyId: string }[];
+  /** Recipient copies of replies kept off the wake path until the plan resumes. `askId` is the ask it answers. */
+  held: { agentId: string; messageId: string; copyId: string; askId?: string }[];
   /** Replies already included in a resume, kept so a continuation still has them. */
-  shown?: { agentId: string; messageId: string; copyId: string }[];
-  /** Resume with whatever has arrived once this time is reached. */
+  shown?: { agentId: string; messageId: string; copyId: string; askId?: string }[];
+  /** When the oldest reply in `held` arrived. Held replies are shown after a bounded wait even if others still work. */
+  heldSince?: number;
+  /** Relay restarted while this plan was open and said so once. Only the user resumes it. */
+  interrupted?: boolean;
+  /** Next time Relay checks this plan. It resumes then only if nobody it waits on is still working. */
   holdUntil: number;
   /** Automatic continuations already used for the current wake. */
   reentries: number;
@@ -580,6 +600,8 @@ export interface Bot {
   pinned?: boolean;
   /** Guided setup after creation: 'pending' while the agent interviews the user and proposes its setup. */
   setup?: 'pending' | 'done';
+  /** Scripted first chat: the step waiting on the user's pick (model family, version, then role). The composer is locked until it ends. */
+  onboarding?: 'model' | 'version' | 'role';
   /** Agents this agent messaged that haven't replied yet (send_message). Live only; cleared on load. */
   waitingOn?: AgentRef[];
   /** How the latest run ended; avatars react only to a new 'done' or 'error', never to a stop or a chat switch. */
@@ -593,6 +615,8 @@ export type NewAgentInit = Partial<Pick<Bot, 'name' | 'runtime' | 'model' | 'ava
   roleId?: string;
   /** Start guided setup: the agent's first turn interviews the user (uses plan usage; Relay-tool runtimes only). */
   setup?: boolean;
+  /** Start with the scripted first chat: a greeting, then picks for model family and role (see shared/onboarding). */
+  onboarding?: boolean;
 };
 
 /** role 'question': a multiple-choice question from the agent; tapping an option sends it as the user's reply. */
@@ -714,6 +738,10 @@ export interface UiView {
   title: string; html: string; css?: string; js?: string; height?: number;
   /** A newer version of this view (its message id): the card collapses into a link to it. */
   replacedBy?: string;
+  /** AgentUI component tree (render_agent_ui): rendered natively with shared shadcn/ui components, no agent code in the host. When present, html/css/js stay empty. */
+  spec?: import('./agentUi').AgentUiSpec;
+  /** A required pick from the scripted first chat: no view actions, and once answered the chosen option stays marked. */
+  choice?: { step: 'model' | 'version' | 'role'; answer?: string; /** Option label → the value it stands for (a version's model id). */ values?: Record<string, string> };
 }
 
 /** A data table an agent showed (show_table): rendered natively, sortable, copyable. */
@@ -823,6 +851,7 @@ export interface ProviderConfig {
 export interface RuntimeAvailability { available: boolean; version?: string; detail?: string }
 
 export interface Settings {
+  pluginMarketplaces?: import('./pluginMarketplaces').PluginMarketplace[];
   /** 'suggest': agents propose skills for the user to add. 'auto-trusted': skills from trusted sources are added automatically. */
   skillAutonomy: 'suggest' | 'auto-trusted';
   /** Agents may answer with interactive views (charts, calculators, explorable diagrams). */
@@ -1023,8 +1052,12 @@ export interface DeploymentDiscoveryResult {
   nextCursor?: string;
 }
 
+export interface WindowControlsState { enabled: boolean; maximized: boolean; fullscreen: boolean }
+
 export interface RelayApi {
   reviewWork(ownerId: string, sessionId: string, accept: boolean, reason?: string): Promise<void>;
+  /** Close an interrupted or replaced assignment without accepting it; its evidence is kept. */
+  resolveWork(ownerId: string, sessionId: string, input: WorkResolution): Promise<void>;
   listEnvironmentFiles(botId: string, folder: string): Promise<import('./environmentFiles').EnvironmentDirectory>;
   previewEnvironmentFile(botId: string, file: string): Promise<import('./environmentFiles').EnvironmentPreview>;
   uploadEnvironmentFile(botId: string, folder: string): Promise<string | null>;
@@ -1035,6 +1068,8 @@ export interface RelayApi {
   runRoutine(id: string): Promise<void>;
   getRoutineWebhook(id: string): Promise<{ url: string; key: string }>;
   listModels(runtime: RuntimeKind): Promise<ModelListResult>;
+  savePluginMarketplace(input: import('./pluginMarketplaces').PluginMarketplaceInput, id?: string): Promise<import('./pluginMarketplaces').PluginMarketplace>;
+  removePluginMarketplace(id: string): Promise<void>;
   saveMcpConnection(input: McpConnectionInput, id?: string, credentials?: McpCredentials | null): Promise<McpConnection>;
   testMcpConnection(id: string): Promise<void>;
   /** Reads an SSH server's host keys so the user can confirm its fingerprint on first connection. */
@@ -1198,6 +1233,16 @@ export interface RelayApi {
   clearMemories(): Promise<void>;
   /** Reverts what a memory card in an agent's chat did (removes a saved fact, restores an updated or forgotten one). */
   undoMemory(botId: string, messageId: string): Promise<void>;
+  /** Available in Electron; native controls remain on other platforms and the legacy renderer. */
+  windowControls?: {
+    getState(): Promise<WindowControlsState>;
+    /** Opening grows the window upward to fit the window bar; resolves false when it can't grow (maximized or no room above). */
+    setBarOpen(open: boolean): Promise<boolean>;
+    minimize(): Promise<void>;
+    toggleMaximize(): Promise<void>;
+    close(): Promise<void>;
+    onState(listener: (state: WindowControlsState) => void): () => void;
+  };
   /** Windows title bar overlay: the color behind the native window buttons (dimmed while a dialog is open). */
   setTitleBarColor(color: string): Promise<void>;
   // Agent sandbox runtime (setup wizard)

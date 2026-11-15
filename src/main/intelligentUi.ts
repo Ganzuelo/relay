@@ -17,6 +17,7 @@ import { app, protocol, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FormCard, FormField, TableCard } from '../shared/types';
+import { AGENT_UI_INPUT_TYPES, AGENT_UI_NODE_TYPES, evalAgentUiExpr, type AgentUiNode, type AgentUiSpec } from '../shared/agentUi';
 import { kitRuntime } from './uiKitRuntime';
 import { UI_ICONS } from './uiKitIcons';
 
@@ -103,6 +104,105 @@ export function validateForm(f: { title: string; intro?: string; fields: (Omit<P
   return { title, ...(intro ? { intro } : {}), fields, ...(submitLabel ? { submitLabel } : {}) };
 }
 
+export const MAX_AGENT_UI_NODES = 120, MAX_AGENT_UI_DEPTH = 6;
+
+/**
+ * Checks a render_agent_ui component tree. Only allowlisted node types and fields survive; expressions are
+ * parsed against the tree's own input names so a bad name or function fails here, where the agent can fix it.
+ * Actions may only prompt (on click) or open an https link; nothing privileged is expressible.
+ */
+export function validateAgentUi(input: { title: string; spec: unknown; height?: number }): { title: string; spec: AgentUiSpec; height: number } {
+  const title = clip(input.title, 80);
+  if (!title) throw new Error('Give the view a short title.');
+  const raw = input.spec as { root?: unknown; state?: unknown } | null;
+  if (!raw || typeof raw !== 'object' || !raw.root || typeof raw.root !== 'object') throw new Error('Give the view a spec with a root node, e.g. {"root":{"type":"stack","children":[...]}}.');
+  let count = 0;
+  const names = new Set<string>();
+  const clean = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : undefined);
+  const node = (x: unknown, depth: number): AgentUiNode => {
+    if (!x || typeof x !== 'object') throw new Error('Every AgentUI node must be an object with a type.');
+    if (++count > MAX_AGENT_UI_NODES) throw new Error(`Keep the view under ${MAX_AGENT_UI_NODES} nodes; split it or simplify.`);
+    if (depth > MAX_AGENT_UI_DEPTH) throw new Error(`AgentUI nodes nest at most ${MAX_AGENT_UI_DEPTH} levels deep.`);
+    const r = x as Record<string, unknown>;
+    const type = typeof r.type === 'string' ? r.type : '';
+    if (!(AGENT_UI_NODE_TYPES as readonly string[]).includes(type)) throw new Error(`Unknown AgentUI node type "${type}". Use the documented node types only.`);
+    const out: AgentUiNode = { type: type as AgentUiNode['type'] };
+    if (typeof r.name === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,39}$/.test(r.name)) { out.name = r.name; if ((AGENT_UI_INPUT_TYPES as readonly string[]).includes(type)) names.add(r.name); }
+    else if (r.name !== undefined) throw new Error(`Invalid binding name "${String(r.name)}"; use a short identifier.`);
+    for (const k of ['label', 'text', 'format', 'variant', 'placeholder', 'help', 'caption', 'icon', 'expr', 'visibleWhen', 'disabledWhen'] as const) {
+      const v = clean(r[k], k === 'text' ? 2000 : 500); if (v !== undefined) out[k] = v;
+    }
+    if (typeof r.value === 'string' || typeof r.value === 'number' || typeof r.value === 'boolean' || r.value === null) out.value = r.value;
+    if (Array.isArray(r.value) && r.value.every(v => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null)) out.value = r.value.slice(0, 50) as AgentUiNode['value'];
+    for (const k of ['min', 'max', 'step'] as const) if (typeof r[k] === 'number' && Number.isFinite(r[k])) out[k] = r[k] as number;
+    if (typeof r.required === 'boolean' && r.required) out.required = true;
+    if (Array.isArray(r.options)) out.options = [...new Set(r.options.map(o => clean(o, 120)).filter((o): o is string => !!o))].slice(0, 20);
+    if (Array.isArray(r.columns)) out.columns = r.columns.map(c => clean(c, 100) ?? '').slice(0, 12);
+    if (Array.isArray(r.rows)) out.rows = r.rows.slice(0, 100).map(row => (Array.isArray(row) ? row.slice(0, 12).map(c => (typeof c === 'number' && Number.isFinite(c) ? c : clean(c, 300) ?? '')) : []));
+    if (Array.isArray(r.labels)) out.labels = r.labels.map(c => clean(c, 60) ?? '').slice(0, 40);
+    if (r.data !== undefined) {
+      const d = r.data;
+      const ok = Array.isArray(d) && d.length <= 100 && d.every(v => typeof v === 'number' || typeof v === 'string'
+        || (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.values(v as object).every(x => typeof x === 'number' || typeof x === 'string')));
+      if (!ok) throw new Error('Chart/table data must be a short array of numbers, strings, or flat {label,value} objects.');
+      out.data = d;
+    }
+    if (r.action !== undefined) {
+      const a = r.action as Record<string, unknown> | null;
+      if (!a || typeof a !== 'object' || !['prompt', 'link', 'submit'].includes(String(a.kind))) throw new Error('An action kind must be prompt, link, or submit.');
+      if (a.kind === 'link') {
+        const url = clean(a.url, 1000) ?? '';
+        let parsed: URL; try { parsed = new URL(url); } catch { throw new Error('A link action needs a valid https URL.'); }
+        if (parsed.protocol !== 'https:') throw new Error('Only https links may open from a view.');
+        out.action = { kind: 'link', url: parsed.href };
+      } else out.action = { kind: a.kind as 'prompt' | 'submit', ...(clean(a.prompt, 2000) ? { prompt: clean(a.prompt, 2000) } : {}) };
+    }
+    if (r.children !== undefined) {
+      if (!Array.isArray(r.children) || r.children.length > 40) throw new Error('Node children must be an array of at most 40 nodes.');
+      out.children = r.children.map(c => node(c, depth + 1));
+    }
+    return out;
+  };
+  const root = node(raw.root, 0);
+  const state: Record<string, string | number | boolean | null> = {};
+  if (raw.state && typeof raw.state === 'object' && !Array.isArray(raw.state)) {
+    for (const [k, v] of Object.entries(raw.state as Record<string, unknown>).slice(0, 40)) {
+      if (/^[A-Za-z_$][A-Za-z0-9_$]{0,39}$/.test(k) && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null)) { state[k] = typeof v === 'string' ? v.slice(0, 500) : v; names.add(k); }
+    }
+  }
+  // Parse every expression against the tree's own names: syntax and name errors surface to the agent now.
+  const dummy = Object.fromEntries([...names].map(n => [n, 0]));
+  const checkExpr = (n: AgentUiNode) => {
+    for (const e of [n.expr, n.visibleWhen, n.disabledWhen]) if (e) { try { evalAgentUiExpr(e, dummy); } catch (err) { throw new Error(`Bad expression "${e}": ${(err as Error).message}`); } }
+    n.children?.forEach(checkExpr);
+  };
+  checkExpr(root);
+  const height = Math.round(Math.min(900, Math.max(80, Number(input.height) || 320)));
+  return { title, spec: { root, ...(Object.keys(state).length ? { state } : {}) }, height };
+}
+
+export const AGENT_UI_DESCRIPTION = `Show the user a polished interactive interface in the chat with render_agent_ui: Relay renders it natively from a component tree (Relay AgentUI). Prefer this over render_ui for calculators, comparisons, dashboards, itineraries, forms, charts and explorable answers: Relay renders real components, inputs update outputs locally with no agent turn, and nothing you write can run code in the app. Use render_ui only for custom SVG diagrams, games, or visuals this kit cannot express.
+
+Give title and spec: {"root": <node>, "state"?: {name: value}}. A node is {"type": ..., plus fields below, "children": [nodes]}. Keep under 120 nodes, 6 levels deep. Write real content; label illustrative numbers as sample data and link sources with a link button.
+
+Layout/text: stack, row, grid, card (label=title), separator, heading (text, variant sm|lg), text (text; expr+format compute), stat (label, expr or value, format, caption), badge (text, variant default|info|good|warn|bad), alert (label=title, text, variant), progress (label, expr/value, max, format), empty (label, text), skeleton.
+Inputs (name binds a value): input (label, variant text|number, value, min, max, placeholder, help, required), textarea, select (options, value), radio (options), segmented (options), checkbox, switch, slider (min, max, step, value, format). Every input re-renders dependent expr nodes instantly and locally.
+Containers: tabs > tab (label), accordion > accordion-item (label), details (label, progressive disclosure), dialog / sheet (label=trigger text; children shown on open).
+Data: chart (variant line|area|bar|donut, labels, data as numbers or [{label,value}], expr may compute data, format), sparkline (data/expr), table (columns, rows, variant sortable|filterable|sortable-filterable), list > item (label, text, caption, icon, action), steps > step (label, text, caption, icon, variant done|current|upcoming).
+Places & weather: map (label = destination, text = address or area, caption = travel time/distance, action = link to directions; children may add steps or notes) shows a directions card that opens Google Maps directions; weather (label = place, rows = [day, high, low, rainChancePercent, condition] with condition one of sun|cloud|rain|snow|storm, caption = source note) shows a forecast strip. icon (icon = name) and the icon field on stat/item/step use Lucide names: sun, cloud, cloud-rain, snowflake, thermometer, wind, map-pin, map, plane, car, train, home, calendar, clock, users, utensils, coffee, star, heart, zap, leaf, wallet, calculator, chart, target, check, info, alert, music, camera, code, layers, list, sparkles, trending-up, piggy-bank.
+Actions: button (label, variant default|outline|ghost|destructive, action) and link (label, action link). action is {"kind":"prompt","prompt":"..."} (sends only when the user clicks; if you are busy the user is told to wait), {"kind":"link","url":"https://..."} (opens in the browser), or {"kind":"submit"} on a button inside the view: it validates required inputs, then sends one message listing every named input's label and value. Never ask for passwords, payment details or secrets.
+
+Expressions (expr, visibleWhen, disabledWhen): a safe mini-language over input names: numbers, 'strings', true/false/null, + - * / % (string + joins), == != < <= > >=, && || !, a ? b : c, parentheses, and round floor ceil abs min max clamp pow sqrt len. No other names or functions exist. Examples: expr "price * rate / 100", visibleWhen "term > 15", a stat with format currency:USD:0. format: number, number:1, currency, currency:EUR, currency:USD:0, percent (12.5 means 12.5%), percent:1, compact; prefix + shows the sign. Guard divisions (rate == 0 ? 0 : ...) so outputs are never NaN.
+
+Scenario recipes (compose these; do not fall back to a markdown table or bullet list):
+- Directions / getting somewhere: a map node per destination (action link https://www.google.com/maps/dir/?api=1&destination=<url-encoded place and city>), caption with the travel time or distance once you know it, then steps for the journey legs and a prompt button for alternatives ("Show a no-highway route").
+- Trip plan / itinerary: stat row (dates, stops, drive time, estimated cost), steps with one step per stop (caption = time, icon per stop, text = one line, child link button for directions), a map node for the whole route, tips as alert, and suggestion buttons for swaps. Ask with show_form first when dates, budget or party size are missing.
+- Weather: look it up first (web search/fetch when you have it; never invent live weather). Show a stat hero (temperature now, icon, caption = conditions), small stats for rain chance and wind, a weather node for the days or an area chart for hourly temperature, an alert for storms/advisories, a short list of what it means for the user's plans, and a link button to the source.
+- Web research / comparisons: search first, then show the answer, not the search process: a comparison grid or tabs (one card per option with stats and a badge for your pick), a chart when there are several measures, a sortable-filterable table for many items, and a link button per source. State where figures came from (caption or source link); label anything illustrative as sample data.
+- Budgets, recipes, checklists, status, dashboards: stat heroes + progress for shares, list/steps with done|current|upcoming, charts for trends, segmented/switch controls that recompute totals locally.
+
+Design: lead with the answer (a stat or chart), then the controls that change it, then detail. One focal point, units in labels, assumptions as a short text or alert. End with 1-3 prompt buttons for natural next questions when useful.`;
+
 export const SHOW_TABLE_DESCRIPTION = 'Show a data table in the chat, rendered by Relay: the user can sort columns and copy it into a spreadsheet. Use it for tabular data (comparisons, lists of items with attributes, results) when you have more than a few rows or want sorting; a short table can stay in markdown. For charts or custom interaction use render_ui instead. Give numbers as numbers (not strings) so they sort and align correctly; put units in the column name. Say in source where the data came from (user-provided, calculated, looked up, or illustrative).';
 export const SHOW_FORM_DESCRIPTION = 'Ask the user to fill in a short form in the chat, when you need several pieces of information at once (e.g. trip dates, budget and party size). Relay shows it as a card; when the user submits, the answers arrive as their next message, so end your turn right after calling this. For one multiple-choice question use ask_user. Never ask for passwords, payment details or other secrets.';
 
@@ -182,8 +282,9 @@ export function previewHtml(html: string): string {
 /** Instructions appended to every Relay-capable agent's prompt while Intelligent UI is on. */
 export const UI_INSTRUCTIONS = [
   '## Interactive answers (Relay)',
-  'You can answer with a visual, interactive view by calling the Relay tool `render_ui`. Reach for it by default whenever the answer has structure the user will scan rather than read: plans, itineraries and schedules (a timeline of stops with times and directions links), weather and forecasts (conditions, temperatures, rain chances, wind), comparisons of options, budgets and numbers, charts or trends, calculators and estimators, recipes, checklists, step-by-step walkthroughs, status summaries, explorable diagrams, or choices the user should make by clicking. If you would otherwise write a markdown table, a list of times, or several labelled figures, show a view instead.',
+  'You can answer with a visual, interactive view by calling the Relay tool `render_agent_ui` (a native component tree; preferred) or `render_ui` (custom HTML for diagrams/games this kit cannot express). Reach for a view by default whenever the answer has structure the user will scan rather than read: plans, itineraries and schedules (a timeline of stops with times and directions links), weather and forecasts (conditions, temperatures, rain chances, wind), comparisons of options, budgets and numbers, charts or trends, calculators and estimators, recipes, checklists, step-by-step walkthroughs, status summaries, explorable diagrams, or choices the user should make by clicking. If you would otherwise write a markdown table, a list of times, or several labelled figures, show a view instead.',
   'Views are built from Relay components (stats, charts, sliders, tabs, timelines, lists, links, follow-up actions) that already look polished; compose them rather than designing from scratch. The tool description has recipes for common answers such as itineraries and forecasts.',
+  'When an answer depends on current facts (weather, prices, opening hours, directions, news, product details), look it up first with the search or fetch tools you have, then show it in a view with a link to the source. Never invent live weather, prices or travel times; if you cannot look something up, say so in the view and label the numbers as sample data.',
   'Keep plain text for conversation, short one-fact answers, code, and anything the user wants to copy. A one-line lead-in before the view is enough; put caveats (unverified hours, sources) inside the view as a note, and do not repeat the view\'s content in prose afterwards. Prefer one focused view per answer.',
   'To change or regenerate a view you showed earlier (for example when the user asks to change the "Tip calculator" view), call `render_ui` again with the complete new version and `replaces` set to the view id from its earlier result. Without `replaces`, a view is a new, separate card.',
   'For plain tabular data with more than a few rows, `show_table` gives the user a sortable, copyable table without you writing HTML. When you need several answers from the user at once, `show_form` asks for them in one card (then end your turn); for a single multiple-choice question use `ask_user`.',

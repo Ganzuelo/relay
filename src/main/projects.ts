@@ -536,6 +536,11 @@ export class ProjectService {
     return JSON.stringify(['ssh', server?.host.toLowerCase() ?? remote.connectionId, server?.username ?? '', server?.port ?? 22, path.posix.normalize(folder)]);
   }
 
+  /** The writer-lease identity of a project: its local repository, or server + remote folder for SSH projects. */
+  resourceKey(project: Project): string {
+    return this.folderKey(project.path, project.location);
+  }
+
   localPath(id: string): string {
     const project = this.get(id);
     if (project.location) throw new Error('This project is on an SSH server. Use its remote command connection.');

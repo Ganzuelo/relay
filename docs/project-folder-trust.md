@@ -16,7 +16,7 @@ Runs started by another agent are capped by the sender's mode and writable folde
 
 Git projects isolate coding tasks in their own worktrees by default. Folder trust covers those app-managed worktrees; permission ceilings still apply. See [task-worktrees.md](task-worktrees.md).
 
-Standard instructions now say that Relay asks the user before each edit or command. The old "Ask before commands and edits" wording led runtimes to request escalation, and to ask in chat, for reads. `list_work`, `list_tickets`, `manage_ticket` and `report_work` no longer prompt in Claude Code. `review_work` and `set_task_contract` still ask in Standard. Regressions: `scripts/test-task-trust.mjs`, `scripts/test-ticket-permissions.mjs`.
+Standard instructions now say that Relay asks the user before each edit or command. The old "Ask before commands and edits" wording led runtimes to request escalation, and to ask in chat, for reads. `list_work`, `list_tickets`, `manage_ticket` and `report_work` no longer prompt in Claude Code. `review_work`, `resolve_work`, `set_task_contract` and `claim_areas` still ask in Standard (`RELAY_TOOLS_ASK` in `src/main/adapters/types.ts`). Regressions: `scripts/test-task-trust.mjs`, `scripts/test-ticket-permissions.mjs`.
 
 Use **Revoke trust** in Folder access. Revocation requests cancellation of affected active runtimes/tools and invalidates collaboration provenance, including original ticket provenance after transfer. Future, queued and resumed work must consult current trust. Trust is never copied into durable task folder grants. Already-started operations may finish; cancellation is not OS-level revocation of open handles or a guarantee that every spawned descendant is killed. Renew the authorized task from the user after cancellation.
 

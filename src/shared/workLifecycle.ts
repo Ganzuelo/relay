@@ -1,8 +1,56 @@
-import type { Bot, Message, WorkLifecycle } from './types';
+import type { Bot, Message, WorkDetail, WorkLifecycle, WorkProgress, WorkState } from './types';
+
+/** Finished for good: accepted, or closed without acceptance. Nothing reopens it. */
+export const workClosed = (state: WorkState | undefined) => state === 'complete' || state === 'superseded' || state === 'canceled';
+
+/** Reasons Relay itself wrote before `detail` existed. Exact generated text only, never a guess at authored wording. */
+const LEGACY_DETAIL: Record<string, WorkDetail> = {
+  'Waiting for user approval': 'approval', 'Waiting for another agent': 'agent',
+  'The user stopped this run; resume only when asked': 'stopped',
+  'The user declined approval; do not retry': 'declined', 'Approval was declined or stopped; do not retry': 'declined',
+  'Task collaboration was revoked; ask the user to renew authority before resuming': 'revoked',
+  'Relay restarted before this assignment finished. Review before resuming; no worker command was replayed.': 'interrupted',
+};
+export const workDetail = (p: Pick<WorkProgress, 'detail' | 'reason'>): WorkDetail | undefined => p.detail ?? (p.reason ? LEGACY_DETAIL[p.reason] : undefined);
+
+/** A hold only the user, or the owner saying so, releases. Another agent's message is not a go-ahead. */
+export function heldForUser(p: Pick<WorkProgress, 'state' | 'cause' | 'detail' | 'reason'>): boolean {
+  const detail = workDetail(p);
+  if (p.state === 'waiting') return p.cause === 'explicit-report' && detail !== 'agent';
+  if (p.state === 'blocked') return p.cause !== 'review-decision' && detail !== 'changes-requested' && detail !== 'agent';
+  return false;
+}
+
+/** One plain status for an assignment, and whether it is the user's move. Runtime activity is not part of it. */
+export function workStatus(p: Pick<WorkProgress, 'state' | 'cause' | 'detail' | 'reason' | 'escalated'>): { label: string; needsUser: boolean } {
+  const detail = workDetail(p);
+  switch (p.state) {
+    case 'queued': return { label: 'Queued', needsUser: false };
+    case 'running': return { label: 'Working', needsUser: false };
+    case 'waiting':
+      if (detail === 'approval') return { label: 'Waiting for your approval', needsUser: true };
+      if (detail === 'user') return { label: 'Waiting for you', needsUser: true };
+      if (detail === 'agent') return { label: 'Waiting for an agent', needsUser: false };
+      return { label: 'Waiting', needsUser: !!p.escalated };
+    case 'blocked':
+      if (detail === 'stopped') return { label: 'Stopped', needsUser: true };
+      if (detail === 'declined') return { label: 'Approval declined', needsUser: true };
+      if (detail === 'revoked') return { label: 'Authority revoked', needsUser: true };
+      if (detail === 'changes-requested' || p.cause === 'review-decision') return { label: 'Changes requested', needsUser: false };
+      if (detail === 'agent') return { label: 'Blocked on an agent', needsUser: false };
+      return { label: 'Blocked', needsUser: true };
+    case 'error': return { label: 'Error', needsUser: true };
+    case 'idle-unfinished': return { label: detail === 'interrupted' ? 'Interrupted' : 'Unfinished', needsUser: !!p.escalated };
+    case 'review': return { label: 'Ready for review', needsUser: false };
+    case 'complete': return { label: 'Complete', needsUser: false };
+    case 'superseded': return { label: 'Superseded', needsUser: false };
+    case 'canceled': return { label: 'Canceled', needsUser: false };
+  }
+}
 
 export const routineWorkTransition = (w: WorkLifecycle) =>
   (w.cause === 'approval-wait' && w.state === 'waiting') || (w.cause === 'approval-resume' && w.state === 'running')
-  || ['queued', 'running', 'review', 'complete', 'idle-unfinished'].includes(w.state)
+  || ['queued', 'running', 'review', 'complete', 'idle-unfinished', 'superseded', 'canceled'].includes(w.state)
   || (w.state === 'waiting' && w.cause !== 'explicit-report');
 
 /** Read-only projection. Raw revision events remain in state.messages for diagnostics and reload. */
@@ -41,7 +89,7 @@ function classify(messages: Message[], bots: Bot[], history: Record<string, Mess
     // Older generated rows have reserved IDs plus a saved assignment/session and exact generated prefix.
     // Keep arbitrary events and authored lookalikes; placement does not alter adapter history policy.
     if (privatePlacement && revision <= p.revision && m.text.startsWith(prefix)) {
-      const state = /^(queued|running|waiting|blocked|error|idle-unfinished|review|complete)(?:$|\. )/.exec(m.text.slice(prefix.length))?.[1] as WorkLifecycle['state'] | undefined;
+      const state = /^(queued|running|waiting|blocked|error|idle-unfinished|review|complete|superseded|canceled)(?:$|\. )/.exec(m.text.slice(prefix.length))?.[1] as WorkLifecycle['state'] | undefined;
       if (state) {
         found.set(m, { assignmentId: p.id, ownerId: owner.id, ownerSessionId: session.id, targetSessionId: targetSession,
           revision, state, cause: 'lifecycle' });

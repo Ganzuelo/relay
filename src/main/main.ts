@@ -20,6 +20,9 @@ import { AgentEnvironments } from './sandbox/environments';
 import { SandboxService } from './sandbox/service';
 import { registerSandboxIpc, sandboxRuntimeConfig } from './sandbox/ipc';
 import { LAUNCH_CHROME } from '../shared/launchTheme';
+import { attachWindowControls, customWindowControls, registerWindowControls } from './windowControls';
+import { fetchPluginMarketplace } from './pluginMarketplaces';
+import { marketplaceIdentity } from '../shared/pluginMarketplaces';
 
 // One process owns rotating OAuth credentials for each Electron profile.
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -78,15 +81,15 @@ function ensureStartMenuShortcut() {
 }
 
 /**
- * No title bar, like Grok Bot: on Windows the native minimize/maximize/close buttons float over the top-right
- * corner (title bar overlay, 52px tall area, window background color); on macOS the traffic lights stay inset.
- * The renderer marks its top strip as draggable and keeps clear of the buttons (env(titlebar-area-*)).
+ * The current Windows renderer draws hover-revealed controls; the legacy renderer keeps native overlay
+ * controls. On macOS the traffic lights stay inset. Both renderers retain a draggable top strip.
  */
 const TITLE_BAR_HEIGHT = 51;
 function chromeColor(): string {
   return nativeTheme.shouldUseDarkColors ? LAUNCH_CHROME.dark : LAUNCH_CHROME.light;
 }
 function chromeOptions(): Electron.BrowserWindowConstructorOptions {
+  if (customWindowControls) return { titleBarStyle: 'hidden', titleBarOverlay: false };
   if (process.platform === 'darwin') return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } };
   if (process.platform === 'win32') return { titleBarStyle: 'hidden', titleBarOverlay: { color: chromeColor(), symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#202024', height: TITLE_BAR_HEIGHT } };
   return {};
@@ -119,6 +122,7 @@ function createWindow() {
     },
   });
   // Links in messages open in the system browser, never inside the app window.
+  attachWindowControls(win);
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (url !== win!.webContents.getURL()) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
   guardWidgetFrames(win.webContents);
@@ -131,6 +135,7 @@ function createWindow() {
 }
 
 function registerIpc() {
+  registerWindowControls(() => win);
   const handle = (channel: string, fn: (...args: any[]) => unknown) =>
     ipcMain.handle(channel, async (_e, ...args) => fn(...args));
   registerEnvironmentFileIpc(handle, coordinator);
@@ -140,6 +145,18 @@ function registerIpc() {
   handle('runRoutine', id => coordinator.routines.run(id));
   handle('getRoutineWebhook', id => coordinator.routines.webhookCredentials(id));
   handle('listModels', runtime => coordinator.listModels(runtime));
+  handle('savePluginMarketplace', async (input, id) => {
+    const marketplace = await fetchPluginMarketplace(input);
+    const sources = coordinator.state.settings.pluginMarketplaces ?? [];
+    if (id && !sources.some(source => source.id === id)) throw new Error('This marketplace was removed. Add it again.');
+    if (sources.some(source => source.id !== id && marketplaceIdentity(source) === marketplaceIdentity(marketplace))) throw new Error('This marketplace and Git ref are already added.');
+    if (id) marketplace.id = id;
+    coordinator.updateSettings({ pluginMarketplaces: [...sources.filter(source => source.id !== id), marketplace] });
+    return marketplace;
+  });
+  handle('removePluginMarketplace', id => {
+    coordinator.updateSettings({ pluginMarketplaces: (coordinator.state.settings.pluginMarketplaces ?? []).filter(source => source.id !== id) });
+  });
   handle('saveMcpConnection', (input, id, credentials) => coordinator.connections.save(input, id, credentials));
   handle('testMcpConnection', id => coordinator.connections.test(id));
   handle('scanSshHostKey', id => coordinator.connections.scanHostKey(id));
@@ -203,6 +220,7 @@ function registerIpc() {
   handle('saveTaskContext', (...args) => coordinator.saveTaskContext(...args as Parameters<Coordinator['saveTaskContext']>));
   handle('handoffTask', (fromBotId, toBotId, input) => coordinator.userHandoffTask(fromBotId, toBotId, input));
   handle('reviewWork', (ownerId, sessionId, accept, reason) => coordinator.reviewWork('user', ownerId, sessionId, accept, reason));
+  handle('resolveWork', (ownerId, sessionId, input) => { coordinator.resolveWork('user', ownerId, sessionId, input); });
   handle('markNotificationRead', id => coordinator.markNotificationRead(id));
   handle('dismissNotification', id => coordinator.dismissNotification(id));
   handle('respondApproval', (id, requestId, approve, remember) => coordinator.respondApproval(id, requestId, approve, !!remember));
@@ -222,6 +240,7 @@ function registerIpc() {
     if (patch?.theme !== undefined) nativeTheme.themeSource = coordinator.state.settings.theme ?? 'dark';
   });
   handle('setTitleBarColor', color => {
+    if (customWindowControls) return;
     if (process.platform !== 'win32' || !win || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return;
     const brightness = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
     const light = brightness[0] * .299 + brightness[1] * .587 + brightness[2] * .114 > 140;
