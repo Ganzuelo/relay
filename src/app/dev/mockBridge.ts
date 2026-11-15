@@ -61,7 +61,11 @@ const roles: RoleTemplate[] = [
 
 const sample = {
   // Some saved memories, so Settings shows the count and Delete all.
-  notifications: [], sshConnections: [], roles, messages: { a1: lunaMessages }, memoryCount: 3,
+  notifications: [
+    { id: 'n1', kind: 'approval', botId: 'a1', agentName: 'Luna', title: 'Luna wants to run a command', body: 'Commit the due date fix.', createdAt: minutes(5.5), sessionId: 's1', messageId: 'l13', approval: lunaMessages.find(m => m.id === 'l13')!.approval },
+    { id: 'n2', kind: 'ping', botId: 'a2', agentName: 'Maryjane', title: 'Review ready', body: 'The review is ready for you.', createdAt: minutes(2), sessionId: 's3' },
+    { id: 'n3', kind: 'ping', botId: 'a3', agentName: 'Ares', title: 'Research complete', body: 'Your research summary is ready.', createdAt: minutes(12), readAt: minutes(10) },
+  ], sshConnections: [], roles, messages: { a1: lunaMessages }, memoryCount: 3,
   tickets: [
     { id: 't1', key: 'TRK-142', aliases: [], projectId: 'p1', type: 'bug', title: 'Due date picker skips months', notes: 'Picking the 31st jumps back a month.', status: 'doing', priority: 'high', labels: ['bills'], assigneeId: 'a1', links: [], createdBy: 'user', createdAt: now - 86400000, updatedAt: now - 3600000, updatedBy: 'user' },
     { id: 't2', key: 'TRK-143', aliases: [], projectId: 'p1', type: 'task', title: 'Add recurring bills', notes: '', status: 'todo', priority: 'normal', labels: [], links: [], createdBy: 'user', createdAt: now - 86400000, updatedAt: now - 7200000, updatedBy: 'user' },
@@ -761,8 +765,40 @@ const moduleCalls: Partial<Record<keyof RelayApi, unknown>> = {
   discoverDeploymentResources: async () => ({ resources: [{ id: 'prj_tracker', name: 'tracker', project: 'prj_tracker' }] }),
 };
 
+const notificationCalls: Partial<RelayApi> = {
+  markRead: async agentId => {
+    const agent = state.bots.find(a => a.id === agentId);
+    if (agent) putBot({ ...agent, unread: false });
+  },
+  markNotificationRead: async id => {
+    state = { ...state, notifications: state.notifications.map(n => !id || n.id === id ? { ...n, readAt: n.readAt ?? Date.now() } : n) };
+    emit({ type: 'notifications', notifications: state.notifications });
+  },
+  dismissNotification: async id => {
+    if (state.notifications.find(n => n.id === id)?.approval?.status === 'pending') throw new Error('Resolve this approval before dismissing it.');
+    state = { ...state, notifications: state.notifications.map(n => n.id === id ? { ...n, dismissedAt: Date.now() } : n) };
+    emit({ type: 'notifications', notifications: state.notifications });
+  },
+  respondApproval: async (agentId, requestId, approve, remember) => {
+    const message = state.messages[agentId]?.find(m => m.approval?.requestId === requestId);
+    const approval = message?.approval ?? state.notifications.find(n => n.botId === agentId && n.approval?.requestId === requestId)?.approval;
+    if (!approval || approval.status !== 'pending') throw new Error('This approval is no longer pending.');
+    const resolved = { ...approval, status: approve ? 'approved' as const : 'denied' as const, remembered: !!remember };
+    if (message) putMessage({ ...message, approval: resolved });
+    state = { ...state, notifications: state.notifications.map(n => n.botId === agentId && n.approval?.requestId === requestId ? { ...n, approval: resolved, readAt: Date.now(), dismissedAt: Date.now() } : n) };
+    emit({ type: 'notifications', notifications: state.notifications });
+  },
+  switchTask: async (agentId, sessionId) => {
+    const agent = state.bots.find(a => a.id === agentId);
+    if (!agent?.sessions?.some(s => s.id === sessionId)) throw new Error('Task not found.');
+    if (busy(agent)) throw new Error('Stop this agent before opening a different task.');
+    putBot({ ...agent, activeSessionId: sessionId });
+  },
+};
+
 export const mockBridge = new Proxy({} as RelayApi, {
   get(_target, name) {
+    if (typeof name === 'string' && name in notificationCalls) return notificationCalls[name as keyof RelayApi];
     if (name === 'getState') return async () => state;
     if (name === 'applySetup' || name === 'dismissSetup') return async (botId: string, messageId: string, approval?: Parameters<RelayApi['applySetup']>[2]) => {
       const message = state.messages[botId]?.find(m => m.id === messageId);

@@ -1,6 +1,6 @@
 import { Button } from '../../components/ui/button';
 import { Bot as BotIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { activityOrder, sortSidebarAgents } from '../../../shared/sidebarOrder';
 import type { Bot } from '../../../shared/types';
 import { LiveAgentAvatar } from '../../components/LiveAgentAvatar';
@@ -11,7 +11,9 @@ import { PanelEmpty } from '../../components/PanelRow';
 import { cn } from '../../lib/cn';
 import { createStore, useApp } from '../../state/store';
 import { Conversation } from '../conversation';
-import { navigate, useQuery, useRoute, type Route } from '../../state/ui';
+import { relay } from '../../bridge';
+import { errorText } from '../conversation/errors';
+import { navigate, useKeptUnread, useQuery, useRoute, type Route } from '../../state/ui';
 import type { Feature } from '../types';
 import { AgentDetails } from './AgentDetails';
 import { NewAgent } from './NewAgent';
@@ -48,6 +50,12 @@ function AgentsPage({ route }: { route: Route }) {
 function AgentsContent({ route }: { route: Route }) {
   const agents = useApp(s => s.bots);
   const agent = agents.find(a => a.id === currentId(route, agents));
+  const keptUnread = useKeptUnread();
+  const [readError, setReadError] = useState('');
+  useEffect(() => {
+    setReadError('');
+    if (agent?.unread && keptUnread !== agent.id) void relay().markRead(agent.id).catch(e => setReadError(errorText(e)));
+  }, [agent?.id, agent?.unread, keptUnread]);
   if (!agent) return <Page title="Agents"><p className="text-muted-foreground">{route.id ? 'This agent isn’t in Relay any more.' : 'No agents yet.'}</p></Page>;
   const title = agent.label.trim() || agent.role?.title.trim();
   return (
@@ -57,6 +65,7 @@ function AgentsContent({ route }: { route: Route }) {
           <SheetTrigger asChild><Button variant="outline" size="default" type="button" className={cn(ghostButton, 'h-7.5')}>Details</Button></SheetTrigger>
         }
         subtitle={title}>
+        {readError && <p role="alert" className="px-6 text-sm text-danger">{readError}</p>}
         <Conversation agent={agent} />
       </Page>
       <AgentDetails agent={agent} />

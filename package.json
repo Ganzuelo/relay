@@ -25,6 +25,7 @@
     "test:capabilities": "node scripts/test-capabilities.mjs",
     "test:handoff-ui": "node scripts/test-handoff-ui.cjs",
     "test:notifications": "node scripts/test-notifications.mjs",
+    "test:notifications-next-ui": "node scripts/test-notifications-next-ui.mjs",
     "test:notifications-ui": "node scripts/test-notifications-ui.cjs",
     "test:chatgpt": "node scripts/test-openai-auth.mjs && node scripts/test-chatgpt-transport.mjs && node scripts/test-codex-isolation.mjs && node scripts/test-chatgpt-sessions.mjs",
     "test:tool-stacks": "node scripts/test-tool-stacks.mjs",

@@ -8,7 +8,7 @@ import { Badge } from '../../components/ui/badge';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../../components/ui/context-menu';
 import { taskTitle } from '../../state/tasks';
 import { useApp } from '../../state/store';
-import { navigate } from '../../state/ui';
+import { markAgentUnread, navigate } from '../../state/ui';
 import { errorText } from '../conversation/errors';
 
 export function AgentRow({ agent, active, pinned, onMenuOpenChange }: { agent: Bot; active: boolean; pinned: boolean; onMenuOpenChange(open: boolean): void }) {
@@ -40,6 +40,7 @@ export function AgentRow({ agent, active, pinned, onMenuOpenChange }: { agent: B
             </span>
             <span className="mt-0.5 block truncate text-xs font-normal text-muted-foreground">{task ? taskTitle(task) : 'No task yet'}</span>
           </span>
+          {agent.unread && <><span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" /><span className="sr-only">Unread</span></>}
           {pinned && <><Pin aria-hidden className="size-3 shrink-0 text-muted-foreground" /><span className="sr-only">Pinned</span></>}
         </PanelRow>
       </ContextMenuTrigger>
@@ -49,6 +50,9 @@ export function AgentRow({ agent, active, pinned, onMenuOpenChange }: { agent: B
           {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}{pinned ? 'Unpin' : 'Pin'}
         </ContextMenuItem>
         {!isPrimary && <ContextMenuItem disabled={pending} onSelect={() => void run(() => relay().setPrimaryAgent(agent.id))}><Star aria-hidden />Make primary agent</ContextMenuItem>}
+        <ContextMenuItem disabled={pending} onSelect={() => void run(() => agent.unread ? relay().markRead(agent.id) : markAgentUnread(agent.id))}>
+          {agent.unread ? 'Mark as read' : 'Mark as unread'}
+        </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => navigate({ feature: 'agents', id: agent.id, sub: 'settings' })}><Pencil aria-hidden />Edit agent</ContextMenuItem>
         <ContextMenuItem disabled={busy || pending} onSelect={() => void run(async () => { await relay().startTask(agent.id, false); open(); })}><Plus aria-hidden />New task</ContextMenuItem>
