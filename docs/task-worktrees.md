@@ -26,8 +26,8 @@ Changing a task's project or switching it back to the shared checkout requires m
 
 - `src/main/projects.ts`: `prepare` (creation and re-validation, pre-existing), `worktreeChanges`, `mergeWorktree`, `removeWorktree`.
 - `src/main/coordinator.ts`: `setTaskProject(…, mode)`, `prepareTaskWorktree` at run start, `workingFolder`/`writableFolders`/`chosenFolder`, merge/discard/review IPC, continuation and handoff transfer, folder instructions.
-- `src/renderer/components/ChatView.tsx`: composer menu choices, chip, `WorktreeDialog`.
-- Tests: `npm run test:worktree` (real Git repository, real coordinator and Claude adapter callback; hidden-Electron ChatView with mocked IPC).
+- The former composer worktree choices, chip and `WorktreeDialog` are available in git history at `a3fe88d`; those controls have not been ported to `src/app`.
+- Tests: `npm run test:worktree` (real Git repository, real coordinator and Claude adapter callback).
 
 ## Limits
 

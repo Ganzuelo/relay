@@ -31,7 +31,7 @@ Use **Revoke trust** in Folder access. Revocation requests cancellation of affec
 - `src/main/coordinator.ts`: task/ticket binding, sender ceiling intersection, live writable/read authority and cancellation.
 - `src/main/main.ts`, `src/preload/preload.ts`, `src/shared/types.ts`: renderer-only consent/revoke IPC; no agent tool can mint consent.
 - `src/main/adapters/claude-code.ts`, `src/main/adapters/types.ts`: live callback at canUseTool; no additionalDirectories or auto-approve setting.
-- `src/renderer/components/ProjectFolderAccess.tsx`, `Projects.tsx`: validated status and accessible controls.
+- `src/app/features/projects/ProjectSettings.tsx`: folder-access status and trust/revoke controls.
 
 The Codex adapter already uses native filesystem reads rather than separate Read/Glob/Grep callbacks. Its Standard shell commands continue to ask; this feature does not classify shell commands as reads or loosen its sandbox/approval settings. Its file-change approval checks receive the same live writable folders and canonical containment. API-backed chat adapters gain no new native filesystem execution.
 

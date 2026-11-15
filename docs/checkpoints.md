@@ -26,6 +26,6 @@ The shadow repository for a folder is `%APPDATA%\Relay\relay\checkpoints\<sha1 o
 
 - `src/main/checkpoints.ts`: `CheckpointService` (`snapshot`, `list`, `restore`, `restoreFile`, cap enforcement).
 - `src/main/coordinator.ts`: `snapshotTaskCheckpoint` before each run (after worktree preparation), `listTaskCheckpoints`, `restoreTaskCheckpoint` (refused while the agent runs).
-- `src/renderer/components/ChatView.tsx`: **Checkpoints** button and `CheckpointsDialog`.
-- Tests: `npm run test:checkpoints` (real Git: untouched real history, rollback and its undo, per-file and folder restore, count and size caps, parallel snapshots, a hostile global Git config, coordinator wiring) and the hidden-Electron ChatView test in `npm run test:worktree`.
+- The former **Checkpoints** button and `CheckpointsDialog` are available in git history at `a3fe88d`; that UI has not been ported to `src/app`.
+- Tests: `npm run test:checkpoints` (real Git: untouched real history, rollback and its undo, per-file and folder restore, count and size caps, parallel snapshots, a hostile global Git config, coordinator wiring).
 - Per-file restore (`restoreFile`) exists in the service but isn't exposed in the UI or to agents yet.

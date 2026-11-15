@@ -4,7 +4,7 @@ Implemented 2026-10-13 from the shipped Grok Bot 0.70.2 renderer, with Relay's o
 
 ## Use
 
-Open an agent's header, then **Routines**. Ask the agent in chat to set up a recurring task, or use **+** to create it directly. Calendar schedules use a time zone; the editor has daily, weekday and Monday presets and a custom five-field cron expression. Intervals, one-time reminders and local webhooks are supported too.
+Open **Routines** in the sidebar. Ask the agent in chat to set up a recurring task, or use **+** to create it directly. Calendar schedules use a time zone; the editor has daily, weekday and Monday presets and a custom five-field cron expression. Intervals, one-time reminders and local webhooks are supported too.
 
 Agents create and edit routines with `list_routines` and `manage_routine`. Each change proposed through chat requires the existing Allow/Decline approval card. An agent can only manage its own routines. Direct editor actions are the user's authorization. These tools work in Claude Code, Codex, subscription chats and API-key chats with function-calling models. All supported runtimes can execute a saved routine.
 
@@ -40,8 +40,8 @@ Grok's exact scheduler, cron semantics, session policy, inactivity threshold and
 - `src/main/coordinator.ts`: ordinary agent execution and approval integration.
 - `src/main/mcp.ts`, `src/main/adapters/types.ts`: agent tools and runtime allowlist.
 - `src/main/main.ts`, `src/preload/preload.ts`: lifecycle and renderer IPC.
-- `src/renderer/components/Routines.tsx`: list/detail/editor and composer seeding.
-- `src/shared/types.ts`, `src/main/store.ts`, `src/renderer/lib/useAppState.ts`: persisted model, migration and live events.
+- `src/app/features/routines/index.tsx`: list/detail/editor and composer seeding.
+- `src/shared/types.ts`, `src/main/store.ts`, `src/app/state/store.ts`: persisted model, migration and live events.
 
 ## Verification
 

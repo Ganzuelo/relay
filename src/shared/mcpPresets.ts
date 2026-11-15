@@ -9,7 +9,7 @@ export interface McpPreset {
   id: string;
   name: string;
   description: string;
-  /** Monogram tile, shown only if the renderer has no bundled logo for this preset (src/renderer/assets/connectors). */
+  /** Monogram tile, shown only if the renderer has no bundled logo for this preset (src/app/assets/connectors). */
   mark: { text: string; bg: string; fg: string };
   transport: 'http' | 'stdio';
   url?: string;

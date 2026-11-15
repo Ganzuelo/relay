@@ -1,6 +1,5 @@
 import { Button } from '../../components/ui/button';
-// A small markdown renderer for agent replies. Elements only, never innerHTML. The parsing follows the old
-// renderer's (src/renderer/lib/markdown.tsx), which could not be reused: it brings the old icons, api() and CSS.
+// A small markdown renderer for agent replies. Elements only, never innerHTML.
 // Not supported yet: inline images (shown as links) and tables.
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';

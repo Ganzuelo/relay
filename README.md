@@ -50,10 +50,9 @@ On first launch Relay walks you through creating your first agent and connecting
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Vite dev server + Electron with hot reload for the UI (the new renderer in `src/app`) |
+| `npm run dev` | Vite dev server + Electron with hot reload for the UI (`src/app`) |
 | `npm start` | Launch the development app with hot reload (same as `npm run dev`) |
-| `npm run dev:legacy` | Same dev loop with the old renderer in `src/renderer` (also `RELAY_RENDERER=legacy`) |
-| `npm run build` | Bundle the main process (esbuild) and both renderers (Vite) into `dist/` |
+| `npm run build` | Bundle the main process (esbuild) and renderer (Vite) into `dist/` |
 | `npm run typecheck` | TypeScript check |
 | `npm run icons` | Regenerate `assets/icon.png` and `assets/icon.ico` from `assets/icon.svg` |
 
@@ -67,26 +66,24 @@ Tests run offline against fake model transports and local fixtures. They make no
 | --- | --- |
 | Agents and @mentions | `npm run test:agents` |
 | Memory | `npm run test:memory` |
-| Roles | `npm run test:roles`, `npm run test:roles-ui` |
-| Task sessions | `npm run test:sessions`, `npm run test:sessions-ui` |
+| Roles | `npm run test:roles` |
+| Task sessions | `npm run test:sessions` |
 | Relay ChatGPT connections and isolation | `npm run test:chatgpt` |
-| Extensions (MCP) | `npm run test:mcp`, `npm run test:mcp-oauth`, `npm run test:mcp-ui` |
-| Model selection | `npm run test:models`, `npm run test:models-ui` |
-| Routines | `npm run test:routines`, `npm run test:routines-ui` |
-| Message queue | `npm run test:queue`, `npm run test:queue-ui` |
-| Attachments | `npm run test:attachments`, `npm run test:attachments-ui` |
+| Extensions (MCP) | `npm run test:mcp`, `npm run test:mcp-oauth`, `npm run test:plugins-ui` |
+| Model selection | `npm run test:models` |
+| Routines | `npm run test:routines`, `npm run test:routines-next-ui` |
+| Message queue | `npm run test:queue` |
+| Attachments | `npm run test:attachments` |
 | Slash commands | `npm run test:commands` |
-| Notifications | `npm run test:notifications`, `npm run test:notifications-ui` |
+| Notifications | `npm run test:notifications` |
 | Tool activity | `npm run test:tool-stacks` |
 | Interactive answers (streaming) | `npm run test:intelligent-ui` |
-| Appearance | `npm run test:appearance-ui` |
 | Projects and worktrees | `npm run test:projects` |
-| Remote (SSH) projects | `npm run test:ssh`, `npm run test:ssh-ui` |
-| Repository and deployment integrations | `npm run test:deployments`, `npm run test:project-integrations-ui` |
-| Tickets | `npm run test:tickets`, `npm run test:tickets-ui` |
+| Remote (SSH) projects | `npm run test:ssh`, `npm run test:remote-ui` |
+| Repository and deployment integrations | `npm run test:deployments` |
+| Tickets | `npm run test:tickets`, `npm run test:project-modules-ui` |
 | Guided agent setup | `npm run test:setup` |
 | File paths and mapped network drives | `npm run test:paths` |
-| Avatar motion | `npm run test:motion` |
 
 UI tests launch an isolated Electron profile on a local debug port and save screenshots to `scratch/captures/`.
 
@@ -110,7 +107,7 @@ src/main/        Electron main process
   routines.ts      schedules and webhooks
   store.ts         JSON state and encrypted secrets
 src/preload/     the typed window.relay bridge
-src/renderer/    React UI (components, styles, lib)
+src/app/         React UI (features, components, assets, styles)
 src/shared/      types and logic shared by main and renderer
 scripts/         build, dev and test scripts
 docs/            feature notes and specs

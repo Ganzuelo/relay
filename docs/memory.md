@@ -9,7 +9,7 @@ Durable facts that agents save and recall across chats, tasks and runtimes. The 
 | Store (SQLite via built-in `node:sqlite`, FTS5 `porter unicode61`) | `src/main/memory.ts` |
 | Agent tools on Relay's MCP server | `src/main/mcp.ts` (`MemoryToolHost`) |
 | Rules, turn-start context, cards, undo, user actions | `src/main/coordinator.ts` ("Relay Memory" section) |
-| Chat card + Settings > Memory | `src/renderer/components/Memory.tsx`, styles under "Relay Memory" in `app.css` |
+| Chat card + Settings > Memory | `src/app/features/conversation/log.ts`, `src/app/features/settings/Memory.tsx` |
 | Tests | `npm run test:memory` (`scripts/test-memory.mjs`) |
 
 Data: `%APPDATA%\Relay\relay\memory.db` (separate from state.json). `Settings.memory` (default on) and `AppState.memoryCount`.

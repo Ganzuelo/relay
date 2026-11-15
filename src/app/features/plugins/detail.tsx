@@ -1,6 +1,5 @@
 // One plugin's page: guided setup for a suggested service, or the custom connection form, plus live status,
-// the tool list and per-agent access. Behaviour follows the old renderer's McpConnections (PresetSetup,
-// CustomServer, ConnectionAccess, OAuthControls); credentials are never shown back, blank keeps saved ones.
+// the tool list and per-agent access. Credentials are never shown back; blank keeps saved ones.
 import { useState, type ReactNode } from 'react';
 import { ArrowUpRight, Lock, Plug, Server, Terminal, Trash2 } from 'lucide-react';
 import type { McpConnection, McpConnectionInput, McpCredentials } from '../../../shared/types';
@@ -20,14 +19,14 @@ import { hasRelayTools, isBusy, useConnections } from '../agents/runtime';
 import { SshServerFields, type SshServer } from '../projects/ssh';
 import { PluginBreadcrumb } from './PluginBreadcrumb';
 
-const logos = import.meta.glob('../../../renderer/assets/connectors/*.{svg,png}', { query: '?url', import: 'default', eager: true }) as Record<string, string>;
+const logos = import.meta.glob('../../assets/connectors/*.{svg,png}', { query: '?url', import: 'default', eager: true }) as Record<string, string>;
 const FULL_BLEED = new Set(['context7', 'intercom', 'stripe', 'zapier']);
 
 export const presetFor = (id: string | null | undefined) => MCP_PRESETS.find(p => p.id === id);
 
 /** The service's bundled logo, or a monogram tile in the preset's colours when there's no logo file. */
 export function PresetMark({ preset, name, size = 40 }: { preset?: McpPreset; name?: string; size?: number }) {
-  const url = preset ? logos[`../../../renderer/assets/connectors/${preset.id}.svg`] ?? logos[`../../../renderer/assets/connectors/${preset.id}.png`] : undefined;
+  const url = preset ? logos[`../../assets/connectors/${preset.id}.svg`] ?? logos[`../../assets/connectors/${preset.id}.png`] : undefined;
   if (preset && url) {
     const full = FULL_BLEED.has(preset.id);
     return <span aria-hidden className="grid shrink-0 place-items-center overflow-hidden rounded-md bg-muted dark:bg-white" style={{ width: size, height: size, padding: full ? 0 : size * 0.18 }}><img src={url} alt="" draggable={false} className="max-h-full max-w-full" /></span>;
@@ -211,7 +210,14 @@ function PluginInformation({ preset, connection }: { preset?: McpPreset; connect
         <dt className="text-muted-foreground">Website</dt>
         <dd><a className="break-all underline underline-offset-4 hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring" href={info.developer.url} target="_blank" rel="noreferrer">{new URL(info.developer.url).hostname.replace(/^www\./, '')}</a></dd>
         {preset && <><dt className="text-muted-foreground">Documentation</dt><dd><a className="underline underline-offset-4 hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring" href={preset.docsUrl} target="_blank" rel="noreferrer">Service documentation</a></dd></>}
+        {info.developer.privacyUrl && <><dt className="text-muted-foreground">Privacy policy</dt><dd><a className="underline underline-offset-4 hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring" href={info.developer.privacyUrl} target="_blank" rel="noreferrer">Privacy policy</a></dd></>}
       </dl> : <p className="text-[13px] text-muted-foreground">Developer information has not been supplied for this custom connection.</p>}
+    </section>
+    <section aria-label="Third-party service" className="flex flex-col gap-2.5">
+      <h3 className="text-sm font-semibold">Third-party service</h3>
+      <p className="text-[13px] text-muted-foreground">{info && preset
+        ? `${preset.name} is run by ${info.developer.name}, not by Relay. What your agents send to it is handled under ${info.developer.name}'s terms and privacy policy. Relay does not review or control what the service does with it.`
+        : 'This connection goes to a server you added. Relay does not run it or review it. What your agents send to it is handled by whoever operates that server.'}</p>
     </section>
   </div>;
 }

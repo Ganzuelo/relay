@@ -1,6 +1,6 @@
 # Connector logos
 
-Brand logos for the suggested connectors in `src/shared/mcpPresets.ts`, one SVG per preset id. They are shown in Settings › Connectors (`PresetMark` in `src/renderer/components/McpConnections.tsx`, loaded by `src/renderer/lib/connectorLogos.ts`). Each logo is a trademark of its owner and is used only to identify that service; Relay claims no affiliation or endorsement.
+Brand logos for the suggested connectors in `src/shared/mcpPresets.ts`, one SVG per preset id. They are shown in Plugins (`PresetMark` in `src/app/features/plugins/detail.tsx`, loaded with `import.meta.glob`). Each logo is a trademark of its owner and is used only to identify that service; Relay claims no affiliation or endorsement.
 
 Bundled locally; nothing is fetched at runtime. Rendered through `<img>`, so SVG script and external loads can't run. Checked when added (2026-10-14): only shape, gradient and clip elements; no script, event handlers, `<image>`, `<foreignObject>`, `<style>`, external `href` or `url()` references.
 
@@ -30,7 +30,7 @@ Custom connectors (no preset) show a generic cube. A preset without a file here 
 
 ## Catalog additions — November 14, 2026
 
-All 28 built-in presets have a bundled app icon. Both renderers resolve SVG and PNG assets. Custom connections keep the generic plugin icon because Relay has no verified brand identity for an arbitrary server.
+All 28 built-in presets have a bundled app icon. The renderer resolves SVG and PNG assets. Custom connections keep the generic plugin icon because Relay has no verified brand identity for an arbitrary server.
 
 | File | Source | Changes |
 | --- | --- | --- |

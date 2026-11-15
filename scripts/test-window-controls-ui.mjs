@@ -91,7 +91,7 @@ win.close();await wait(()=>win.isDestroyed(),'window closes');save(true);app.exi
 `);
   const runner=path.join(dir,'runner.cjs');
   await bundle({entryPoints:[runnerSource],outfile:runner,bundle:true,platform:'node',format:'cjs',external:['electron'],logLevel:'error'});
-  const env={...process.env,RELAY_RENDERER:'next'};delete env.ELECTRON_RUN_AS_NODE;
+  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
   await new Promise((resolve,reject)=>{
     const child=spawn(electron,[runner,'--no-sandbox'],{stdio:'inherit',env});
     const timeout=setTimeout(()=>{child.kill();reject(Error('Window controls test timed out'))},45000);

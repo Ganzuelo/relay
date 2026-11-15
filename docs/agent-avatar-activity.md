@@ -46,7 +46,7 @@ UI can reliably handle that separate case.
 
 ## Preview and verification
 
-Run `npx vite --config vite.app.config.ts`, then open
+Run `npx vite --config vite.config.ts`, then open
 `http://127.0.0.1:5198/dev/avatar-preview.html`. It shows the same component at
 40 px and 128 px, all four activity states plus attention/error, with a theme
 switch and no simulated lifecycle timers.

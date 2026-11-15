@@ -2,8 +2,7 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'vite';
 
-// The new renderer (src/app) is the default; RELAY_RENDERER=legacy serves the old one (src/renderer).
-const server = await createServer({ configFile: process.env.RELAY_RENDERER === 'legacy' ? 'vite.config.ts' : 'vite.app.config.ts' });
+const server = await createServer({ configFile: 'vite.config.ts' });
 await server.listen();
 const url = server.resolvedUrls.local[0];
 

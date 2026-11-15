@@ -242,8 +242,6 @@ try {
   assert.equal(boundedHistory([{ ...internalRow, role: 'user' }], 100000).history.length, 0);
   assert.equal(recentExcerpts([{ ...internalRow, role: 'user' }], 'Rusty'), '');
 
-  // Pass a production-derived fixture to the real ChatView renderer test.
-  fs.writeFileSync(path.join(root, 'work-lifecycle-render-fixture.json'), JSON.stringify(snapshot));
   for (const saved of [snapshot, legacy]) {
     const before = JSON.stringify(saved);
     for (const id of [worker.id, boss.id]) {
@@ -259,15 +257,6 @@ try {
     assert.equal(JSON.stringify(saved), before, 'private placement preserves diagnostic storage');
   }
   console.log('ok - primary placement excludes new and saved lifecycle records; private history, authored messages and approvals survive');
-  const visual = structuredClone(snapshot);
-  for (const bot of visual.bots) bot.status = 'idle';
-  visual.messages[worker.id].push({ id: 'authored-complete-lookalike', botId: worker.id, sessionId: session.id, role: 'assistant',
-    text: 'Rusty: Lifecycle status fix \u2014 complete. Accepted after review', createdAt: Date.now() });
-  for (const id of [worker.id, boss.id]) visual.messages[id].push(...messages(id).filter(m => m.workLifecycle && ['review', 'complete'].includes(m.workLifecycle.state)));
-  visual.bots.find(b => b.id === worker.id).queue = [{ id: 'internal-queue-fixture', botId: worker.id, sessionId: session.id, configuration: session.configuration,
-    text: 'Relay supervision: INTERNAL QUEUE PAYLOAD task IDs acceptance evidence gaps coordinator instructions', mentions: [], createdAt: Date.now(),
-    supervision: { assignmentId: 'approval-cycles', revision: 10 } }];
-  fs.writeFileSync(path.join(root, 'supervision-render-fixture.json'), JSON.stringify(visual));
   console.log('PASS lifecycle coordinator, legacy projection, persistence and model-context regressions');
 } finally {
   c.closeMemory();

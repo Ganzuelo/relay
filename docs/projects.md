@@ -16,7 +16,7 @@ The dialog also takes the name, icon and color, an optional repository link, and
 
 The **Projects** section sits below the agents. Each row has a square tile (the project's icon in its color), the name and a subtitle that summarises live tasks ("No active tasks" when nothing is running, "Folder not found" in the error color when the folder is missing). The tile's dot is green while an agent works on a project task and amber when one needs approval. Rows with live tasks expand to list them; clicking a task opens that agent's chat.
 
-Pinned projects come first, then the rest by the latest activity of agents on their tasks. The right-click menu (or Shift+F10) has Pin/Unpin, Rename, Change icon…, Start task (starts a task for the primary agent; needs a trusted local folder and an agent), Open folder and Remove project…. Removing a project never touches the folder or Git. Code: `src/renderer/components/Projects.tsx`, `src/shared/projectActivity.ts`.
+Pinned projects come first, then the rest by the latest activity of agents on their tasks. The right-click menu (or Shift+F10) has Pin/Unpin, Rename, Change icon…, Start task (starts a task for the primary agent; needs a trusted local folder and an agent), Open folder and Remove project…. Removing a project never touches the folder or Git. Code: `src/app/features/projects/`, `src/shared/projectActivity.ts`.
 
 ## Project page
 
@@ -116,6 +116,6 @@ Project memory and connectors are deferred. Claims will describe logical work ow
 
 - `npm run test:projects`: disposable real Git repositories/worktrees, preservation of dirty/untracked files, checkout-hook suppression, concurrent setup, junction aliases, subfolders, branch/path validation, non-Git assignment, reuse after service restart, task configuration and persistence, module validation and defaults, docs folders and path guards. It does not invoke a vendor model or prove a runtime sandbox.
 - `npm run test:agents`: private ticket boards and ticket permissions through the real MCP tools.
-- `npm run test:project-execution`: writer claims (atomic overlap, parallel disjoint worktrees, waiting), Start task and composer binding, ticket claims, boundary rejection and restart reconciliation. `npm run test:project-mentions`: shared `@project` parsing/ranking; the composer menu and bind-on-send are covered in `test:worktree` (hidden Electron ChatView).
-- `npm run test:project-integrations-ui`: module UI and commit links. `npm run test:deployments`: deployment providers with injected responses.
-- `npm run test:ssh`, `npm run test:ssh-ui`: remote projects (isolated Electron profile for the UI test).
+- `npm run test:project-execution`: writer claims (atomic overlap, parallel disjoint worktrees, waiting), Start task and composer binding, ticket claims, boundary rejection and restart reconciliation. `npm run test:project-mentions`: shared `@project` parsing/ranking; the former composer menu and bind-on-send UI checks were removed with the legacy UI.
+- `npm run test:project-modules-ui`: project module UI. `npm run test:deployments`: deployment providers with injected responses.
+- `npm run test:ssh`, `npm run test:remote-ui`: remote projects (isolated Electron profile for the UI test).

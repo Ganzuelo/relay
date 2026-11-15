@@ -22,7 +22,7 @@ Read-only OAuth metadata discovery against Cloudflare, Neon, Tavily, and Todoist
 
 Google Gmail, Drive, Calendar, Docs, Sheets, and Slides are intentionally deferred. Their [official Workspace MCP setup](https://developers.google.com/workspace/guides/configure-mcp-servers) requires Developer Preview access and pre-registered OAuth client credentials, which Relay's current generic MCP sign-in does not accept. The Google Developer Docs and Maps presets use API keys; Firebase uses its own CLI sign-in.
 
-Logos ship locally with Relay. See `src/renderer/assets/connectors/SOURCES.md` for attribution.
+Logos ship locally with Relay. See `src/app/assets/connectors/SOURCES.md` for attribution.
 
 ## Plugin detail pages
 
