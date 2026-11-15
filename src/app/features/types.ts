@@ -12,8 +12,8 @@ export interface Feature {
   icon: LucideIcon;
   /** The list in the panel beside the rail: items or filters. Read the search box with useQuery(). Features without one show no panel. */
   Panel?: ComponentType;
-  /** The "+" in the panel header. */
-  create?: { label: string; route: Route };
+  /** The "+" in the panel header: goes to `route`, or calls `run` (to open a modal, for example). */
+  create?: { label: string; route?: Route; run?(): void };
   /** Renders every route whose `feature` is this id. */
   Page: ComponentType<{ route: Route }>;
 }

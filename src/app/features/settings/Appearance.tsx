@@ -2,7 +2,8 @@
 // The bridge has no list of installed fonts, so the font list is the old app's short fixed one plus a custom name.
 // The old accent setting is left out.
 import { useId, useState } from 'react';
-import { Card, textField } from '../../components/controls';
+import { Card } from '../../components/controls';
+import { SelectField } from '../../components/ui/select';
 import { useApp } from '../../state/store';
 import { Alert, ChoiceRow, Rows, SwitchRow, TextRow, saveSettings, useSaver } from './rows';
 
@@ -38,16 +39,12 @@ function Font() {
     <>
       <div className="flex flex-col gap-1.5 px-4 py-3.5">
         <label htmlFor={`${id}-font`} className="text-[13px] font-medium">App font</label>
-        <select id={`${id}-font`} className={textField} value={shown}
+        <SelectField id={`${id}-font`} value={shown}
           aria-describedby={[`${id}-hint`, error ? `${id}-error` : ''].filter(Boolean).join(' ')}
-          onChange={e => {
-            const value = e.target.value;
+          onValueChange={value => {
             setCustomChosen(value === CUSTOM);
             if (value !== CUSTOM) void run(value);
-          }}>
-          {FONTS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
-          <option value={CUSTOM}>Custom font…</option>
-        </select>
+          }} options={[...FONTS, { value: CUSTOM, label: 'Custom font…' }]} />
         <p id={`${id}-hint`} className="text-xs text-muted-foreground">Applies to the interface and conversations. Code keeps its monospace font.</p>
         <Alert id={`${id}-error`}>{error}</Alert>
       </div>

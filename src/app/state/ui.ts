@@ -4,14 +4,14 @@ import { createStore } from './store';
 /** `feature` names a registered feature; `id` is the item inside it (an agent, a project, a filter); `sub` a part of that item. */
 export interface Route { feature: string; id?: string; sub?: string }
 
-interface UiState { route: Route; back: Route[]; forward: Route[]; panelHidden: boolean; query: string }
+interface UiState { route: Route; back: Route[]; forward: Route[]; panelHidden: boolean; query: string; settingsSection: string | null }
 
 const STORAGE_KEY = 'relay.shell';
 function saved(): { panelHidden?: unknown } {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {}; } catch { return {}; }
 }
 
-const ui = createStore<UiState>({ route: { feature: 'agents' }, back: [], forward: [], panelHidden: saved().panelHidden === true, query: '' });
+const ui = createStore<UiState>({ route: { feature: 'agents' }, back: [], forward: [], panelHidden: saved().panelHidden === true, query: '', settingsSection: null });
 
 ui.subscribe(() => {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ panelHidden: ui.get().panelHidden })); } catch { /* The shell still works without storage. */ }
@@ -22,8 +22,13 @@ const same = (a: Route, b: Route) => a.feature === b.feature && a.id === b.id &&
 const queryFor = (s: UiState, next: Route) => (next.feature === s.route.feature ? s.query : '');
 
 export function navigate(route: Route) {
+  if (route.feature === 'settings') { openSettings(route.id); return; }
   ui.set(s => (same(s.route, route) ? s : { ...s, route, query: queryFor(s, route), back: [...s.back.slice(-49), s.route], forward: [] }));
 }
+/** Settings overlays the current workspace without entering navigation history. */
+export function openSettings(section = 'you') { ui.set(s => ({ ...s, settingsSection: section })); }
+export function closeSettings() { ui.set(s => ({ ...s, settingsSection: null })); }
+export const useSettingsSection = () => ui.use(s => s.settingsSection);
 export function goBack() {
   ui.set(s => {
     if (!s.back.length) return s;

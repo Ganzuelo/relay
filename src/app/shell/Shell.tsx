@@ -2,11 +2,14 @@ import { useEffect, useLayoutEffect } from 'react';
 import { APPEARANCE_STORAGE_KEY, resolveTheme } from '../../shared/launchTheme';
 import { isPreview } from '../bridge';
 import { TooltipProvider } from '../components/ui/tooltip';
+import { SidebarInset } from '../components/ui/sidebar';
 import { featureFor } from '../features';
+import { SettingsDialog } from '../features/settings';
 import { onSignal, useApp, useReady } from '../state/store';
 import { goBack, goForward, navigate, togglePanel, usePanelHidden, useRoute } from '../state/ui';
 import { Panel } from './Panel';
 import { Rail } from './Rail';
+import { WindowControls } from './WindowControls';
 
 /** Keeps <html data-theme> and the saved launch theme in step with Settings. */
 function useTheme() {
@@ -49,19 +52,21 @@ function Ready() {
   const { Page } = feature;
   return (
     <TooltipProvider>
-      <div className="flex h-full">
+      <div className="flex h-full bg-sidebar p-2">
         <Rail />
         {feature.Panel && !panelHidden && <Panel feature={feature} />}
-        <main className="relative min-w-0 flex-1">
+        <SidebarInset>
           <Page route={route} />
           {isPreview && <span className="pointer-events-none absolute bottom-3 right-3 rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">Browser preview · sample data</span>}
-        </main>
+        </SidebarInset>
       </div>
+      <SettingsDialog />
     </TooltipProvider>
   );
 }
 
 export function Shell() {
   // Until the first snapshot arrives the window shows its background color only.
-  return useReady() ? <Ready /> : <div className="drag h-full" />;
+  const ready = useReady();
+  return <><WindowControls />{ready ? <Ready /> : <div className="drag h-full" />}</>;
 }

@@ -1,8 +1,9 @@
+import { Button } from '../../components/ui/button';
 // How agents work together and what they may do on their own. Ported from the old General and Memory settings.
-// Memory shows the count and "Delete all" only: browsing, searching, editing and pinning memories was a page of its
-// own in the old app and isn't carried over here.
+// Memory shows the count and "Delete all" only; the full browser is the Memory section.
 import { useId, useRef, useState } from 'react';
 import { relay } from '../../bridge';
+import { Modal } from '../../components/Modal';
 import { Card, ghostButton } from '../../components/controls';
 import { AgentAvatar } from '../../components/identity';
 import { cn } from '../../lib/cn';
@@ -55,15 +56,18 @@ function Memory() {
       <Row title={count === 1 ? '1 saved memory' : `${count} saved memories`} hintId={`${id}-hint`}
         hint={count ? 'Deleting removes every saved memory, for every agent. It can’t be undone.' : 'When an agent learns something worth keeping, it’s counted here.'}
         error={error} errorId={`${id}-error`}
-        control={count > 0 && !confirming && <button ref={trigger} type="button" className={cn(ghostButton, 'h-7.5')} aria-describedby={`${id}-hint`} onClick={() => setConfirming(true)}>Delete all</button>}>
-        {confirming && count > 0 && (
-          <div role="group" aria-label="Delete all memories" className="flex flex-wrap items-center gap-2 text-[13px]">
-            <span className="mr-auto font-medium">Delete all {count} memories?</span>
-            <button type="button" className={cn(ghostButton, 'h-7.5')} autoFocus disabled={clearing} onClick={cancel}>Cancel</button>
-            <button type="button" className={cn(ghostButton, 'h-7.5 text-danger')} disabled={clearing} onClick={() => void clear()}>{clearing ? 'Deleting…' : 'Delete all'}</button>
-          </div>
-        )}
-      </Row>
+        control={count > 0 && <Button variant="outline" size="default" ref={trigger} type="button" className={cn(ghostButton, 'h-7.5')} aria-describedby={`${id}-hint`} onClick={() => setConfirming(true)}>Delete all</Button>} />
+      {confirming && count > 0 && (
+        <Modal title="Delete all memories?" onClose={cancel}
+          footer={<>
+            <span className="flex-1" />
+            <Button type="button" className={ghostButton} autoFocus disabled={clearing} onClick={cancel}>Cancel</Button>
+            <Button type="button" variant="destructive" disabled={clearing} onClick={() => void clear()}>{clearing ? 'Deleting…' : 'Delete all'}</Button>
+          </>}>
+          <p className="text-[13px] leading-normal">This removes every saved memory, for every agent. It can't be undone.</p>
+          {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
+        </Modal>
+      )}
     </>
   );
 }

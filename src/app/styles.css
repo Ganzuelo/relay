@@ -22,6 +22,7 @@
   --primary-foreground: oklch(0.985 0 0);
   --ring: oklch(0.708 0 0);
   --danger: oklch(0.577 0.245 27.325);
+  --danger-foreground: oklch(1 0 0);
   /* Status dots. The same four values in both themes, as in the mock. */
   --ok: #22c55e;
   --warn: #f59e0b;
@@ -47,6 +48,7 @@
   --primary-foreground: oklch(0.205 0 0);
   --ring: oklch(0.556 0 0);
   --danger: oklch(0.704 0.191 22.216);
+  --danger-foreground: oklch(1 0 0);
 }
 
 @theme inline {
@@ -65,6 +67,7 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
   --color-info: var(--info);
   --color-idle: var(--idle);
   --radius-sm: calc(var(--radius) - 4px);
@@ -98,3 +101,6 @@
 
 @utility drag { -webkit-app-region: drag; app-region: drag; }
 @utility no-drag { -webkit-app-region: no-drag; app-region: no-drag; }
+
+/* While the window bar is open (see WindowControls) the app sits below it instead of under it. */
+#root { padding-top: var(--window-bar-space, 0px); }

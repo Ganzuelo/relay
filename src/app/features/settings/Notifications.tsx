@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/button';
 // The notification chime and the system-wide quick capture shortcut. The shortcut uses the old app's recorder:
 // press the button, then the keys. It must include Ctrl (Command on a Mac) or Alt so it can't swallow ordinary typing.
 import { useId, useState, type KeyboardEvent } from 'react';
@@ -52,13 +53,13 @@ function CaptureShortcut() {
     <Row title="Quick capture shortcut" hintId={`${id}-hint`} error={error} errorId={`${id}-error`}
       hint={recording ? 'Press the new shortcut, or Escape to keep the current one.' : 'Works from any app: Relay comes forward so you can write a ticket.'}
       control={<>
-        {current && !recording && <button type="button" className={cn(ghostButton, 'h-7.5')} disabled={saving} onClick={() => void save('')}>Turn off</button>}
-        <button type="button" aria-label={`Quick capture shortcut: ${recording ? 'recording' : current ? shortcutLabel(current) : 'off'}. Press to change.`}
+        {current && !recording && <Button variant="outline" size="default" type="button" className={cn(ghostButton, 'h-7.5')} disabled={saving} onClick={() => void save('')}>Turn off</Button>}
+        <Button variant="outline" size="default" type="button" aria-label={`Quick capture shortcut: ${recording ? 'recording' : current ? shortcutLabel(current) : 'off'}. Press to change.`}
           aria-describedby={[`${id}-hint`, error ? `${id}-error` : ''].filter(Boolean).join(' ')}
           className={cn(ghostButton, 'h-7.5 min-w-24 font-mono', recording && 'border-ring bg-accent')}
           onClick={() => { setError(''); setRecording(true); }} onKeyDown={recording ? record : undefined} onBlur={() => setRecording(false)}>
           {recording ? 'Press keys…' : current ? shortcutLabel(current) : 'Off'}
-        </button>
+        </Button>
       </>} />
   );
 }
@@ -69,7 +70,7 @@ export function Notifications() {
     <Card>
       <Rows>
         <SwitchRow title="Play a sound" on={sound} hint="A short chime for agent pings and approval requests when Relay isn’t focused."
-          extra={<button type="button" className={cn(ghostButton, 'h-7.5')} onClick={playChime}>Preview</button>}
+          extra={<Button variant="outline" size="default" type="button" className={cn(ghostButton, 'h-7.5')} onClick={playChime}>Preview</Button>}
           onSave={async notificationSound => { await saveSettings({ notificationSound }); if (notificationSound) playChime(); }} />
         <CaptureShortcut />
       </Rows>

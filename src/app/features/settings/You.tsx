@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/button';
 // The user as agents and the rail see them. A photo is cropped and shrunk here and saved in settings as a data URL,
 // as the old app did, so it needs nothing from the main process. The old app had no way to pick the initials'
 // color, so neither does this; removing a photo keeps whatever color is saved.
@@ -62,10 +63,10 @@ function Photo() {
         <Alert id={`${id}-error`} className="mt-1">{error}</Alert>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <button ref={upload} type="button" className={ghostButton} disabled={busy} aria-describedby={`${id}-hint`} onClick={() => input.current?.click()}>
+        <Button variant="outline" size="default" ref={upload} type="button" className={ghostButton} disabled={busy} aria-describedby={`${id}-hint`} onClick={() => input.current?.click()}>
           {avatar?.image ? 'Change photo' : 'Upload photo'}
-        </button>
-        {avatar?.image && <button type="button" className={ghostButton} disabled={busy} onClick={() => void remove()}>Remove photo</button>}
+        </Button>
+        {avatar?.image && <Button variant="outline" size="default" type="button" className={ghostButton} disabled={busy} onClick={() => void remove()}>Remove photo</Button>}
       </div>
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden tabIndex={-1}
         onChange={e => { void pick(e.target.files?.[0]); e.target.value = ''; }} />

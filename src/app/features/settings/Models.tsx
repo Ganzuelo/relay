@@ -1,3 +1,6 @@
+import { Input } from '../../components/ui/input';
+import { Button } from '../../components/ui/button';
+import { SelectField } from '../../components/ui/select';
 // What can run agents: the two local runtimes with the account each signs in with, then the chat providers and their
 // API keys. Ported from the old Models settings (ConnectDialog), minus xAI and Muse (coming soon there), each
 // provider's default model and base URL, and the "You're using your ChatGPT plan" dialog (a line here instead).
@@ -57,7 +60,7 @@ function Installed({ runtime, steps }: { runtime: RuntimeAvailability; steps: Re
     <Row title={<Status ok={runtime.available}>{runtime.available ? 'Installed on this computer' : 'Not installed'}</Status>}
       hint={runtime.available ? runtime.version : runtime.detail || 'Relay didn’t find it on this computer.'} hintId={`${id}-hint`}
       error={error} errorId={`${id}-error`}
-      control={<button type="button" className={smallGhost} disabled={busy} aria-describedby={`${id}-hint`} onClick={() => void run(() => relay().detectRuntimes())}>{busy ? 'Checking…' : 'Check again'}</button>}>
+      control={<Button variant="outline" size="default" type="button" className={smallGhost} disabled={busy} aria-describedby={`${id}-hint`} onClick={() => void run(() => relay().detectRuntimes())}>{busy ? 'Checking…' : 'Check again'}</Button>}>
       {!runtime.available && <><p className="text-xs font-medium">Set up</p><Steps steps={steps} /></>}
     </Row>
   );
@@ -85,9 +88,9 @@ function Codex() {
   const locked = busy || !!a.pending;
 
   let main: ReactNode;
-  if (a.pending) main = <button type="button" className={smallGhost} onClick={() => void run(() => relay().cancelOpenAISignIn())}>Cancel sign-in</button>;
-  else if (a.signedIn && a.planEnabled) main = <button type="button" className={smallGhost} disabled={busy} onClick={() => void run(() => relay().signOutOpenAI())}>Disconnect Relay</button>;
-  else main = <button type="button" className={smallSolid} disabled={busy} onClick={() => void signIn()}>Continue with ChatGPT</button>;
+  if (a.pending) main = <Button variant="outline" size="default" type="button" className={smallGhost} onClick={() => void run(() => relay().cancelOpenAISignIn())}>Cancel sign-in</Button>;
+  else if (a.signedIn && a.planEnabled) main = <Button variant="outline" size="default" type="button" className={smallGhost} disabled={busy} onClick={() => void run(() => relay().signOutOpenAI())}>Disconnect Relay</Button>;
+  else main = <Button variant="default" size="default" type="button" className={smallSolid} disabled={busy} onClick={() => void signIn()}>Continue with ChatGPT</Button>;
 
   return (
     <Card title={RUNTIME_INFO.codex.title} action={<Badge>Local agent</Badge>}>
@@ -97,7 +100,7 @@ function Codex() {
         <Row title={<Status ok={!!a.planEnabled}>{chatgptState(a)}</Status>} hintId={`${id}-hint`} error={error} errorId={`${id}-error`}
           hint={a.detail || 'Eligible requests use your ChatGPT plan. API keys are billed separately and used only in API key mode.'}
           control={<>
-            {a.signedIn && !a.planEnabled && !a.pending && <button type="button" className={smallGhost} disabled={busy} onClick={() => void run(() => relay().signOutOpenAI())}>Disconnect Relay</button>}
+            {a.signedIn && !a.planEnabled && !a.pending && <Button variant="outline" size="default" type="button" className={smallGhost} disabled={busy} onClick={() => void run(() => relay().signOutOpenAI())}>Disconnect Relay</Button>}
             {main}
           </>}>
           {welcome && <p role="status" className="text-[13px]">You’re using your ChatGPT plan: eligible requests in Relay use it. You can manage Relay’s access in ChatGPT’s settings.</p>}
@@ -105,13 +108,12 @@ function Codex() {
             <div className="flex flex-wrap items-end gap-2">
               <div className="flex min-w-48 flex-1 flex-col gap-1.5">
                 <label htmlFor={`${id}-account`} className="text-xs font-medium">ChatGPT account</label>
-                <select id={`${id}-account`} className={textField} value={a.registrationId ?? ''} disabled={locked}
-                  onChange={e => void run(() => relay().selectOpenAIAccount(e.target.value))}>
-                  {!a.registrationId && <option value="">Choose an account</option>}
-                  {a.registrations.map(r => <option key={r.id} value={r.id}>{r.label}{r.signedIn ? '' : ' (disconnected)'}</option>)}
-                </select>
+                <SelectField id={`${id}-account`} value={a.registrationId ?? ''} disabled={locked}
+                  onValueChange={value => void run(() => relay().selectOpenAIAccount(value))}
+                  options={[...(!a.registrationId ? [{ value: '', label: 'Choose an account', disabled: true }] : []),
+                    ...a.registrations.map(r => ({ value: r.id, label: `${r.label}${r.signedIn ? '' : ' (disconnected)'}` }))]} />
               </div>
-              <button type="button" className={ghostButton} disabled={locked} onClick={() => void signIn(true)}>Add account</button>
+              <Button variant="outline" size="default" type="button" className={ghostButton} disabled={locked} onClick={() => void signIn(true)}>Add account</Button>
             </div>
           )}
         </Row>
@@ -136,7 +138,7 @@ function ClaudeCode() {
           hint={a.signedIn ? 'Shared with your Claude Code sign-in. Usage counts toward your Claude plan.'
             : runtime.available ? <>To sign in, run <code className="font-mono">claude</code> in a terminal, sign in with your Claude account, then check again.</>
             : a.detail || 'Sign-in runs through Claude Code. Install it first.'}
-          control={<button type="button" className={smallGhost} disabled={busy} aria-describedby={`${id}-hint`} onClick={() => void run(() => relay().refreshAccounts())}>{busy ? 'Checking…' : 'Check sign-in'}</button>} />
+          control={<Button variant="outline" size="default" type="button" className={smallGhost} disabled={busy} aria-describedby={`${id}-hint`} onClick={() => void run(() => relay().refreshAccounts())}>{busy ? 'Checking…' : 'Check sign-in'}</Button>} />
       </Rows>
     </Card>
   );
@@ -170,11 +172,11 @@ function KeyForm({ kind, replacing, onDone }: { kind: 'anthropic' | 'openai'; re
     <form noValidate className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); if (!saving) void submit(); }}>
       <label htmlFor={`${id}-key`} className="text-xs font-medium">{replacing ? `New ${title} API key` : `${title} API key`}</label>
       <div className="flex flex-wrap gap-2">
-        <input ref={input} id={`${id}-key`} type="password" autoComplete="off" spellCheck={false} placeholder="Paste API key" disabled={saving}
+        <Input ref={input} id={`${id}-key`} type="password" autoComplete="off" spellCheck={false} placeholder="Paste API key" disabled={saving}
           className={cn(textField, 'min-w-48 flex-1')} aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined}
           onInput={e => { setFilled(!!e.currentTarget.value.trim()); setError(''); }} />
-        <button type="submit" className={solidButton} disabled={saving || !filled}>{saving ? 'Saving…' : 'Save key'}</button>
-        {replacing && <button type="button" className={ghostButton} disabled={saving} onClick={onDone}>Cancel</button>}
+        <Button variant="default" size="default" type="submit" className={solidButton} disabled={saving || !filled}>{saving ? 'Saving…' : 'Save key'}</Button>
+        {replacing && <Button variant="outline" size="default" type="button" className={ghostButton} disabled={saving} onClick={onDone}>Cancel</Button>}
       </div>
       <Alert id={`${id}-error`}>{error}</Alert>
     </form>
@@ -215,17 +217,17 @@ function Provider({ kind }: { kind: 'anthropic' | 'openai' }) {
             : mode === 'apiKey' ? 'Needed in API key mode.' : 'Only used in API key mode.'}
           error={remove.error} errorId={`${id}-remove-error`}
           control={p.hasKey && !replacing && <>
-            <button type="button" className={smallGhost} disabled={remove.busy} onClick={() => setReplacing(true)}>Replace</button>
-            <button type="button" className={smallGhost} disabled={remove.busy} aria-label={`Remove the ${info.title} API key`}
-              onClick={() => void remove.run(() => relay().setProviderKey(kind, null))}>{remove.busy ? 'Removing…' : 'Remove'}</button>
+            <Button variant="outline" size="default" type="button" className={smallGhost} disabled={remove.busy} onClick={() => setReplacing(true)}>Replace</Button>
+            <Button variant="outline" size="default" type="button" className={smallGhost} disabled={remove.busy} aria-label={`Remove the ${info.title} API key`}
+              onClick={() => void remove.run(() => relay().setProviderKey(kind, null))}>{remove.busy ? 'Removing…' : 'Remove'}</Button>
           </>}>
           {(!p.hasKey || replacing) && <KeyForm kind={kind} replacing={p.hasKey} onDone={() => setReplacing(false)} />}
         </Row>
         {mode === 'apiKey' && (
           <Row title={<Status ok={p.status === 'ok'}>{PROVIDER_STATUS[p.status]}</Status>} hint={p.statusDetail} hintId={`${id}-test-hint`}
             error={test.error} errorId={`${id}-test-error`}
-            control={<button type="button" className={smallGhost} disabled={test.busy} aria-describedby={p.statusDetail ? `${id}-test-hint` : undefined}
-              onClick={() => void test.run(() => relay().testProvider(kind))}>{test.busy ? 'Testing…' : 'Test connection'}</button>} />
+            control={<Button variant="outline" size="default" type="button" className={smallGhost} disabled={test.busy} aria-describedby={p.statusDetail ? `${id}-test-hint` : undefined}
+              onClick={() => void test.run(() => relay().testProvider(kind))}>{test.busy ? 'Testing…' : 'Test connection'}</Button>} />
         )}
       </Rows>
     </Card>
@@ -235,7 +237,7 @@ function Provider({ kind }: { kind: 'anthropic' | 'openai' }) {
 export function Models() {
   return (
     <>
-      <p className="text-[13px] text-muted-foreground">
+      <p className="max-w-prose text-[13px] text-muted-foreground">
         Agents run on this computer with Codex or Claude Code, or chat through Claude or OpenAI. Agents ask you before running commands or editing files.
       </p>
       <Codex />

@@ -1,3 +1,4 @@
+import { Input } from '../../components/ui/input';
 // The building blocks of every settings section. Each control shows the stored value (read with useApp by the
 // caller), so a change made elsewhere shows up; while a save is in flight it shows the value being saved, and a
 // failed save drops back to the stored value with the reason underneath.
@@ -8,6 +9,7 @@ import { Switch, textField } from '../../components/controls';
 import { cn } from '../../lib/cn';
 import { errorText } from '../conversation/errors';
 import { choiceRow, legend } from '../agents/fields';
+import { RadioChoice, RadioGroup } from '../../components/ui/radio-group';
 
 export const saveSettings = (patch: Partial<Settings>) => relay().updateSettings(patch);
 
@@ -34,6 +36,16 @@ export function Alert({ id, children, className }: { id?: string; children?: str
   return children ? <p id={id} role="alert" className={cn('text-[13px] text-danger', className)}>{children}</p> : null;
 }
 
+/** A section's page heading with an action on its right, for sections that set `ownHeading`. */
+export function SectionHeading({ title, action }: { title: string; action?: ReactNode }) {
+  return (
+    <div className="mb-2 flex items-center justify-between gap-4">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      {action}
+    </div>
+  );
+}
+
 /** Rows inside a Card, divided by rules. */
 export function Rows({ children }: { children: ReactNode }) {
   return <div className="divide-y">{children}</div>;
@@ -48,7 +60,7 @@ export function Row({ title, hint, hintId, control, error, errorId, children }: 
       <div className="flex items-center gap-4">
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium">{title}</div>
-          {hint && <p id={hintId} className="mt-0.5 text-xs leading-normal text-muted-foreground">{hint}</p>}
+          {hint && <p id={hintId} className="mt-0.5 max-w-prose text-xs leading-normal text-muted-foreground">{hint}</p>}
         </div>
         {control && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{control}</div>}
       </div>
@@ -71,7 +83,7 @@ export function SwitchRow({ title, hint, on, extra, onSave }: { title: string; h
 
 export interface Choice<T extends string> { value: T; label: string; hint?: string; leading?: ReactNode }
 
-/** Real radio inputs that save on change. `columns` lays short choices side by side. */
+/** Shadcn radio choices that save on change. `columns` lays short choices side by side. */
 export function ChoiceRow<T extends string>({ title, hint, value, choices, columns, onSave }: {
   title: string; hint?: ReactNode; value: T | undefined; choices: Choice<T>[]; columns?: boolean; onSave(next: T): Promise<unknown>;
 }) {
@@ -82,20 +94,18 @@ export function ChoiceRow<T extends string>({ title, hint, value, choices, colum
     <div className="px-4 py-3.5">
       <fieldset aria-describedby={[hint ? `${id}-hint` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined}>
         <legend className={cn(legend, 'mb-0')}>{title}</legend>
-        {hint && <p id={`${id}-hint`} className="mt-0.5 text-xs leading-normal text-muted-foreground">{hint}</p>}
-        <div className={cn('mt-2.5 gap-1.5', columns ? 'grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))]' : 'flex flex-col')}>
+        {hint && <p id={`${id}-hint`} className="mt-0.5 max-w-prose text-xs leading-normal text-muted-foreground">{hint}</p>}
+        <RadioGroup aria-label={title} value={shown ?? ''} onValueChange={next => void run(next as T)} className={cn('mt-2.5 gap-1.5', columns ? 'grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))]' : 'flex flex-col')}>
           {choices.map(c => (
-            <label key={c.value} className={cn(choiceRow, 'items-center')}>
-              <input type="radio" name={`${id}-choice`} value={c.value} checked={shown === c.value} className="sr-only"
-                onChange={() => void run(c.value)} />
+            <RadioChoice key={c.value} value={c.value} className={cn(choiceRow, 'items-center')}>
               {c.leading}
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium">{c.label}</span>
                 {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
               </span>
-            </label>
+            </RadioChoice>
           ))}
-        </div>
+        </RadioGroup>
       </fieldset>
       <Alert id={`${id}-error`} className="mt-2">{error}</Alert>
     </div>
@@ -132,7 +142,7 @@ export function TextRow({ title, hint, value, placeholder, maxLength, validate, 
   return (
     <div className="flex flex-col gap-1.5 px-4 py-3.5">
       <label htmlFor={`${id}-input`} className="text-[13px] font-medium">{title}</label>
-      <input id={`${id}-input`} className={textField} value={draft ?? value} placeholder={placeholder} maxLength={maxLength} readOnly={saving}
+      <Input id={`${id}-input`} className={textField} value={draft ?? value} placeholder={placeholder} maxLength={maxLength} readOnly={saving}
         autoComplete="off" spellCheck={false} aria-invalid={!!error} aria-describedby={described}
         onChange={e => { setDraft(e.target.value); setError(''); }}
         onBlur={() => void commit()}
@@ -140,7 +150,7 @@ export function TextRow({ title, hint, value, placeholder, maxLength, validate, 
           if (e.key === 'Enter') e.currentTarget.blur();
           if (e.key === 'Escape') { cancelled.current = true; e.currentTarget.blur(); }
         }} />
-      {hint && <p id={`${id}-hint`} className="text-xs leading-normal text-muted-foreground">{hint}</p>}
+      {hint && <p id={`${id}-hint`} className="max-w-prose text-xs leading-normal text-muted-foreground">{hint}</p>}
       <Alert id={`${id}-error`}>{error}</Alert>
     </div>
   );

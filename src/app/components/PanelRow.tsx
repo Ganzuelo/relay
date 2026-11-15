@@ -1,13 +1,14 @@
-import type { ReactNode } from 'react';
+import { Button } from './ui/button';
+import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '../lib/cn';
 
 /** One clickable row in the panel beside the rail. */
-export function PanelRow({ active, onClick, className, children }: { active?: boolean; onClick(): void; className?: string; children: ReactNode }) {
+export function PanelRow({ active, onClick, className, children, ...props }: Omit<ComponentProps<typeof Button>, 'onClick' | 'children'> & { active?: boolean; onClick(): void; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} aria-current={active ? 'page' : undefined}
+    <Button {...props} variant="ghost" size="default" type="button" onClick={onClick} aria-current={active ? 'page' : undefined}
       className={cn('flex min-h-11 w-full shrink-0 items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-left text-[13px] hover:bg-accent', active && 'bg-accent font-medium', className)}>
       {children}
-    </button>
+    </Button>
   );
 }
 
