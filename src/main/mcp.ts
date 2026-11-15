@@ -3,6 +3,8 @@
 // also how Relay knows which agent is calling.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ConnectionService } from './connections';
@@ -465,6 +467,21 @@ export class RelayMcp {
     let token = [...this.tokens].find(([, id]) => id === agentId)?.[0];
     if (!token) { token = randomBytes(24).toString('hex'); this.tokens.set(token, agentId); }
     return `http://127.0.0.1:${this.port}/mcp/${token}`;
+  }
+
+  async connectLocal(agentId: string): Promise<Client> {
+    if (!this.host.agentName(agentId)) throw new Error('This Relay agent is no longer available.');
+    const server = buildServer(this.host, agentId, this.connections, this.ui, this.agents, this.memory, this.setup);
+    const [caller, handler] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'relay-api-agent', version: '0.1.0' });
+    try {
+      await server.connect(handler);
+      await client.connect(caller);
+      return client;
+    } catch (error) {
+      await server.close();
+      throw error;
+    }
   }
 
   async close() { await new Promise<void>(resolve => { if (!this.server) resolve(); else { this.server.close(() => resolve()); this.server.closeAllConnections(); } }); }

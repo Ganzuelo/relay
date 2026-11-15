@@ -42,7 +42,7 @@ Grok-derived files and comments must be replaced before the repo could ever go p
 
 ### Agents and handoffs
 - [ ] Worktrees for parallel edits in handoffs (spec §3 in [requirements-agents-skills.md](requirements-agents-skills.md)); depends on project execution.
-- [ ] Relay's own tool loop for API-key agents, so they get skills, handoffs, memory tools and routines.
+- [x] 2026-11-15: Relay's tool loop for API-key agents supports skills, handoffs, memory and routines across Anthropic Messages, OpenAI-compatible Responses and Chat Completions. See [Agents and skills](requirements-agents-skills.md) and `npm run test:api-tools`.
 - [ ] Proactive check-ins for the primary agent (routines are built; see [routines.md](routines.md)).
 
 ### ChatGPT ([chatgpt-subscription-isolation-plan.md](chatgpt-subscription-isolation-plan.md))

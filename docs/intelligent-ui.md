@@ -66,4 +66,4 @@ A live test asked for a day plan and a forecast and got a markdown table and bul
 
 ## Not built yet
 
-Rendering UI returned by external MCP services (MCP Apps); API-key agents (no tool loop yet).
+Rendering UI returned by external MCP services (MCP Apps) and interactive UI tools for API-key agents.

@@ -111,7 +111,7 @@ This table reflects the Relay-owned MCP delivery decision above and replaces the
 | --- | --- |
 | Claude Code / Claude account | Short skill index in instructions; Relay HTTP MCP attached through the Agent SDK |
 | Codex / ChatGPT account | Short skill index in instructions; Relay HTTP MCP configured per thread |
-| API-key agents | Tool loop deferred; role instructions work, skill MCP tools do not yet |
+| API-key agents | Role instructions and Relay skill tools through provider function calling |
 
 ### 1.8 Safety
 - Skills are instructions plus optional scripts; treat third-party ones like code.
@@ -135,7 +135,7 @@ This table reflects the Relay-owned MCP delivery decision above and replaces the
 - Role changes create a continuation with the saved checkpoint and recent excerpts; the original task transcript stays available, and use the existing 1.5-second scout debounce. Changed agent instructions also trigger scouting. Stale results from a previous role are discarded; an already-running vendor call is not cancelled.
 - Configuration changes are blocked during an active agent run. Switching roles resets suggestions. Removing a role retains manual skills/instructions and the runtime/model but resets permissions to standard.
 - Legacy labels become assignment snapshots without altering existing instructions/runtime/skills or triggering scouts on startup.
-- Permission modes: standard approvals (existing adapter behavior), or read-only. Codex receives a read-only sandbox and escalation requests are declined. Claude Code receives read/search tools and refuses workspace write tools. Relay skill proposals remain drafts requiring approval. API-key agents still have no tool loop.
+- Permission modes: standard approvals (existing adapter behavior), or read-only. Codex receives a read-only sandbox and escalation requests are declined. Claude Code receives read/search tools and refuses workspace write tools. Relay skill proposals remain drafts requiring approval. API-key agents ask before calling `review_work`, `resolve_work`, `set_task_contract`, or `claim_areas`. Read-only API-key turns omit and reject those tools.
 - Handoff targets are reserved metadata only until phase 3.
 
 ### Verification
@@ -177,7 +177,7 @@ The UI test uses a loopback response fixture (three calls); no paid vendor promp
 
 ## 6. Platform pieces these need
 1. **Relay MCP server** (local): `handoff`, `list_agents`, `read/write_shared_context`, `propose_skill`, `update_skill`, `load_skill`. Attached to every Claude Code / Codex run.
-2. **Relay agent loop for API agents** (optional): lets Claude/ChatGPT/API-key agents use tools, skills and handoffs. **[DECIDE]** In scope now, or keep skills/handoffs to Claude Code and Codex for v1?
+2. **Relay agent loop for API-key agents** (implemented 2026-11-15): direct Anthropic Messages, OpenAI-compatible Responses, and Chat Completions can call Relay skills, handoffs and supervision, memory, and routines. Calls use the agent's existing local MCP handlers with their validation and approval flows. Direct API turns use bounded Relay history, with up to 16 tool rounds and 32 calls per turn. Native workspace execution, remote projects, guided setup, plugins, and interactive UI are outside this tool set. Verify with `npm run test:api-tools`.
 3. **Skill store**: library on disk, metadata, versions, per-agent skill directories.
 4. **Discovery service**: queries the chosen sources (1.4) and ranks candidates.
 

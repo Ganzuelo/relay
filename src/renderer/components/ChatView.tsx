@@ -192,7 +192,7 @@ export function ChatView({ bot, messages, accentMode, spellcheck, detailsOpen, o
       </div>
       <div className="chat__composer" inert={!!pair}>
         {bot.runtime === 'openai' && state.providers.openai.authMode === 'apiKey' && <div className="chat__billing">Using API key · billed separately</div>}
-        <Composer key={place} bot={bot} agents={otherAgents} skills={state.skills} providers={state.providers} projects={state.projects} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? targetName => setHandoffDraft({ targetName }) : undefined} />
+        <Composer key={place} bot={bot} agents={otherAgents} skills={state.skills} projects={state.projects} spellcheck={spellcheck} neutral={neutral} onStartHandoff={otherAgents.length ? targetName => setHandoffDraft({ targetName }) : undefined} />
       </div>
       {outline?.place === place && !pair && <ToolOutline key={place} agentName={bot.name} focusId={outline.focusId}
         messages={messages.filter(m => !hidden.has(m.id) && !anchors.has(m.id) && visibleTool(m))} onClose={() => setOutline(null)} />}
@@ -567,25 +567,6 @@ function ipcError(error: unknown) {
   return error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(error);
 }
 
-/** Codex, Claude Code, and account sign-in can call load_skill. API-key agents cannot. */
-function canUseSkills(bot: Bot, providers: AppState['providers']): boolean {
-  switch (bot.runtime) {
-    case 'codex':
-    case 'claude-code':
-      return true;
-    case 'openai':
-    case 'anthropic':
-      return providers[bot.runtime].authMode !== 'apiKey';
-    case 'xai':
-    case 'muse':
-      return false;
-    default: {
-      const unknown: never = bot.runtime;
-      return unknown;
-    }
-  }
-}
-
 /** Exact name, then a unique prefix. Several prefix matches let the dialog ask. */
 function handoffTarget(agents: Bot[], arg: string): Bot | 'several' | undefined {
   const q = arg.trim().toLowerCase();
@@ -597,7 +578,7 @@ function handoffTarget(agents: Bot[], arg: string): Bot | 'several' | undefined 
   return undefined;
 }
 
-function Composer({ bot, agents, skills, providers, projects, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; skills: SkillInfo[]; providers: AppState['providers']; projects: AppState['projects']; spellcheck: boolean; neutral: boolean; onStartHandoff?(targetName?: string): void }) {
+function Composer({ bot, agents, skills, projects, spellcheck, neutral, onStartHandoff }: { bot: Bot; agents: Bot[]; skills: SkillInfo[]; projects: AppState['projects']; spellcheck: boolean; neutral: boolean; onStartHandoff?(targetName?: string): void }) {
   const draftKey = `relay-draft:${bot.id}:${bot.activeSessionId ?? ''}`;
   const attachmentKey = draftKey + ':attachments';
   const readFiles = (): Attachment[] => {
@@ -734,7 +715,7 @@ function Composer({ bot, agents, skills, providers, projects, spellcheck, neutra
   }, [text]);
 
   // ---- @mentions and /commands. "@" lists agents; "/" at the start of the draft lists commands. ----
-  const commands = useMemo(() => commandsFor(canUseSkills(bot, providers) ? skills.filter(skill => skill.status === 'active' && (bot.skills ?? []).includes(skill.id)) : []), [skills, bot, providers]);
+  const commands = useMemo(() => commandsFor(skills.filter(skill => skill.status === 'active' && (bot.skills ?? []).includes(skill.id))), [skills, bot]);
   const query = mentionQuery(text, caret);
   const slash = slashQuery(text, caret);
   const localProjects = useMemo(() => projects.filter(p => !p.location), [projects]);

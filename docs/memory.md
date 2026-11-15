@@ -16,9 +16,9 @@ Data: `%APPDATA%\Relay\relay\memory.db` (separate from state.json). `Settings.me
 
 ## How agents use it
 
-- **Turn start:** pinned facts plus the ones most relevant to the prompt (up to 12 facts / 2,000 chars) are appended to the agent's instructions under "Relay memory". This also reaches API-key agents, which can't call tools.
-- **Tools** (Claude Code / Codex / account chat): `remember`, `recall` (query or `about` a name), `update_memory`, `forget_memory`, `rate_memory`.
-- **Saving is model-driven:** there is no background extraction pass. Each turn instructs the agent to check for durable facts before finishing, save explicit requests before confirming, and report failed saves. API-key agents currently receive relevant saved facts but cannot write memories.
+- **Turn start:** pinned facts plus the ones most relevant to the prompt (up to 12 facts / 2,000 chars) are appended to the agent's instructions under "Relay memory".
+- **Tools** (Claude Code, Codex, account chat and API-key chat with a function-calling model): `remember`, `recall` (query or `about` a name), `update_memory`, `forget_memory`, `rate_memory`.
+- **Saving is model-driven:** each turn instructs the agent to check for durable facts before finishing, save explicit requests before confirming, and report failed saves.
 - **Rules:** writes need an active run (so the card lands in the chat); max 10 writes per turn; facts are ≤ 500 chars; things that look like credentials are refused; near-duplicates (same normalized text or ≥ 80% word overlap) return the existing fact. Private facts are visible only to the agent that saved them. Agents can't change facts the user wrote, edited or pinned.
 - **Trust:** agent facts start at 0.5; `rate_memory` adds 0.05 (helpful) or subtracts 0.10. Facts under 0.2 stop reaching agents. Facts the user writes or edits are 1.0. Ranking = (0.6 × BM25 + 0.4 × word overlap) × (0.5 + trust/2), +0.25 if pinned.
 

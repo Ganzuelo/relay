@@ -55,8 +55,8 @@ import { listNames } from '../shared/agentPhase';
 import { samePinList, withPinnedAgent, withoutPinnedAgent } from '../shared/sidebarOrder';
 
 const providerAdapters: Record<ProviderKind, ProviderAdapter> = { anthropic: anthropicAdapter, openai: openaiAdapter, xai: xaiAdapter, muse: museAdapter };
-/** Runtimes that can connect to Relay's MCP server (and so get skills). API-key adapters can't yet. */
-const RELAY_CAPABLE = new Set<Adapter>([codexAdapter, codexChatAdapter, claudeCodeAdapter, claudeChatAdapter]);
+/** Native runtimes resume their own sessions and can run guided setup. */
+const NATIVE_RUNTIMES = new Set<Adapter>([codexAdapter, codexChatAdapter, claudeCodeAdapter, claudeChatAdapter]);
 /** Subscription sign-in routes through the vendor's own agent; API-key mode calls the API directly. */
 const accountAdapters: Partial<Record<ProviderKind, Adapter>> = { openai: codexChatAdapter, anthropic: claudeChatAdapter };
 
@@ -1259,9 +1259,9 @@ export class Coordinator implements AgentToolHost {
   }
 
 
-  /** Whether the agent's runtime connects to Relay's MCP server (send_message, handoff_task, notify_user...). */
   private hasRelayTools(bot: Bot): boolean {
-    return !!this.mcp && RELAY_CAPABLE.has(this.adapterFor(bot));
+    const adapter = this.adapterFor(bot);
+    return !!this.mcp && (NATIVE_RUNTIMES.has(adapter) || adapter.relayToolLoop === true);
   }
 
   private adapterFor(bot: Bot): Adapter {
@@ -1402,8 +1402,8 @@ export class Coordinator implements AgentToolHost {
     }
     // A model picked in the new-agent flow wins over the role's preference.
     if (init.model !== undefined) bot.model = typeof init.model === 'string' && init.model.trim() ? init.model.trim().slice(0, 200) : undefined;
-    // Guided setup needs Relay's tools, which API-key agents don't have yet; they get the normal greeting.
-    const setup = !!init.setup && RELAY_CAPABLE.has(this.adapterFor(bot));
+    // Guided setup uses the native runtime flow. Direct API agents get the normal greeting.
+    const setup = !!init.setup && NATIVE_RUNTIMES.has(this.adapterFor(bot));
     if (setup) bot.setup = 'pending';
     this.state.bots.unshift(bot);
     this.state.messages[bot.id] = [];
@@ -1416,7 +1416,7 @@ export class Coordinator implements AgentToolHost {
     }
     // Claude Code / Codex resume a vendor session and never see Relay history, so a fake first-person
     // greeting would be words the model did not say. API adapters replay history, so they get a real bubble.
-    if (RELAY_CAPABLE.has(this.adapterFor(bot))) {
+    if (NATIVE_RUNTIMES.has(this.adapterFor(bot))) {
       this.putMessage({ id: randomUUID(), botId: bot.id, role: 'event', text: `${bot.name} is ready.`, createdAt: now });
     } else {
       const who = this.state.settings.userName ? `Hey ${this.state.settings.userName}, ` : 'Hey, ';
@@ -2116,7 +2116,7 @@ export class Coordinator implements AgentToolHost {
     const packet = [contextPacket(bot, session, undefined, ownership), this.memoryContext(bot, text)].filter(Boolean).join('\n\n');
     const recoveryContext = contextPacket(bot, session, history, ownership);
     const adapter = this.adapterFor(bot);
-    const stateful = RELAY_CAPABLE.has(adapter);
+    const stateful = NATIVE_RUNTIMES.has(adapter);
     const attachmentCost = attachments.reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
     if (!stateful && text.length + attachmentCost + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message, attachments, and saved context exceed the API context budget. Shorten the message, attachments, checkpoint, or instructions.');
     const bounded = boundedHistory(history.filter(m => !incoming.includes(m)), Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length), bot.name);
@@ -2263,10 +2263,23 @@ export class Coordinator implements AgentToolHost {
     run.breakText = () => handle({ type: 'text-break' });
     const kind = bot.runtime === 'codex' || bot.runtime === 'claude-code' ? undefined : bot.runtime;
     const skillName = !incoming.length && !handoff && !opts.kickoff ? this.invokedSkill(bot, text) : null;
-    const relay = this.mcp && RELAY_CAPABLE.has(adapter) ? {
-      mcpUrl: this.mcp.urlFor(bot.id),
-      instructions: [this.environments ? ENVIRONMENT_INSTRUCTIONS : '', bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '', this.skills.instructionsFor(bot), this.connections.instructions(bot.id), this.agentInstructions(bot, run), this.reportInstructions(bot), this.folderInstructions(bot), NOTIFY_INSTRUCTIONS, MEDIA_INSTRUCTIONS, 'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.', this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '', this.memoryEnabled() ? MEMORY_INSTRUCTIONS : ''].filter(Boolean).join('\n\n'),
-    } : undefined;
+    const mcp = this.mcp;
+    const relay = mcp && this.hasRelayTools(bot)
+      ? [
+        stateful && this.environments ? ENVIRONMENT_INSTRUCTIONS : '',
+        stateful && bot.setup === 'pending' ? setupInstructions(bot, MAX_AGENT_SKILLS - (bot.skills?.length ?? 0)) : '',
+        stateful ? '' : 'Use the Relay functions listed for this turn. For work that requires a shell or direct file access, ask a workspace-capable teammate.',
+        this.skills.instructionsFor(bot),
+        stateful ? this.connections.instructions(bot.id) : '',
+        this.agentInstructions(bot, run), this.reportInstructions(bot),
+        stateful ? this.folderInstructions(bot) : '',
+        NOTIFY_INSTRUCTIONS,
+        stateful ? MEDIA_INSTRUCTIONS : '',
+        'When the user asks for a recurring task or reminder, use list_routines and manage_routine. Saving and changing routines asks the user for approval. Use a five-field cron expression with an IANA time zone for calendar schedules (ask if the time is ambiguous); interval for elapsed minutes, once for a future timestamp, webhook for local POST events. Routines run locally only while Relay is open. Never claim a routine is saved without a successful tool result.',
+        stateful && this.state.settings.intelligentUi ? UI_INSTRUCTIONS : '',
+        this.memoryEnabled() ? MEMORY_INSTRUCTIONS : '',
+      ].filter(Boolean).join('\n\n')
+      : undefined;
     const executionBot = this.executionBot(bot);
     const asYou = speakAs(bot);
     const user = this.state.settings.userName || 'the user';
@@ -2303,9 +2316,11 @@ export class Coordinator implements AgentToolHost {
         attachments,
         registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
         runtimeBinding: session.runtimeBinding,
-        bot: { ...executionBot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), permissionInstructions(executionBot.permissions), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle, relay,
+        bot: { ...executionBot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), permissionInstructions(executionBot.permissions), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle,
+        relay: mcp && relay && stateful ? { mcpUrl: mcp.urlFor(bot.id), instructions: relay } : undefined,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
+        apiRelay: mcp && relay && adapter.relayToolLoop ? { instructions: relay, connect: () => mcp.connectLocal(bot.id) } : undefined,
         writableFolders: () => this.writableFolders(bot),
         projectReadAllowed: target => this.trustedProjectRead(bot, target),
         instructionEditPolicy: target => this.instructionEditPolicy(bot, target),

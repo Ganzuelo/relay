@@ -107,9 +107,6 @@ export function SkillsTab({ state, bot, onBrowse, onView }: { state: AppState; b
           </p>
         )}
       </section>
-      {(bot.runtime === 'xai' || bot.runtime === 'muse' || ((bot.runtime === 'openai' || bot.runtime === 'anthropic') && state.providers[bot.runtime].authMode === 'apiKey')) && (
-        <p className="settings-section__note">Agents using an API key can't use skills yet. Skills work with Claude Code, Codex, and Claude or ChatGPT account sign-in.</p>
-      )}
     </div>
   );
 }

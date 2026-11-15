@@ -10,6 +10,7 @@
     "test:ssh": "node scripts/test-ssh.mjs",
     "test:ssh-ui": "node scripts/test-ssh-project-ui.mjs",
     "test:attachments": "node scripts/test-attachments.mjs",
+    "test:api-tools": "node scripts/test-api-tools.mjs",
     "test:attachments-ui": "node scripts/test-attachments-ui.cjs",
     "test:audio": "node scripts/test-audio.mjs",
     "test:audio-ui": "node scripts/test-audio-ui.cjs",

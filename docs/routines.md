@@ -6,7 +6,7 @@ Implemented 2026-10-13 from the shipped Grok Bot 0.70.2 renderer, with Relay's o
 
 Open an agent's header, then **Routines**. Ask the agent in chat to set up a recurring task, or use **+** to create it directly. Calendar schedules use a time zone; the editor has daily, weekday and Monday presets and a custom five-field cron expression. Intervals, one-time reminders and local webhooks are supported too.
 
-Agents create and edit routines with `list_routines` and `manage_routine`. Each change proposed through chat requires the existing Allow/Decline approval card. An agent can only manage its own routines. Direct editor actions are the user's authorization. Claude Code, Codex and subscription chats get these tools; API-key chats do not yet have a tool loop, so use the editor for them. All supported runtimes can execute a saved routine.
+Agents create and edit routines with `list_routines` and `manage_routine`. Each change proposed through chat requires the existing Allow/Decline approval card. An agent can only manage its own routines. Direct editor actions are the user's authorization. These tools work in Claude Code, Codex, subscription chats and API-key chats with function-calling models. All supported runtimes can execute a saved routine.
 
 The detail panel shows instructions, trigger, next scheduled run and the last 50 runs. Pause/Resume controls future runs. Test run also works on a paused routine and leaves it paused. Edit in chat seeds the composer; the pencil opens the editor. Deletion asks for confirmation and removes future runs. An already-running agent must be stopped with the normal Stop button.
 
