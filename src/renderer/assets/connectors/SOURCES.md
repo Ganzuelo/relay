@@ -27,3 +27,23 @@ Gathered by Chilli (Relay research agent) on 2026-10-14 and normalized with a sm
 | zapier.svg | Simple Icons `zapier` (CC0) | Fill #FF4F00 |
 
 Custom connectors (no preset) show a generic cube. A preset without a file here falls back to its monogram `mark`.
+
+## Catalog additions — November 14, 2026
+
+All 28 built-in presets have a bundled app icon. Both renderers resolve SVG and PNG assets. Custom connections keep the generic plugin icon because Relay has no verified brand identity for an arbitrary server.
+
+| File | Source | Changes |
+| --- | --- | --- |
+| cloudflare.svg | Existing Cloudflare official mark, copied from cloudflare-docs.svg | None |
+| neon.svg | [Simple Icons neon](https://github.com/simple-icons/simple-icons/blob/develop/icons/neon.svg), CC0 | Fill #00E599; title removed |
+| snyk.svg | [Simple Icons snyk](https://github.com/simple-icons/simple-icons/blob/develop/icons/snyk.svg), CC0 | Fill #4C4A73; title removed |
+| firebase.svg | [Simple Icons firebase](https://github.com/simple-icons/simple-icons/blob/develop/icons/firebase.svg), CC0 | Fill #DD2C00; title removed |
+| mongodb.svg | [Simple Icons mongodb](https://github.com/simple-icons/simple-icons/blob/develop/icons/mongodb.svg), CC0 | Fill #00684A; title removed |
+| brave-search.svg | [Simple Icons brave](https://github.com/simple-icons/simple-icons/blob/develop/icons/brave.svg), CC0 | Fill #FB542B; title removed |
+| google-maps.svg | [Simple Icons googlemaps](https://github.com/simple-icons/simple-icons/blob/develop/icons/googlemaps.svg), CC0 | Fill #4285F4; title removed |
+| google-developer-docs.svg | [Simple Icons google](https://github.com/simple-icons/simple-icons/blob/develop/icons/google.svg), CC0 | Fill #4285F4; title removed |
+| todoist.svg | [Simple Icons todoist](https://github.com/simple-icons/simple-icons/blob/develop/icons/todoist.svg), CC0 | Fill #E44332; title removed |
+| firecrawl.png | [Firecrawl official favicon](https://firecrawl.dev/favicon.png) | Unmodified PNG |
+| tavily.png | [Tavily official app icon](https://tavily.com/icon1.png) | Unmodified PNG |
+
+New SVGs were checked for scripts, styles, embedded images, event handlers, and external references; PNG signatures were verified before saving. Images are bundled and rendered through `img`, with no runtime downloads.

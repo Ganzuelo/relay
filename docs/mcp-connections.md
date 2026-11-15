@@ -1,6 +1,6 @@
 # Connecting services to Relay
 
-MCP connections are called **Extensions** in the app (Settings › Extensions, plug icon; internally still MCP connections, view id `connectors`). Open **Extensions › Add custom extension**. Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection.
+MCP connections are called **Extensions** in the old app (Settings › Extensions, plug icon; internally still MCP connections, view id `connectors`) and **Plugins** in the new renderer (`src/app/features/plugins`: list, detail at `plugins/<id>`, Add at `plugins/new` with suggested services and a custom form at `plugins/custom`). Open **Extensions › Add custom extension** (or **Plugins › Add a plugin**). Give the service a name, choose its transport, and use **Save and test** to discover tools. Under **Agent access**, select the agents that may use it. Saving alone does not start a process or make a connection. A remote project's backing SSH connection never appears in Plugins; it is managed from that project (see [SSH servers](#ssh-servers)).
 
 ## Suggested services
 
@@ -73,3 +73,11 @@ This version supports MCP tools over stdio and Streamable HTTP, with header/toke
 Verified with real local HTTP/stdio MCP fixtures, Relay's MCP bridge and coordinator approvals, plus isolated Electron UI/encryption/restart tests. No real third-party account or paid agent invocation was used.
 
 Protocol references: [MCP tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools), [MCP transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports). Implementation follows the installed TypeScript SDK APIs.
+
+## Plugin marketplace sources
+
+The Plugins page and Add a plugin catalog have an **Add marketplace** action. Its modal accepts a GitHub `owner/repository` or an HTTPS/SSH Git URL, a Git ref (default `main`), and optional sparse directory paths, one per line. Blank sparse paths load the full repository; `.claude-plugin` is always included when sparse checkout is used.
+
+Relay fetches the selected branch, tag, or commit and reads `.claude-plugin/marketplace.json`. A catalog needs a marketplace name, owner name, and a plugins array with unique plugin names and sources. The saved source includes its selected ref, sparse paths, resolved commit, and catalog metadata. Sources survive app restarts and can be edited, rechecked, or removed under **Marketplaces**. A failed check preserves the existing source and keeps the modal open for correction.
+
+This registers a catalog source; it does not install or execute catalog plugins. The current MCP plugin installation flow remains separate. Private repositories use existing Git credentials without prompting inside Relay.
