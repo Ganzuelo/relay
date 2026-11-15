@@ -445,6 +445,16 @@ const settingsCalls: Partial<Record<keyof RelayApi, unknown>> = {
     state = { ...state, settings: { ...state.settings, primaryAgentId: botId, primaryIntroSeen: true } };
     emit({ type: 'settings', settings: state.settings });
   },
+  createPrimaryAgent: async () => {
+    await pause(200);
+    const taken = new Set(state.bots.map(b => b.name.trim().toLowerCase()));
+    let name = 'Relay Agent';
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Relay Agent ${n}`;
+    const created = await (agentCalls.createBot as (init: { name: string; avatar: { shape: 'circle'; color: 'black' } }) => Promise<Bot>)({ name, avatar: { shape: 'circle', color: 'black' } });
+    state = { ...state, settings: { ...state.settings, primaryAgentId: created.id, primaryIntroSeen: true } };
+    emit({ type: 'settings', settings: state.settings });
+    return created;
+  },
 };
 
 const sampleTools = (name: string) => [

@@ -4,6 +4,7 @@ import { isPreview } from '../bridge';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { SidebarInset } from '../components/ui/sidebar';
 import { featureFor } from '../features';
+import { PrimaryAgentIntro } from '../features/agents/PrimaryAgentIntro';
 import { SettingsDialog } from '../features/settings';
 import { onSignal, useApp, useReady } from '../state/store';
 import { goBack, goForward, navigate, togglePanel, usePanelHidden, useRoute } from '../state/ui';
@@ -61,6 +62,7 @@ function Ready() {
         </SidebarInset>
       </div>
       <SettingsDialog />
+      <PrimaryAgentIntro />
     </TooltipProvider>
   );
 }

@@ -8,19 +8,44 @@ import { Card, ghostButton } from '../../components/controls';
 import { AgentAvatar } from '../../components/identity';
 import { cn } from '../../lib/cn';
 import { useApp } from '../../state/store';
+import { closeSettings, navigate } from '../../state/ui';
 import { errorText } from '../conversation/errors';
-import { ChoiceRow, Row, Rows, SwitchRow, saveSettings } from './rows';
+import { Alert, ChoiceRow, Row, Rows, SwitchRow, saveSettings } from './rows';
 
 function PrimaryAgent() {
   const agents = useApp(s => s.bots);
   const primaryId = useApp(s => s.settings.primaryAgentId);
+  const errorId = useId();
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState('');
+  const create = async () => {
+    if (creating) return;
+    setCreating(true); setError('');
+    try {
+      const agent = await relay().createPrimaryAgent();
+      navigate({ feature: 'agents', id: agent.id });
+      closeSettings();
+    } catch (e) { setError(errorText(e)); }
+    finally { setCreating(false); }
+  };
+  const createButton = (
+    <Button variant="outline" size="default" type="button" className={cn(ghostButton, 'h-7.5')} disabled={creating} aria-describedby={error ? errorId : undefined} onClick={() => void create()}>
+      {creating ? 'Creating…' : 'Create a primary agent'}
+    </Button>
+  );
   if (!agents.length) {
-    return <Row title="Primary agent" hint="Your main point of contact, which coordinates work with your other agents. Create an agent first, then choose it here." />;
+    return <Row title="Primary agent" hint="Your main point of contact. It coordinates work with your other agents." control={createButton} error={error} errorId={errorId} />;
   }
   return (
-    <ChoiceRow title="Primary agent" hint="Your main point of contact. It coordinates work with your other agents." value={primaryId}
-      onSave={id => relay().setPrimaryAgent(id)}
-      choices={agents.map(a => ({ value: a.id, label: a.name, leading: <AgentAvatar avatar={a.avatar} size={24} />, hint: a.label || undefined }))} />
+    <div>
+      <ChoiceRow title="Primary agent" hint="Your main point of contact. It coordinates work with your other agents." value={primaryId}
+        onSave={id => relay().setPrimaryAgent(id)}
+        choices={agents.map(a => ({ value: a.id, label: a.name, leading: <AgentAvatar avatar={a.avatar} size={24} />, hint: a.label || undefined }))} />
+      <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5">
+        {createButton}
+      </div>
+      <Alert id={errorId} className="px-4 pb-3.5">{error}</Alert>
+    </div>
   );
 }
 

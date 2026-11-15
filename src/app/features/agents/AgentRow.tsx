@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MessageSquare, Pencil, Pin, PinOff, Plus, Square } from 'lucide-react';
+import { MessageSquare, Pencil, Pin, PinOff, Plus, Square, Star } from 'lucide-react';
 import type { Bot } from '../../../shared/types';
 import { relay } from '../../bridge';
 import { LiveAgentAvatar } from '../../components/LiveAgentAvatar';
@@ -7,10 +7,13 @@ import { PanelRow } from '../../components/PanelRow';
 import { Badge } from '../../components/ui/badge';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../../components/ui/context-menu';
 import { taskTitle } from '../../state/tasks';
+import { useApp } from '../../state/store';
 import { navigate } from '../../state/ui';
 import { errorText } from '../conversation/errors';
 
 export function AgentRow({ agent, active, pinned, onMenuOpenChange }: { agent: Bot; active: boolean; pinned: boolean; onMenuOpenChange(open: boolean): void }) {
+  const primaryId = useApp(s => s.settings.primaryAgentId);
+  const isPrimary = agent.id === primaryId;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const task = agent.sessions?.find(s => s.id === agent.activeSessionId);
@@ -32,6 +35,7 @@ export function AgentRow({ agent, active, pinned, onMenuOpenChange }: { agent: B
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate font-medium" title={agent.name}>{agent.name}</span>
+              {isPrimary && <><Star aria-hidden className="size-3 shrink-0 text-muted-foreground" /><span className="sr-only">Primary agent</span></>}
               {title && <Badge title={title} className="min-w-0 max-w-[60%] font-normal text-muted-foreground"><span className="truncate">{title}</span></Badge>}
             </span>
             <span className="mt-0.5 block truncate text-xs font-normal text-muted-foreground">{task ? taskTitle(task) : 'No task yet'}</span>
@@ -44,6 +48,7 @@ export function AgentRow({ agent, active, pinned, onMenuOpenChange }: { agent: B
         <ContextMenuItem disabled={pending} onSelect={() => void run(() => relay().updateBot(agent.id, { pinned: !pinned }))}>
           {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}{pinned ? 'Unpin' : 'Pin'}
         </ContextMenuItem>
+        {!isPrimary && <ContextMenuItem disabled={pending} onSelect={() => void run(() => relay().setPrimaryAgent(agent.id))}><Star aria-hidden />Make primary agent</ContextMenuItem>}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => navigate({ feature: 'agents', id: agent.id, sub: 'settings' })}><Pencil aria-hidden />Edit agent</ContextMenuItem>
         <ContextMenuItem disabled={busy || pending} onSelect={() => void run(async () => { await relay().startTask(agent.id, false); open(); })}><Plus aria-hidden />New task</ContextMenuItem>
