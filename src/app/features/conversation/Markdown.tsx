@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/button';
 // A small markdown renderer for agent replies. Elements only, never innerHTML. The parsing follows the old
 // renderer's (src/renderer/lib/markdown.tsx), which could not be reused: it brings the old icons, api() and CSS.
 // Not supported yet: inline images (shown as links) and tables.
@@ -17,11 +18,11 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
     <div className="my-3 overflow-hidden rounded-md border bg-muted first:mt-0 last:mb-0">
       <div className="flex h-8 items-center justify-between border-b pl-3 pr-1 text-xs text-muted-foreground">
         <span className="font-mono">{lang}</span>
-        <button type="button" onClick={copy} aria-label={copied === 'idle' ? `Copy ${lang ? `${lang} ` : ''}code` : undefined}
+        <Button variant="ghost" size="default" type="button" onClick={copy} aria-label={copied === 'idle' ? `Copy ${lang ? `${lang} ` : ''}code` : undefined}
           className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 hover:bg-accent hover:text-foreground">
           {copied === 'copied' ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
           {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy'}
-        </button>
+        </Button>
       </div>
       {/* Wraps by CSS only, so copied text gets no extra line breaks. */}
       <pre className="overflow-x-auto whitespace-pre-wrap break-words p-3 font-mono text-[12px] leading-relaxed"><code>{code}</code></pre>

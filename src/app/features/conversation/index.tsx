@@ -1,6 +1,7 @@
+import { Button } from '../../components/ui/button';
 // A task's conversation: the log and the composer. Used by the Agents page (the agent's current task) and by
 // Projects (any task). Not a rail feature. Messages are stored per agent; this view shows one task's share of them.
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { agentPhase } from '../../../shared/agentPhase';
 import type { Bot, Message } from '../../../shared/types';
@@ -12,6 +13,7 @@ import { useApp } from '../../state/store';
 import { Composer } from './Composer';
 import { errorText } from './errors';
 import { buildLog } from './log';
+import { PairConversation, type PairTarget } from './PairConversation';
 import { MessageRow, PeerGroupRow, PeerRunRow, Separator, StatusLine, ToolRun, type RowContext } from './Rows';
 
 const NONE: Message[] = [];
@@ -76,7 +78,16 @@ export function Conversation({ agent, taskId }: { agent: Bot; taskId?: string })
     return primaryWorkMessages(mine, agents, history);
   }, [stored, task, current, agents, history]);
   const others = useMemo(() => agents.filter(b => b.id !== agent.id), [agents, agent.id]);
-  const ctx = useMemo<RowContext>(() => ({ agent, agents, messages }), [agent, agents, messages]);
+  // Agent-to-agent messages are read in their own panel; the log only shows that they happened.
+  const [pair, setPair] = useState<PairTarget | null>(null);
+  // The panel has no trigger of its own, so focus goes back to the indicator that opened it.
+  const opener = useRef<HTMLElement | null>(null);
+  const openPair = useCallback((target: PairTarget) => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPair(target); }, []);
+  const closePair = useCallback(() => {
+    setPair(null);
+    requestAnimationFrame(() => { if (opener.current?.isConnected) opener.current.focus(); opener.current = null; });
+  }, []);
+  const ctx = useMemo<RowContext>(() => ({ agent, agents, messages, openPair }), [agent, agents, messages, openPair]);
 
   const streaming = messages.some(m => m.streaming);
   const phase = current ? agentPhase(agent, agents, streaming) : null;
@@ -90,14 +101,14 @@ export function Conversation({ agent, taskId }: { agent: Bot; taskId?: string })
   const place = `${agent.id}:${task ?? ''}`;
   const { scroller, content, onScroll, away, toBottom } = useFollow(place, lastUserId);
 
-  const render = (m: Message, lead?: boolean) => <MessageRow message={m} lead={lead} ctx={ctx} />;
+  const render = (m: Message) => <MessageRow message={m} ctx={ctx} />;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="relative min-h-0 flex-1">
+    <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+      <div className="relative min-h-0 min-w-0 flex-1">
         <div ref={scroller} onScroll={onScroll} tabIndex={0} role="region" aria-label={`Conversation with ${agent.name}`}
-          className="h-full overflow-y-auto px-6 pb-10 pt-6 [mask-image:linear-gradient(to_bottom,#000_calc(100%-40px),transparent)]">
-          <div ref={content} role="log" aria-label="Messages" aria-relevant="additions" className="mx-auto flex max-w-180 flex-col gap-8">
+          className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-10 pt-6 [scrollbar-gutter:stable] sm:px-6[mask-image:linear-gradient(to_bottom,#000_calc(100%-40px),transparent)]">
+          <div ref={content} role="log" aria-label="Messages" aria-relevant="additions" className="mx-auto flex min-w-0 max-w-180 flex-col gap-8 [overflow-wrap:anywhere] [&>*]:min-w-0">
             {!entries.length && !status && (
               <p className="py-16 text-center text-sm text-muted-foreground">{current ? `Nothing here yet. Write to ${agent.name} below to start this task.` : 'This task has no messages.'}</p>
             )}
@@ -107,18 +118,19 @@ export function Conversation({ agent, taskId }: { agent: Bot; taskId?: string })
                 case 'tools': return <ToolRun key={entry.key} messages={entry.messages} />;
                 case 'peer-run': return <PeerRunRow key={entry.key} run={entry.run} active={entry.run === activeRun} ctx={ctx} renderMessage={m => render(m)} />;
                 case 'peer-group': return <PeerGroupRow key={entry.key} messages={entry.messages} ctx={ctx} />;
-                case 'message': return <MessageRow key={entry.key} message={entry.message} lead={entry.lead} ctx={ctx} />;
+                case 'message': return <MessageRow key={entry.key} message={entry.message} ctx={ctx} />;
               }
             })}
             {status && <StatusLine label={status} />}
           </div>
         </div>
         {away && (
-          <button type="button" onClick={toBottom} className={cn(ghostButton, 'absolute bottom-3 left-1/2 h-8 -translate-x-1/2 rounded-full shadow-sm')}>
+          <Button variant="outline" size="default" type="button" onClick={toBottom} className={cn(ghostButton, 'absolute bottom-3 left-1/2 h-8 -translate-x-1/2 rounded-full shadow-sm')}>
             <ArrowDown aria-hidden className="size-3.5" />Jump to latest
-          </button>
+          </Button>
         )}
       </div>
+      <PairConversation agent={agent} target={pair} onClose={closePair} />
       {current ? <Composer key={`${agent.id}:${task ?? ''}`} agent={agent} agents={others} /> : <SwitchTask agent={agent} taskId={task!} />}
     </div>
   );
@@ -139,7 +151,7 @@ function SwitchTask({ agent, taskId }: { agent: Bot; taskId: string }) {
         <p className="min-w-0 flex-1 text-muted-foreground">
           {busy ? `${agent.name} is busy with another task. Stop it or wait, then continue this one.` : `${agent.name} is on another task. Continue this one to write here.`}
         </p>
-        <button type="button" className={solidButton} disabled={busy || pending} onClick={go}>Continue this task</button>
+        <Button variant="default" size="default" type="button" className={solidButton} disabled={busy || pending} onClick={go}>Continue this task</Button>
         {error && <p role="alert" className="w-full text-danger">{error}</p>}
       </div>
     </div>

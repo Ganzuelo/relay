@@ -2,12 +2,12 @@
 // agent-to-agent lines, and messages. Pure, so the view only draws.
 import { peerRuns, type PeerRun } from '../../../shared/agentPhase';
 import { toolStacks } from '../../../shared/toolStacks';
-import type { Message, ToolInfo } from '../../../shared/types';
+import type { MemoryNote, Message, ToolInfo } from '../../../shared/types';
 import { dayLabel, duration } from '../../lib/time';
 
 export type Entry =
   | { kind: 'separator'; key: string; label: string }
-  | { kind: 'message'; key: string; message: Message; /** First agent reply of a turn: shows the agent's name and avatar. */ lead?: boolean }
+  | { kind: 'message'; key: string; message: Message; /** First agent reply of a turn: shows the agent's avatar. */ lead?: boolean }
   | { kind: 'tools'; key: string; messages: Message[] }
   | { kind: 'peer-run'; key: string; run: PeerRun }
   | { kind: 'peer-group'; key: string; messages: Message[] };
@@ -74,7 +74,6 @@ export function buildLog(messages: Message[], finished: boolean): { entries: Ent
 /** Friendly names for Relay's own tools, which arrive as mcp__relay__x (Claude Code) or "relay · x" (Codex). Same wording as the old renderer. */
 const RELAY_TOOL_LABELS: Record<string, string> = {
   list_agents: 'Checked your team', notify_user: 'Sent you a notification', list_apps: 'Checked extensions', list_app_tools: 'Discovered extension tools', call_app_tool: 'Used an extension',
-  recall: 'Checked memory', rate_memory: 'Rated a memory', remember: "Couldn't save a memory", update_memory: "Couldn't update a memory", forget_memory: "Couldn't forget a memory",
   generate_image: 'Generating image', list_skills: 'Checked skills', load_skill: 'Used skill', read_skill_file: 'Read skill file', propose_skill: 'Drafted a skill', update_skill: 'Proposed a skill update',
   list_skill_catalog: 'Browsed skills', handoff_task: 'Handed off task', send_message: "Couldn't message an agent", send_report: 'Sent a report',
 };
@@ -87,14 +86,30 @@ const VERBS: Record<string, [running: string, done: string]> = {
   WebSearch: ['Searching the web for', 'Searched the web for'], 'Searched the web': ['Searching the web for', 'Searched the web for'],
 };
 
-export interface ToolLine { verb: string; subject: string; output?: string; status: ToolInfo['status'] }
+export interface ToolLine { verb: string; subject: string; output?: string; status: ToolInfo['status']; icon?: 'memory' }
+
+export function memoryLabel(note: MemoryNote): string {
+  return note.undone
+    ? { saved: 'Memory removed', updated: 'Memory change undone', forgot: 'Memory restored' }[note.action]
+    : { saved: 'Memory saved', updated: 'Memory updated', forgot: 'Memory forgotten' }[note.action];
+}
+
+const MEMORY_TOOL_LABELS: Record<string, [running: string, done: string, error: string]> = {
+  remember: ['Saving memory…', 'Memory saved', "Couldn't save memory"],
+  update_memory: ['Updating memory…', 'Memory updated', "Couldn't update memory"],
+  forget_memory: ['Forgetting memory…', 'Memory forgotten', "Couldn't forget memory"],
+  recall: ['Checking memory…', 'Checked memory', "Couldn't check memory"],
+  rate_memory: ['Rating memory…', 'Rated memory', "Couldn't rate memory"],
+};
 
 /** What a tool marker says: "Ran `npm test`", "Edited `src/a.ts`", "Checked memory". */
 export function toolLine(t: ToolInfo): ToolLine {
   const relay = t.name.match(/^(?:mcp__relay__|relay · )(\w+)$/)?.[1];
   if (relay) {
+    const memory = MEMORY_TOOL_LABELS[relay];
+    if (memory) return { verb: memory[t.status === 'running' ? 0 : t.status === 'error' ? 2 : 1], subject: '', status: t.status, output: t.output, icon: 'memory' };
     // render_ui / show_table / show_form arguments are the view's source; never dump them into the log.
-    if (relay === 'render_ui') return { verb: t.status === 'error' ? 'Couldn’t build the view' : 'Building an interactive view…', subject: '', status: t.status, output: t.status === 'error' ? t.output : undefined };
+    if (relay === 'render_ui' || relay === 'render_agent_ui') return { verb: t.status === 'error' ? 'Couldn’t build the view' : 'Building an interactive view…', subject: '', status: t.status, output: t.status === 'error' ? t.output : undefined };
     if (relay === 'show_table' || relay === 'show_form') {
       const what = relay === 'show_table' ? 'table' : 'form';
       return { verb: t.status === 'error' ? `Couldn’t show the ${what}` : `Preparing a ${what}…`, subject: '', status: t.status, output: t.status === 'error' ? t.output : undefined };

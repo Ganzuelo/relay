@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/button';
 // An agent asking before it acts. Not in the mock: drawn in its language (a bordered card in the log, the request
 // in mono, the decision as one filled button and outline ones). Behaviour from the old RequestPanel.
 import { useRef, useState } from 'react';
@@ -49,12 +50,12 @@ export function ApprovalCard({ message, agent }: { message: Message; agent: Pick
       {error && <p role="alert" className="mx-4 mt-3 text-[13px] text-danger">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 px-4 pb-3.5 pt-3">
         {pending ? <>
-          <button type="button" className={ghostButton} disabled={busy} onClick={() => void respond(false)}>Deny</button>
+          <Button variant="outline" size="default" type="button" className={ghostButton} disabled={busy} onClick={() => void respond(false)}>Deny</Button>
           {a.canRemember && (
-            <button type="button" className={ghostButton} disabled={busy} title={a.rememberHint ?? `Don’t ask again when ${agent.name} uses this read-only tool`}
-              onClick={() => void respond(true, true)}>{a.rememberLabel ?? 'Always allow'}</button>
+            <Button variant="outline" size="default" type="button" className={ghostButton} disabled={busy} title={a.rememberHint ?? `Don’t ask again when ${agent.name} uses this read-only tool`}
+              onClick={() => void respond(true, true)}>{a.rememberLabel ?? 'Always allow'}</Button>
           )}
-          <button type="button" className={solidButton} disabled={busy} onClick={() => void respond(true)}>Approve</button>
+          <Button variant="default" size="default" type="button" className={solidButton} disabled={busy} onClick={() => void respond(true)}>Approve</Button>
         </> : (
           <span className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground">
             {a.status === 'approved' ? <Check aria-hidden className="size-3.5" /> : a.status === 'denied' ? <X aria-hidden className="size-3.5" /> : null}
