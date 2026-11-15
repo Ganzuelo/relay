@@ -96,7 +96,7 @@ createRoot(document.getElementById('root')).render(h(Root));
       assertInformation();
       assert(document.querySelector('[data-plugin-information]').textContent.includes(preset.details.developer.name), 'wrong developer for ' + preset.name);
       const notice = document.querySelector('[data-plugin-information] [aria-label="Third-party service"]')?.textContent ?? '';
-      assert(notice.includes(preset.name) && notice.includes(preset.details.developer.name) && notice.includes('not by Relay'), 'third-party notice wrong for ' + preset.name);
+      assert(notice.includes(preset.name) && notice.includes(preset.details.developer.name) && (preset.transport === 'stdio' ? notice.includes('runs on this computer') && !notice.includes('is run by') : notice.includes('not by Relay')), 'third-party notice wrong for ' + preset.name);
       const devInfo = document.querySelector('[data-plugin-information] [aria-label="Developer information"]');
       const privacyLink = [...devInfo.querySelectorAll('a')].find(a => a.textContent.trim() === 'Privacy policy');
       if (preset.details.developer.privacyUrl) {

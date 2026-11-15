@@ -214,8 +214,10 @@ function PluginInformation({ preset, connection }: { preset?: McpPreset; connect
       </dl> : <p className="text-[13px] text-muted-foreground">Developer information has not been supplied for this custom connection.</p>}
     </section>
     <section aria-label="Third-party service" className="flex flex-col gap-2.5">
-      <h3 className="text-sm font-semibold">Third-party service</h3>
-      <p className="text-[13px] text-muted-foreground">{info && preset
+      <h3 className="text-sm font-semibold">{preset?.transport === 'stdio' ? 'Third-party software' : 'Third-party service'}</h3>
+      <p className="text-[13px] text-muted-foreground">{info && preset?.transport === 'stdio'
+        ? `${preset.name} is a program from ${info.developer.name} that runs on this computer. Relay starts it but does not make or review it. Anything it sends to an online service is handled under that service's terms and privacy policy.`
+        : info && preset
         ? `${preset.name} is run by ${info.developer.name}, not by Relay. What your agents send to it is handled under ${info.developer.name}'s terms and privacy policy. Relay does not review or control what the service does with it.`
         : 'This connection goes to a server you added. Relay does not run it or review it. What your agents send to it is handled by whoever operates that server.'}</p>
     </section>
