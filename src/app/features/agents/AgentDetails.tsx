@@ -1,27 +1,34 @@
+import { Input } from '../../components/ui/input';
+import { Textarea } from '../../components/ui/textarea';
+import { Button } from '../../components/ui/button';
 // An agent's details: what the old Details panel, its Change model dialog, Extensions' agent access and the sidebar's
 // delete dialog let the user change, on one page. The old rules carry over:
 // - While the agent is working or waiting on the user, its configuration (role, model, permissions, instructions,
 //   plugins) is locked, as the main process refuses it. Name and color can still change.
-// - Changing the runtime or model starts a new task, so it has its own button and says so first.
+// - Changing the runtime or model starts a new task; the shared save footer says so before saving.
 // - The role field is the agent's label: a saved role's title applies that role; a new title saves an ad hoc role;
 //   empty removes the role (all done by updateBot).
 // - The primary agent can't be deleted, only replaced.
-// Not ported: the working folder, "New session", "Make primary agent", the Skills, Routines, Library and Computer tabs,
+// Not ported: the working folder, "New session", "Make primary agent", the Routines and Computer tabs,
 // and the avatar's shape, face and personality.
-import { useId, useRef, useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
-import { type AvatarColor, type Bot, type McpConnection, type PermissionMode, type RuntimeKind } from '../../../shared/types';
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { MAX_AGENT_SKILLS, type AvatarColor, type Bot, type McpConnection, type PermissionMode, type RuntimeKind } from '../../../shared/types';
 import { relay } from '../../bridge';
-import { Card, Switch, ghostButton, solidButton, textField } from '../../components/controls';
-import { AgentAvatar, StatePill } from '../../components/identity';
-import { Page } from '../../components/Page';
+import { Switch, ghostButton, solidButton, textField } from '../../components/controls';
+import { LiveAgentAvatar } from '../../components/LiveAgentAvatar';
+import { SheetContent, SheetDescription, SheetFooter, SheetTitle } from '../../components/ui/sheet';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible';
+import { SelectField } from '../../components/ui/select';
 import { cn } from '../../lib/cn';
+import { pluginConnections } from '../../lib/plugins';
 import { useApp } from '../../state/store';
-import { agentState } from '../../state/tasks';
 import { navigate } from '../../state/ui';
 import { errorText } from '../conversation/errors';
 import { ColorField, FieldError, ModelField, PermissionField, RuntimeField } from './fields';
 import { connectionKey, hasRelayTools, isBusy, useConnections } from './runtime';
+import { Modal } from '../../components/Modal';
+import { SkillsLibrary, SkillViewer, originLabel } from '../skills/library';
+import { Sparkles, X } from 'lucide-react';
 
 type Field = 'name' | 'label' | 'permissions' | 'color' | 'instructions' | 'form';
 type Errors = Partial<Record<Field, string>>;
@@ -37,25 +44,25 @@ function errorField(message: string): Field {
 
 export function AgentDetails({ agent }: { agent: Bot }) {
   const busy = isBusy(agent);
-  const back = () => navigate({ feature: 'agents', id: agent.id });
   return (
-    <Page title={agent.name} subtitle="Details" leading={<AgentAvatar avatar={agent.avatar} />}
-      actions={<><StatePill state={agentState(agent)} /><button type="button" className={cn(ghostButton, 'h-7.5')} onClick={back}><ArrowLeft aria-hidden className="size-3.5" />Conversation</button></>}>
-      <div className="flex max-w-160 flex-col gap-5">
-        {busy && (
-          <p className="rounded-md border bg-card p-4 text-[13px] text-muted-foreground">
-            {agent.name} is {agent.status === 'working' ? 'working' : 'waiting for you'}. Stop it or let it finish to change its role, model,
-            permissions, instructions or plugins. Its name and color can change now.
-          </p>
-        )}
-        <AgentForm key={agent.id} agent={agent} busy={busy} />
-        <RuntimeForm key={`${agent.id}:${agent.runtime}:${agent.model ?? ''}`} agent={agent} busy={busy} />
-        <Plugins agent={agent} busy={busy} />
-        <Grants agent={agent} />
-        <DeleteAgent agent={agent} />
+    <SheetContent>
+      <div className="flex shrink-0 items-center gap-3 border-b py-4 pl-6 pr-16">
+        <div className="min-w-0 flex-1">
+          <SheetTitle className="text-[15px] font-semibold leading-tight">Agent Details</SheetTitle>
+          <SheetDescription className="mt-1 text-xs text-muted-foreground">Customize your agent below.</SheetDescription>
+        </div>
       </div>
-    </Page>
+      <AgentForm key={agent.id} agent={agent} busy={busy} />
+    </SheetContent>
   );
+}
+
+function DetailsSection({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return <section aria-labelledby={id} className="flex shrink-0 flex-col gap-3 border-t pt-6">
+    <h3 id={id} className="text-sm font-semibold">{title}</h3>
+    {children}
+  </section>;
 }
 
 function AgentForm({ agent, busy }: { agent: Bot; busy: boolean }) {
@@ -63,15 +70,21 @@ function AgentForm({ agent, busy }: { agent: Bot; busy: boolean }) {
   const roles = useApp(s => s.roles);
   const [name, setName] = useState(agent.name);
   const [label, setLabel] = useState(agent.label);
+  const [customRole, setCustomRole] = useState(() => !!agent.label && !roles.some(r => !r.adHoc && r.title === agent.label));
   const [permissions, setPermissions] = useState<PermissionMode>(agent.permissions ?? 'standard');
   const [color, setColor] = useState<string>(agent.avatar.color);
   const [instructions, setInstructions] = useState(agent.instructions ?? '');
+  const [runtime, setRuntime] = useState<RuntimeKind>(agent.runtime);
+  const [model, setModel] = useState<string | undefined>(agent.model);
+  const nameInput = useRef<HTMLInputElement>(null);
   const [errors, setErrors] = useState<Errors>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState('');
 
   const reset = (from: Bot) => {
     setName(from.name); setLabel(from.label); setPermissions(from.permissions ?? 'standard'); setColor(from.avatar.color); setInstructions(from.instructions ?? '');
+    setCustomRole(!!from.label && !roles.some(r => !r.adHoc && r.title === from.label));
+    setRuntime(from.runtime); setModel(from.model);
   };
   const patch: Partial<Bot> = {};
   if (name.trim() !== agent.name) patch.name = name.trim();
@@ -79,10 +92,12 @@ function AgentForm({ agent, busy }: { agent: Bot; busy: boolean }) {
   if (permissions !== (agent.permissions ?? 'standard')) patch.permissions = permissions;
   if (color !== agent.avatar.color) patch.avatar = { ...agent.avatar, color: color as AvatarColor };
   if (instructions !== (agent.instructions ?? '')) patch.instructions = instructions;
+  const runtimeChanged = runtime !== agent.runtime || model !== agent.model;
+  if (runtimeChanged) { patch.runtime = runtime; patch.model = model; }
   const changed = Object.keys(patch).length > 0;
 
   const save = async () => {
-    if (!name.trim()) { setErrors({ name: 'Enter a name.' }); return; }
+    if (!name.trim()) { setErrors({ name: 'Enter a name.' }); nameInput.current?.focus(); return; }
     if (!changed) return;
     setSaving(true); setErrors({}); setSaved('');
     try {
@@ -102,20 +117,28 @@ function AgentForm({ agent, busy }: { agent: Bot; busy: boolean }) {
   const locked = busy || saving;
 
   return (
-    <Card title="Agent">
-      <form noValidate className="flex flex-col gap-6 p-5" onSubmit={e => { e.preventDefault(); if (!saving) void save(); }}>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={`${id}-name`} className="text-[13px] font-medium">Name</label>
-          <input id={`${id}-name`} className={textField} value={name} maxLength={40} spellCheck={false} disabled={saving} autoComplete="off"
+    <form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={e => { e.preventDefault(); if (!saving) void save(); }}>
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6 [scrollbar-gutter:stable]">
+        <div className="flex shrink-0 flex-col items-center gap-3 py-4">
+          <LiveAgentAvatar agent={agent} avatar={{ ...agent.avatar, color: color as AvatarColor }} size={88} />
+          <label htmlFor={`${id}-name`} className="sr-only">Agent name</label>
+          <Input ref={nameInput} id={`${id}-name`} className="h-11 max-w-80 border-transparent bg-transparent text-center text-xl font-semibold hover:border-input focus-visible:border-input" value={name} maxLength={40} spellCheck={false} disabled={saving} autoComplete="off"
             aria-invalid={!!errors.name} aria-describedby={described('name')} onChange={e => edit(setName, 'name')(e.target.value)} />
           {error('name')}
         </div>
+        {busy && <p className="text-[13px] text-muted-foreground">
+          {agent.name} is {agent.status === 'working' ? 'working' : 'waiting for you'}. Stop it or let it finish to change its role, model,
+          permissions, instructions or plugins. Its name and color can change now.
+        </p>}
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor={`${id}-label`} className="text-[13px] font-medium">Role</label>
-          <input id={`${id}-label`} className={textField} value={label} maxLength={80} list={`${id}-roles`} disabled={locked} autoComplete="off"
-            placeholder="No role" aria-invalid={!!errors.label} aria-describedby={described('label', `${id}-label-hint`)} onChange={e => edit(setLabel, 'label')(e.target.value)} />
-          <datalist id={`${id}-roles`}>{roles.filter(r => !r.adHoc).map(r => <option key={r.id} value={r.title} />)}</datalist>
+          <SelectField id={`${id}-label`} value={customRole ? '__custom_role' : label} disabled={locked}
+            aria-invalid={!!errors.label} aria-describedby={described('label', `${id}-label-hint`)}
+            options={[{ value: '', label: 'No role' }, ...roles.filter(r => !r.adHoc).map(r => ({ value: r.title, label: r.title })), { value: '__custom_role', label: 'Custom role…' }]}
+            onValueChange={next => { setCustomRole(next === '__custom_role'); edit(setLabel, 'label')(next === '__custom_role' ? '' : next); }} />
+          {customRole && <Input aria-label="Custom role name" className={textField} value={label} maxLength={80} disabled={locked} autoComplete="off"
+            placeholder="Role name" aria-invalid={!!errors.label} aria-describedby={described('label', `${id}-label-hint`)} onChange={e => edit(setLabel, 'label')(e.target.value)} />}
           <p id={`${id}-label-hint`} className="text-xs text-muted-foreground">
             A saved role’s name applies its instructions, skills and permissions. A new name saves a new role. Leave it empty for no role.
           </p>
@@ -123,73 +146,70 @@ function AgentForm({ agent, busy }: { agent: Bot; busy: boolean }) {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <PermissionField id={id} value={permissions} disabled={locked} describedBy={described('permissions')} onChange={edit(setPermissions, 'permissions')} />
+          <PermissionField compact id={id} value={permissions} disabled={locked} describedBy={described('permissions')} onChange={edit(setPermissions, 'permissions')} />
           {error('permissions')}
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <ColorField id={id} value={color} disabled={saving} describedBy={described('color')} onChange={edit(setColor, 'color')} />
+          <ColorField compact id={id} value={color} disabled={saving} describedBy={described('color')} onChange={edit(setColor, 'color')} />
           {error('color')}
         </div>
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor={`${id}-instructions`} className="text-[13px] font-medium">{agent.role ? 'Additional instructions' : 'Instructions'}</label>
           {agent.role && (
-            <details className="rounded-sm border px-3 py-2 text-[13px]">
-              <summary className="cursor-pointer text-muted-foreground">From the {agent.role.title} role</summary>
-              <p className="mt-2 whitespace-pre-wrap leading-normal">{agent.role.instructions || 'This role has no instructions yet.'}</p>
-            </details>
+            <Collapsible className="rounded-sm border px-3 py-2 text-[13px]">
+              <CollapsibleTrigger asChild><Button variant="ghost" className="h-auto justify-start px-0 py-0 text-muted-foreground">From the {agent.role.title} role</Button></CollapsibleTrigger>
+              <CollapsibleContent><p className="mt-2 whitespace-pre-wrap leading-normal">{agent.role.instructions || 'This role has no instructions yet.'}</p></CollapsibleContent>
+            </Collapsible>
           )}
-          <textarea id={`${id}-instructions`} className={cn(textField, 'min-h-24 resize-y leading-normal')} rows={4} value={instructions} disabled={locked}
+          <Textarea id={`${id}-instructions`} className={cn(textField, 'min-h-24 resize-y leading-normal')} rows={4} value={instructions} disabled={locked}
             placeholder={`How should ${agent.name} work? Tone, standards, things to avoid…`} aria-invalid={!!errors.instructions} aria-describedby={described('instructions')}
             onChange={e => edit(setInstructions, 'instructions')(e.target.value)} />
           {error('instructions')}
         </div>
 
-        {error('form')}
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="submit" className={solidButton} disabled={saving || !changed}>{saving ? 'Saving…' : 'Save changes'}</button>
-          <button type="button" className={ghostButton} disabled={saving || !changed} onClick={() => { reset(agent); setErrors({}); }}>Discard</button>
-          <p role="status" className="text-[13px] text-muted-foreground">{saved}</p>
+        <RuntimeFields agent={agent} disabled={locked} runtime={runtime} model={model}
+          onRuntimeChange={next => { edit(setRuntime, 'form')(next); setModel(next === agent.runtime ? agent.model : undefined); }}
+          onModelChange={edit(setModel, 'form')} />
+        <Plugins agent={agent} busy={busy || saving} />
+        <Grants agent={agent} />
+        <AgentSkills agent={agent} busy={busy || saving} />
+        <DeleteAgent agent={agent} />
+      </div>
+      {(changed || saving) && <SheetFooter className="animate-in slide-in-from-bottom-2 fade-in-0 duration-150 motion-reduce:animate-none">
+        {errors.form && <div className="basis-full">{error('form')}</div>}
+        <div className="min-w-0 flex-1 basis-full sm:basis-auto">
+          <p role="status" className="text-[13px] font-medium">You have unsaved changes.</p>
+          {runtimeChanged && <p className="mt-1 text-xs text-muted-foreground">Saving the runtime or model starts a new task.</p>}
         </div>
-      </form>
-    </Card>
+        <Button variant="outline" disabled={saving} onClick={() => { reset(agent); setErrors({}); setSaved(''); }}>Discard</Button>
+        <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</Button>
+      </SheetFooter>}
+      <p role="status" className="sr-only">{saved}</p>
+    </form>
   );
 }
 
 /** Mirrors the old Change model dialog: the switch keeps the agent's setup but starts a new task. */
-function RuntimeForm({ agent, busy }: { agent: Bot; busy: boolean }) {
+function RuntimeFields({ agent, disabled, runtime, model, onRuntimeChange, onModelChange }: {
+  agent: Bot; disabled: boolean; runtime: RuntimeKind; model?: string;
+  onRuntimeChange(runtime: RuntimeKind): void; onModelChange(model: string | undefined): void;
+}) {
   const id = useId();
   const connections = useConnections();
-  const [runtime, setRuntime] = useState<RuntimeKind>(agent.runtime);
-  const [model, setModel] = useState<string | undefined>(agent.model);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const unchanged = runtime === agent.runtime && model === agent.model;
-
-  const save = async () => {
-    setSaving(true); setError('');
-    // On success the agent's new runtime remounts this form with fresh values.
-    try { await relay().updateBot(agent.id, { runtime, model }); }
-    catch (e) { setError(errorText(e)); setSaving(false); }
-  };
 
   return (
-    <Card title="Runtime and model">
-      <form noValidate className="flex flex-col gap-5 p-5" onSubmit={e => { e.preventDefault(); if (!saving && !unchanged) void save(); }}>
+    <DetailsSection title="Runtime and model">
+      <div className="flex flex-col gap-5">
         <p id={`${id}-note`} className="text-[13px] text-muted-foreground">
           {agent.name} keeps its role, instructions, skills, memories and plugins. Switching starts a new task from the current checkpoint; the
           conversation so far stays in its task list but isn’t carried over.
         </p>
-        <RuntimeField id={id} connections={connections} value={runtime} disabled={busy || saving}
-          onChange={k => { setRuntime(k); setModel(k === agent.runtime ? agent.model : undefined); setError(''); }} />
-        <ModelField key={connectionKey(connections, runtime)} id={id} runtime={runtime} value={model} disabled={busy || saving} onChange={m => { setModel(m); setError(''); }} />
-        {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
-        <div>
-          <button type="submit" className={solidButton} disabled={busy || saving || unchanged} aria-describedby={`${id}-note`}>{saving ? 'Switching…' : 'Switch'}</button>
-        </div>
-      </form>
-    </Card>
+        <RuntimeField id={id} connections={connections} value={runtime} disabled={disabled} onChange={onRuntimeChange} />
+        <ModelField key={connectionKey(connections, runtime)} id={id} runtime={runtime} value={model} disabled={disabled} onChange={onModelChange} />
+      </div>
+    </DetailsSection>
   );
 }
 
@@ -200,10 +220,13 @@ function pluginState(c: McpConnection) {
   return c.status === 'connecting' ? 'Connecting…' : 'Not checked yet';
 }
 
-/** Which plugins (MCP connections) the agent may use, as on the old Extensions page's Agent access list. */
+/** Which plugins (MCP connections) the agent may use, as on the old Extensions page's Agent access list.
+ *  A remote project's backing SSH connection is not a plugin; its agent access is managed from that project. */
 function Plugins({ agent, busy }: { agent: Bot; busy: boolean }) {
   const id = useId();
-  const plugins = useApp(s => s.mcpConnections);
+  const allConnections = useApp(s => s.mcpConnections);
+  const projects = useApp(s => s.projects);
+  const plugins = useMemo(() => pluginConnections(allConnections, projects), [allConnections, projects]);
   const connections = useConnections();
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
@@ -217,14 +240,14 @@ function Plugins({ agent, busy }: { agent: Bot; busy: boolean }) {
   };
 
   return (
-    <Card title="Plugins">
-      <p id={`${id}-note`} className="px-4 pt-3 text-[13px] text-muted-foreground">
+    <DetailsSection title="Plugins">
+      <p id={`${id}-note`} className="text-[13px] text-muted-foreground">
         {supported
           ? 'Each tool call asks for approval. Turning a plugin off for this agent also forgets its always-allowed tools.'
           : 'Plugins need Codex, Claude Code, or a Claude or ChatGPT account sign-in. Switch what runs this agent to use them.'}
       </p>
-      {plugins.length === 0 && <p className="px-4 py-3 text-[13px] text-muted-foreground">No plugins connected yet.</p>}
-      <ul className="px-2 pb-2 pt-1">
+      {plugins.length === 0 && <p className="text-[13px] text-muted-foreground">No plugins connected yet.</p>}
+      <ul>
         {plugins.map(c => {
           const on = !!agent.mcpConnectionIds?.includes(c.id);
           return (
@@ -240,12 +263,108 @@ function Plugins({ agent, busy }: { agent: Bot; busy: boolean }) {
           );
         })}
       </ul>
-      {error && <p role="alert" className="px-4 pb-3 text-[13px] text-danger">{error}</p>}
-    </Card>
+      {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
+    </DetailsSection>
   );
 }
 
-/** Read-only tools the user chose "Always allow" for. The bridge forgets a plugin's grants all at once, not one tool. */
+/** The agent's skills from the library, its drafts waiting for review, and the way into the library to add more. */
+function AgentSkills({ agent, busy }: { agent: Bot; busy: boolean }) {
+  const skills = useApp(s => s.skills);
+  const [pending, setPending] = useState('');
+  const [error, setError] = useState('');
+  const [viewing, setViewing] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+  const enabled = (agent.skills ?? []).map(id => skills.find(s => s.id === id)).filter(s => !!s);
+  const drafts = skills.filter(s => s.status === 'draft' && s.ownerAgentId === agent.id);
+  const suggestions = agent.skillSuggestions ?? [];
+  const scouting = agent.skillScout?.state === 'running';
+  const hasRole = agent.label.trim() !== '';
+
+  const toggle = async (skillId: string, name: string, next: boolean) => {
+    setPending(skillId); setError('');
+    try { await relay().setAgentSkill(agent.id, skillId, next); }
+    catch (e) { setError(`${name}: ${errorText(e)}`); }
+    finally { setPending(''); }
+  };
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setPending(key); setError('');
+    try { await fn(); } catch (e) { setError(errorText(e)); } finally { setPending(''); }
+  };
+
+  return (
+    <DetailsSection title="Skills">
+      <div className="flex items-center gap-3">
+        <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">{enabled.length} of {MAX_AGENT_SKILLS} skills. Skills are repeatable ways of working so {agent.name} completes tasks consistently.</p>
+        <Button type="button" className={ghostButton} disabled={busy || !hasRole || scouting} title={hasRole ? `Find skills for ${agent.label}` : 'Give this agent a label (its role) first'} onClick={() => void run('scout', () => relay().scoutSkills(agent.id))}>
+          <Sparkles aria-hidden className="size-3.5" /> {scouting ? 'Finding…' : 'Find skills'}
+        </Button>
+        <Button type="button" className={ghostButton} disabled={busy} onClick={() => setBrowsing(true)}>Add skills</Button>
+      </div>
+      {!hasRole && <p className="text-xs text-muted-foreground">Give this agent a label like “Product Designer” and it can suggest skills for the role.</p>}
+      {agent.skillScout?.state === 'error' && agent.skillScout.detail && <p role="alert" className="text-[13px] text-danger">{agent.skillScout.detail}</p>}
+      {suggestions.length > 0 && (
+        <>
+          <p className="text-[13px] font-medium">Suggested for {agent.label || agent.name}</p>
+          <ul>
+            {suggestions.map(s => (
+              <li key={s.key} className="flex items-center gap-3 rounded-sm px-2 py-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2 text-[13px] font-medium">{s.name}{s.kind === 'create' && <span className="rounded-full border px-2 py-0.5 text-[11px]">New</span>}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{s.reason || s.description}</span>
+                </span>
+                <Button type="button" variant="ghost" className="h-7 min-w-7 px-0" aria-label={`Dismiss ${s.name}`} title="Dismiss" disabled={!!pending} onClick={() => void run(s.key, () => relay().dismissSkillSuggestion(agent.id, s.key))}><X aria-hidden className="size-3" /></Button>
+                <Button type="button" className={solidButton} disabled={busy || !!pending} title={s.kind === 'create' ? `${agent.name} will write this skill as a draft for you to review` : undefined} onClick={() => void run(s.key, () => relay().acceptSkillSuggestion(agent.id, s.key))}>
+                  {pending === s.key ? '…' : s.kind === 'create' ? 'Write it' : 'Add'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {drafts.length > 0 && (
+        <>
+          <p className="text-[13px] font-medium">Waiting for your review</p>
+          <ul>
+            {drafts.map(d => (
+              <li key={d.id}>
+                <button type="button" className="flex w-full items-center gap-3 rounded-sm px-2 py-2.5 text-left hover:bg-muted" onClick={() => setViewing(d.id)}>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2 text-[13px] font-medium">{d.name}<span className="rounded-full border px-2 py-0.5 text-[11px]">{d.updatesSkillId ? 'Update' : 'Draft'}</span></span>
+                    <span className="block truncate text-xs text-muted-foreground">{d.description}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {enabled.length === 0 && !drafts.length && <p className="text-[13px] text-muted-foreground">No skills yet. Add some from the library.</p>}
+      <ul>
+        {enabled.map(s => (
+          <li key={s.id} className="flex items-center gap-3 rounded-sm px-2 py-2.5">
+            <button type="button" className="min-w-0 flex-1 rounded-sm text-left" onClick={() => setViewing(s.id)}>
+              <span className="block truncate text-[13px] font-medium">{s.name}</span>
+              <span className="block truncate text-xs text-muted-foreground">{s.description}</span>
+              <span className="block text-xs text-muted-foreground">{originLabel(s)}</span>
+            </button>
+            <Switch on label={`${s.name} enabled`} disabled={busy || !!pending} onChange={next => void toggle(s.id, s.name, next)} />
+          </li>
+        ))}
+      </ul>
+      {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
+      {browsing && (
+        <Modal title={`Add skills to ${agent.name}`} subtitle={`${enabled.length} of ${MAX_AGENT_SKILLS} on ${agent.name}`} onClose={() => setBrowsing(false)}>
+          <SkillsLibrary botId={agent.id} />
+        </Modal>
+      )}
+      {viewing && <SkillViewer skillId={viewing} botId={agent.id} onClose={() => setViewing(null)} />}
+    </DetailsSection>
+  );
+}
+
+/** Read-only tools the user chose "Always allow" for. The bridge forgets a plugin's grants all at once, not one tool.
+ *  Names resolve against every connection, not just plugins, so a grant is never shown as a removed plugin. */
 function Grants({ agent }: { agent: Bot }) {
   const plugins = useApp(s => s.mcpConnections);
   const [pending, setPending] = useState('');
@@ -260,11 +379,11 @@ function Grants({ agent }: { agent: Bot }) {
   };
 
   return (
-    <Card title="Always allowed">
+    <DetailsSection title="Always allowed">
       {grants.length === 0
-        ? <p className="p-4 text-[13px] text-muted-foreground">Nothing yet. Read-only plugin tools you choose to always allow from an approval run without asking.</p>
+        ? <p className="text-[13px] text-muted-foreground">Nothing yet. Read-only plugin tools you choose to always allow from an approval run without asking.</p>
         : (
-          <ul className="px-2 py-2">
+          <ul>
             {grants.map(([connectionId, tools]) => {
               const name = plugins.find(c => c.id === connectionId)?.name ?? 'A removed plugin';
               return (
@@ -273,15 +392,15 @@ function Grants({ agent }: { agent: Bot }) {
                     <span className="block text-[13px] font-medium">{name}</span>
                     <span className="block text-xs text-muted-foreground">{tools.join(', ')}</span>
                   </span>
-                  <button type="button" className={cn(ghostButton, 'h-7.5')} disabled={!!pending} aria-label={`Stop always allowing ${name} tools`}
-                    onClick={() => void forget(connectionId, name)}>{pending === connectionId ? 'Removing…' : 'Remove'}</button>
+                  <Button variant="outline" size="default" type="button" className={cn(ghostButton, 'h-7.5')} disabled={!!pending} aria-label={`Stop always allowing ${name} tools`}
+                    onClick={() => void forget(connectionId, name)}>{pending === connectionId ? 'Removing…' : 'Remove'}</Button>
                 </li>
               );
             })}
           </ul>
         )}
-      {error && <p role="alert" className="px-4 pb-3 text-[13px] text-danger">{error}</p>}
-    </Card>
+      {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
+    </DetailsSection>
   );
 }
 
@@ -304,7 +423,7 @@ function DeleteAgent({ agent }: { agent: Bot }) {
     return <p className="text-[13px] text-muted-foreground">{agent.name} is your primary agent. Choose a different primary agent before deleting it.</p>;
   }
   if (!confirming) {
-    return <div><button ref={trigger} type="button" className={ghostButton} onClick={() => setConfirming(true)}>Delete agent</button></div>;
+    return <div><Button variant="outline" size="default" ref={trigger} type="button" className={ghostButton} onClick={() => setConfirming(true)}>Delete agent</Button></div>;
   }
   return (
     <div role="group" aria-labelledby={`${id}-title`} className="flex flex-col gap-3 rounded-md border bg-card p-4 text-[13px]">
@@ -312,8 +431,8 @@ function DeleteAgent({ agent }: { agent: Bot }) {
       <p className="text-muted-foreground">This removes {agent.name} and its chat history from Relay, and stops anything it is doing. Memories it saved stay in Settings. This can’t be undone.</p>
       {error && <p role="alert" className="text-danger">{error}</p>}
       <div className="flex items-center gap-2">
-        <button type="button" className={ghostButton} autoFocus disabled={deleting} onClick={cancel}>Cancel</button>
-        <button type="button" className={cn(ghostButton, 'text-danger')} disabled={deleting} onClick={() => void remove()}>{deleting ? 'Deleting…' : `Delete ${agent.name}`}</button>
+        <Button variant="outline" size="default" type="button" className={ghostButton} autoFocus disabled={deleting} onClick={cancel}>Cancel</Button>
+        <Button variant="outline" size="default" type="button" className={cn(ghostButton, 'text-danger')} disabled={deleting} onClick={() => void remove()}>{deleting ? 'Deleting…' : `Delete ${agent.name}`}</Button>
       </div>
     </div>
   );

@@ -2,6 +2,8 @@
 import { Bot as BotIcon } from 'lucide-react';
 import type { AvatarSpec, UserAvatar as UserAvatarSpec } from '../../shared/types';
 import { cn } from '../lib/cn';
+import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
+import { Badge } from './ui/badge';
 import { STATE_LABEL, type TaskState } from '../state/tasks';
 
 /** Values for the named avatar colors saved on agents. Custom `#rrggbb` colors pass through. */
@@ -12,23 +14,23 @@ const AGENT_COLORS: Record<string, string> = {
 };
 export const agentColor = (color: string) => AGENT_COLORS[color] ?? color;
 
-/** An agent's mark: a bot icon in the agent's color on a muted circle. A placeholder until the avatar system is redesigned. */
-export function AgentAvatar({ avatar, size = 32 }: { avatar: AvatarSpec; size?: number }) {
+/** An agent's mark: the Lucide bot in its configured color on a muted rounded square. */
+export function AgentAvatar({ avatar, size = 32, animated = false, bare = false }: { avatar: AvatarSpec; size?: number; animated?: boolean; bare?: boolean }) {
   return (
-    <span aria-hidden className="grid shrink-0 place-items-center rounded-full bg-muted" style={{ width: size, height: size, color: agentColor(avatar.color) }}>
-      <BotIcon style={{ width: Math.round(size * 0.56), height: Math.round(size * 0.56) }} />
-    </span>
+    <Avatar aria-hidden className="rounded-md" style={{ width: size, height: size, color: agentColor(avatar.color) }}>
+      <AvatarFallback className={bare ? 'rounded-none bg-transparent' : 'rounded-md'}><BotIcon className={animated ? 'agent-bot' : undefined} style={{ width: Math.round(size * (bare ? 0.85 : 0.56)), height: Math.round(size * (bare ? 0.85 : 0.56)) }}>{animated && <path className="agent-bot-mouth" d="M10.5 17h3" />}</BotIcon></AvatarFallback>
+    </Avatar>
   );
 }
 
 const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(word => word[0]?.toUpperCase() ?? '').join('') || 'You';
 
 export function UserAvatar({ name, avatar, size = 32 }: { name: string; avatar?: UserAvatarSpec; size?: number }) {
-  if (avatar?.image) return <img alt="" src={avatar.image} className="shrink-0 rounded-full border object-cover" style={{ width: size, height: size }} />;
   return (
-    <span aria-hidden className="grid shrink-0 place-items-center rounded-full border bg-muted font-semibold" style={{ width: size, height: size, fontSize: Math.round(size * 0.375) }}>
-      {initials(name)}
-    </span>
+    <Avatar aria-hidden className="border font-semibold" style={{ width: size, height: size, fontSize: Math.round(size * 0.375) }}>
+      {avatar?.image && <AvatarImage alt="" src={avatar.image} />}
+      <AvatarFallback>{initials(name)}</AvatarFallback>
+    </Avatar>
   );
 }
 
@@ -41,5 +43,5 @@ export function Dot({ state, className }: { state: TaskState; className?: string
 
 /** A state as a bordered pill: dot and label. */
 export function StatePill({ state, className }: { state: TaskState; className?: string }) {
-  return <span className={cn('inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium', className)}><Dot state={state} />{STATE_LABEL[state]}</span>;
+  return <Badge className={cn('h-6 gap-1.5 px-2.5 text-xs', className)}><Dot state={state} />{STATE_LABEL[state]}</Badge>;
 }
