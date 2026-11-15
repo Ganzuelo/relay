@@ -9,6 +9,28 @@ Where: `src/renderer/components/McpConnections.tsx` (connection detail). See [mc
 - **Still to add:** tools summarised in plain words (e.g. "Read and create issues"), related skills, which agents use it, auth method, and links (docs, privacy).
 - **Layout:** fill the details area. No large empty regions, and no lone form floating in a tall panel.
 
+### Retire the old renderer
+The app still loads `src/renderer` unless `RELAY_RENDERER=next` (`src/main/main.ts`), and the Vite build is rooted there. On 2026-11-15, 54 of the 149 bridge methods in `src/preload/preload.ts` were called only by the old renderer, so these have no screen in `src/app` yet. Port them in this order, one brief per item, each ported from the old component named and using the shared components in `src/app/components/ui`. Suggested agent in brackets; alternate Codex (GPT Sol 6.1) and Muse Wonder.
+
+Port (new renderer still behind the flag):
+- [ ] **1. Role on an agent** [Codex]. `assignRole` (old `Roles.tsx`). Agent details can save role templates but cannot give an agent a role, which the skills flow depends on.
+- [ ] **2. Guided setup and first run** [Muse]. `applySetup`, `dismissSetup` (`SetupCards.tsx`), `suggestAgentRole` (`Onboarding.tsx`), `createPrimaryAgent` (`PrimaryAgent.tsx`).
+- [ ] **3. Notifications and unread** [Codex]. `markRead` (`App.tsx`, `Sidebar.tsx`), `markNotificationRead`, `dismissNotification` (`Notifications.tsx`).
+- [ ] **4. Task controls in the chat** [Muse]. `resetSession`, `saveTaskContext`, `setTaskProject`, `handoffTask`, `captureTicket` (`ChatView.tsx`, `DetailsPanel.tsx`, `TaskSessions.tsx`).
+- [ ] **5. Task worktrees and checkpoints** [Codex]. `taskWorkspaceChanges`, `mergeTaskWorkspace`, `discardTaskWorkspace`, `listTaskCheckpoints`, `restoreTaskCheckpoint` (`ChatView.tsx`). Merge, discard and restore change files, so keep the old confirmations.
+- [ ] **6. Media and attachments in the chat** [Muse]. `retryImage`, `downloadImage`, `downloadImageUrl`, `retryAudioTake`, `downloadAudioTake`, `attachmentPreview` (`ImageCard.tsx`, `AudioCard.tsx`, `Attachments.tsx`, `lib/markdown`).
+- [ ] **7. Project creation and repository** [Codex]. `cloneRepository`, `listGithubRepos`, `suggestRepository`, `pathForFile`, `listSshConnections`, `openProjectFolder`, `branchCommits`, `uncommittedChanges`, `revokeProjectTrust` (`Projects.tsx`, `ProjectPanels.tsx`, `ProjectRepository.tsx`, `ProjectFolderAccess.tsx`).
+- [ ] **8. Tickets** [Muse]. `mergeTicket`, `removeTicket`, `setTicketPrefix` (`Tickets.tsx`).
+- [ ] **9. Environment files** [Codex]. `listEnvironmentFiles`, `previewEnvironmentFile`, `uploadEnvironmentFile`, `downloadEnvironmentFile` (`EnvironmentFiles.tsx`).
+- [ ] **10. Sandbox setup** [Muse]. The 13 sandbox calls (`SandboxDebug.tsx`, `sandboxAvailable` in `SettingsDialog.tsx`). Largest single screen; see [sandbox-runtime.md](sandbox-runtime.md).
+- [ ] **11. Title bar colour** [Codex]. `setTitleBarColor` (`App.tsx`); check whether the frameless window still needs it before porting.
+- [ ] **12. Clear `npm run test:ui-components`** [Muse]: the 29 native controls listed under Make Relay's look our own, plus any added by the ports above.
+
+Cut over:
+- [ ] **13. Parity check** [here]. Rerun the bridge comparison (every `RelayApi` method is called from `src/app` or deliberately dropped), and port or retire the 26 test scripts that drive the old renderer.
+- [ ] **14. Make the new renderer the default** [Codex]: flip the check in `main.ts` so the old one needs `RELAY_RENDERER=legacy`, point the Vite build and `npm run dev` at `src/app`. Use it for real work for a week or two.
+- [ ] **15. Delete the old renderer** [Codex]: `src/renderer`, its tests and styles (this also removes the Grok-derived `--sand-*` tokens), the `RELAY_RENDERER` switch, and the 2026-11-13 stash. One commit, after 14 has held up.
+
 ### Make Relay's look our own
 Grok-derived files and comments must be replaced before the repo could ever go public. Don't use `research/` reference code as the source for new designs.
 - [ ] `npm run test:ui-components` fails (2026-11-15): 29 native controls (button, input, details/summary) remain in the new renderer where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
@@ -65,7 +87,7 @@ From the 2026-11-15 audit of roles, skill discovery and routing. Goal: a role gi
 - [x] 2026-11-15: **Role picker fallback** needs two specific word matches per skill, keeps at most 3, allows none, never makes a role that creates or changes things read-only, and no longer repeats a title word; the model path gets the 40 best-matching skills (`rankSkills`) instead of the first 40; `node scripts/test-role-decision.mjs`. Written by Codex (GPT Sol 6.1), not committed.
 - [ ] Role picker fallback, left over: word-prefix matching is still loose ("typo" matches "typography", so "Fix a typo in the README" still gets frontend-design; a React description gets aspnet-core; a Vercel one gets cloudflare-deploy first). And "Audit … and write a threat model" is now Standard, not read-only, because of "write". Decide whether an audit or review role should stay read-only whatever verbs follow.
 - [x] 2026-11-15: **A skill whose files are missing** drops out of the agent's per-turn list (it stays enabled and returns when the files do), and `load_skill` / `read_skill_file` answer "unavailable, continue without it" or "No file …" with no local path; `npm run test:skills`. Written by Codex (GPT Sol 6.1), not committed.
-- [ ] **Installed skills never update.** Show when an installed skill differs from its source at the source's current commit (compare folder contents, not just the commit), and offer the update with a diff as [requirements-agents-skills.md](requirements-agents-skills.md) §1.4 says. Needs a field on the shared types and a place in the skills UI, so do it with the new renderer's skills page.
+- [ ] **Installed skills never update.** Show when an installed skill differs from its source at the source's current commit (compare folder contents, not just the commit), and offer the update with a diff as [requirements-agents-skills.md](requirements-agents-skills.md) §1.4 says. Needs a field on the shared types and a place in the skills UI, so do it with the new renderer's skills page, after the cutover above.
 - Decided: do not adopt Vercel's `find-skills`. It ranks by installs and stars, triggers on routine questions, and installs with `npx skills add -g -y` outside Relay's library and approval. Kept from it: search approved skills first, and proceed without one when nothing fits.
 
 ### ChatGPT ([chatgpt-subscription-isolation-plan.md](chatgpt-subscription-isolation-plan.md))
