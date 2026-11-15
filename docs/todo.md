@@ -4,35 +4,29 @@ Relay's single list of outstanding work. Add new items here, tick them off when 
 
 ## Up next
 
-### Connectors: product-card details
-Where: `src/renderer/components/McpConnections.tsx` (connection detail). See [mcp-connections.md](mcp-connections.md). The **+** add button and the header with **Sign in with {Service}** across from the logo are built (2026-10-27 check); the detail shows the description and tool list.
-- **Still to add:** tools summarised in plain words (e.g. "Read and create issues"), related skills, which agents use it, auth method, and links (docs, privacy).
-- **Layout:** fill the details area. No large empty regions, and no lone form floating in a tall panel.
+### Connectors: detail page leftovers
+Where: `src/app/features/plugins/detail.tsx`, `src/shared/pluginDetails.ts`. See [mcp-connections.md](mcp-connections.md). Checked 2026-11-15: plain-language capabilities, agent access, the auth explanation, and developer and documentation links are built.
+- [ ] Third-party service notice on every connector and a privacy policy link per suggested service (sent to Muse 2026-11-15). Open and check each privacy URL it adds; have the notice wording checked before a public release.
+- [ ] Decide whether related skills should appear. The "Skills" section shows only skills bundled with a service, and none defines any.
+- [ ] Look at the layout in the app: fill the details area, no large empty regions, no lone form floating in a tall panel.
 
-### Retire the old renderer
-The app still loads `src/renderer` unless `RELAY_RENDERER=next` (`src/main/main.ts`), and the Vite build is rooted there. Port what is left in this order, one brief per item, each ported from the old component named and using the shared components in `src/app/components/ui`. Item numbers are kept from the original list; the missing ones are done or were dropped (sandbox setup and environment files were removed with sandbox support on 2026-11-15). Suggested agent in brackets; alternate Codex (GPT Sol 6.1) and Muse Wonder.
-
-Port (new renderer still behind the flag):
-- [ ] **2. `suggestAgentRole`** (`Onboarding.tsx`) is deliberately not ported: the scripted first chat in `src/shared/onboarding.ts` replaced the describe-the-work flow. Remove the bridge method and `suggestAgentRole` with the old renderer (step 15) unless something else needs it.
-- [ ] **3b. Notifications: rebuild, do not port.** Josh did not like how the notification system landed in the old renderer and wants to redesign it (2026-11-15). A straight port (bell and inbox, approval dialog, alert chime) was built and removed again; it is in commit `cf0dd42` for reference. Until the redesign, the new renderer shows approval requests only as the card in the chat, and nothing calls `markNotificationRead` or `dismissNotification` or handles `open-notification` / `notification-alert`. Needs a design from Josh before any brief. This blocks making the new renderer the default (step 14) unless the old inbox is deliberately dropped.
-- [ ] **4. Task controls in the chat** [Muse]. `resetSession`, `saveTaskContext`, `setTaskProject`, `handoffTask`, `captureTicket` (`ChatView.tsx`, `DetailsPanel.tsx`, `TaskSessions.tsx`).
-- [ ] **5. Task worktrees and checkpoints** [Codex]. `taskWorkspaceChanges`, `mergeTaskWorkspace`, `discardTaskWorkspace`, `listTaskCheckpoints`, `restoreTaskCheckpoint` (`ChatView.tsx`). Merge, discard and restore change files, so keep the old confirmations.
-- [ ] **6. Media and attachments in the chat** [Muse]. `retryImage`, `downloadImage`, `downloadImageUrl`, `retryAudioTake`, `downloadAudioTake`, `attachmentPreview` (`ImageCard.tsx`, `AudioCard.tsx`, `Attachments.tsx`, `lib/markdown`).
-- [ ] **7. Project creation and repository** [Codex]. `cloneRepository`, `listGithubRepos`, `suggestRepository`, `pathForFile`, `listSshConnections`, `openProjectFolder`, `branchCommits`, `uncommittedChanges`, `revokeProjectTrust` (`Projects.tsx`, `ProjectPanels.tsx`, `ProjectRepository.tsx`, `ProjectFolderAccess.tsx`).
-- [ ] **8. Tickets** [Muse]. `mergeTicket`, `removeTicket`, `setTicketPrefix` (`Tickets.tsx`).
-- [ ] **11. Title bar colour** [Codex]. `setTitleBarColor` (`App.tsx`); check whether the frameless window still needs it before porting.
-- [ ] **12. Clear `npm run test:ui-components`** [Muse]: the 30 native controls listed under Make Relay's look our own, plus any added by the ports above.
-
-Cut over:
-- [ ] **13. Parity check** [here]. Rerun the bridge comparison (every `RelayApi` method is called from `src/app` or deliberately dropped), and port or retire the 26 test scripts that drive the old renderer.
-- [ ] **14. Make the new renderer the default** [Codex]: flip the check in `main.ts` so the old one needs `RELAY_RENDERER=legacy`, point the Vite build and `npm run dev` at `src/app`. Use it for real work for a week or two.
-- [ ] **15. Delete the old renderer** [Codex]: `src/renderer`, its tests and styles (this also removes the Grok-derived `--sand-*` tokens), the `RELAY_RENDERER` switch, and the 2026-11-13 stash. One commit, after 14 has held up.
+### Rebuild what the old renderer had
+`src/app` is the only renderer since 2026-11-15: it became the default in `a3fe88d` and `src/renderer`, the `RELAY_RENDERER` switch and the old UI tests were deleted in `7a5d2f4`. The features below had a screen only in the old renderer, so they are missing from the app until rebuilt. Their bridge methods and main-process handlers are still in place. The old components are the reference: read them with `git show a3fe88d:src/renderer/components/<file>`. One brief per item, built from the shared components in `src/app/components/ui`. Suggested agent in brackets; alternate Codex (GPT Sol 6.1) and Muse Wonder.
+- [ ] **Notifications: redesign, do not port.** Josh did not like how the notification system landed in the old renderer (2026-11-15). A straight port (bell and inbox, approval dialog, alert chime) is in commit `cf0dd42` for reference. Until the redesign, approval requests appear only as the card in the chat, and nothing calls `markNotificationRead` or `dismissNotification` or handles `open-notification` / `notification-alert`. Needs a design from Josh before any brief.
+- [ ] **Task controls in the chat** [Muse]. `resetSession`, `saveTaskContext`, `setTaskProject`, `handoffTask`, `captureTicket` (old `ChatView.tsx`, `DetailsPanel.tsx`, `TaskSessions.tsx`).
+- [ ] **Task worktrees and checkpoints** [Codex]. `taskWorkspaceChanges`, `mergeTaskWorkspace`, `discardTaskWorkspace`, `listTaskCheckpoints`, `restoreTaskCheckpoint` (old `ChatView.tsx`). Merge, discard and restore change files, so keep the old confirmations.
+- [ ] **Media and attachments in the chat** [Muse]. `retryImage`, `downloadImage`, `downloadImageUrl`, `retryAudioTake`, `downloadAudioTake`, `attachmentPreview` (old `ImageCard.tsx`, `AudioCard.tsx`, `Attachments.tsx`, `lib/markdown`).
+- [ ] **Project creation and repository** [Codex]. `cloneRepository`, `listGithubRepos`, `suggestRepository`, `pathForFile`, `listSshConnections`, `openProjectFolder`, `branchCommits`, `uncommittedChanges`, `revokeProjectTrust` (old `Projects.tsx`, `ProjectPanels.tsx`, `ProjectRepository.tsx`, `ProjectFolderAccess.tsx`).
+- [ ] **Ticket actions** [Muse]. `mergeTicket`, `removeTicket`, `setTicketPrefix` (old `Tickets.tsx`).
+- [ ] **Title bar colour** [Codex]. `setTitleBarColor` is still on the bridge but nothing calls it; check whether the frameless window needs it, and remove the method if not.
+- [ ] **Bridge clean-up** [here]. Rerun the bridge comparison: every `RelayApi` method is either called from `src/app`, listed above, or removed with its handler. Known to remove: `suggestAgentRole` (the scripted first chat in `src/shared/onboarding.ts` replaced it).
+- [ ] **UI test coverage.** The 23 UI tests that drove the old renderer were deleted with it (sessions, queue, roles, routines, models, MCP, attachments, audio, image, code blocks, handoff, notifications, appearance, motion, tickets, worktree, supervision, work lifecycle, tool activity, and four project screens). Write new-renderer tests as each area is touched; the main-process tests for the same areas remain.
+- [ ] The 2026-11-13 stash ("shadcn foundation in the old renderer") is still there. Josh to decide whether to drop it.
 
 ### Make Relay's look our own
-Grok-derived files and comments must be replaced before the repo could ever go public. Don't use `research/` reference code as the source for new designs.
-- [ ] `npm run test:ui-components` fails (2026-11-15): 30 native controls (button, input, details/summary) remain in the new renderer where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
-- [ ] **Own design tokens.** `src/renderer/styles/tokens.css` holds 295 `--sand-*` tokens captured from Grok, and `lib/ui.tsx` has `accentFill`/`accentText`. Both are only in the old renderer (the new one has no `--sand-` references), so deleting it (step 15) clears this.
-- [ ] **Remove Grok references from code comments and docs**: rewrite as Relay's own behavior. As of 2026-11-15 the new renderer has none; 10 files in the old renderer go at step 15; that leaves 12 files in `src/main` and `src/shared` and 6 docs. Two are code, not comments: `migrateFromGrokClone()` in the main process and the avatar colours taken from Grok's tokens. Keep "Grok (xAI)" only as a provider name. Optional: rename the internal `Bot` type to `Agent`, in one pass after the cutover.
+Grok-derived files and comments must be replaced before the repo could ever go public. Don't use `research/` reference code as the source for new designs. The Grok-derived `--sand-*` design tokens went with the old renderer.
+- [ ] `npm run test:ui-components` fails (2026-11-15) [Muse]: 30 native controls (button, input, details/summary) where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
+- [ ] **Remove Grok references from code comments and docs**: rewrite as Relay's own behavior. As of 2026-11-15 they are in 12 files in `src/main` and `src/shared` and 6 docs; recount before starting. Two are code, not comments: `migrateFromGrokClone()` in the main process and the avatar colours taken from Grok's tokens. Keep "Grok (xAI)" only as a provider name. Optional: rename the internal `Bot` type to `Agent`, in one pass.
 - [ ] When done: typecheck, build, the offline and UI test suites, check the README, push to `origin main`.
 
 ## Features
@@ -65,7 +59,7 @@ Left over from the 2026-11-15 audit of roles, skill discovery and routing, whose
 - [ ] `find_skills`, left over: any installed skill counts as approved for on-demand loading, including ones from untrusted sources or with scripts; decide whether to limit that to trusted, script-free skills. Untested with a real model.
 - [ ] Scout, left over: a scout that fails (the one seen hit a session limit) stays failed until the user presses Find skills for this role. Whether the new wording makes a real model pick fewer skills is untested.
 - [ ] Role picker fallback, left over: word-prefix matching is still loose ("typo" matches "typography", so "Fix a typo in the README" still gets frontend-design; a React description gets aspnet-core; a Vercel one gets cloudflare-deploy first). And "Audit … and write a threat model" is now Standard, not read-only, because of "write". Decide whether an audit or review role should stay read-only whatever verbs follow.
-- [ ] **Installed skills never update.** Show when an installed skill differs from its source at the source's current commit (compare folder contents, not just the commit), and offer the update with a diff as [requirements-agents-skills.md](requirements-agents-skills.md) §1.4 says. Needs a field on the shared types and a place in the skills UI, so do it with the new renderer's skills page, after the cutover above.
+- [ ] **Installed skills never update.** Show when an installed skill differs from its source at the source's current commit (compare folder contents, not just the commit), and offer the update with a diff as [requirements-agents-skills.md](requirements-agents-skills.md) §1.4 says. Needs a field on the shared types and a place in the skills page.
 - Decided: do not adopt Vercel's `find-skills`. It ranks by installs and stars, triggers on routine questions, and installs with `npx skills add -g -y` outside Relay's library and approval. Kept from it: search approved skills first, and proceed without one when nothing fits.
 
 ### ChatGPT ([chatgpt-subscription-isolation-plan.md](chatgpt-subscription-isolation-plan.md))
