@@ -22,10 +22,10 @@ Port (new renderer still behind the flag):
 - [ ] **6. Media and attachments in the chat** [Muse]. `retryImage`, `downloadImage`, `downloadImageUrl`, `retryAudioTake`, `downloadAudioTake`, `attachmentPreview` (`ImageCard.tsx`, `AudioCard.tsx`, `Attachments.tsx`, `lib/markdown`).
 - [ ] **7. Project creation and repository** [Codex]. `cloneRepository`, `listGithubRepos`, `suggestRepository`, `pathForFile`, `listSshConnections`, `openProjectFolder`, `branchCommits`, `uncommittedChanges`, `revokeProjectTrust` (`Projects.tsx`, `ProjectPanels.tsx`, `ProjectRepository.tsx`, `ProjectFolderAccess.tsx`).
 - [ ] **8. Tickets** [Muse]. `mergeTicket`, `removeTicket`, `setTicketPrefix` (`Tickets.tsx`).
-- [ ] **9. Environment files** [Codex]. `listEnvironmentFiles`, `previewEnvironmentFile`, `uploadEnvironmentFile`, `downloadEnvironmentFile` (`EnvironmentFiles.tsx`).
-- [x] **10. Sandbox setup: not ported.** Josh dropped sandbox support for now (2026-11-15). The old screen (`SandboxDebug.tsx`, `sandboxAvailable` in `SettingsDialog.tsx`, 13 sandbox calls) goes when the old renderer is deleted, and the new renderer gets no sandbox UI. The main-process sandbox code and [sandbox-runtime.md](sandbox-runtime.md) are untouched; whether to remove them is undecided.
+- [x] **9. Environment files: removed, not ported.** Private agent environments ran on the sandbox runtime, so they went with it (2026-11-15): the four environment-file calls, `EnvironmentFiles.tsx`, and the `environment_exec` / `environment_status` agent tools.
+- [x] **10. Sandbox setup: removed, not ported.** Josh dropped sandbox support for now (2026-11-15). `src/main/sandbox`, the wizard backend and its 14 bridge calls, `SandboxDebug.tsx`, the tests, `resources/sandbox` and `docs/sandbox-runtime.md` are deleted. Existing sandbox setup files in a user's profile are left in place. The removed code is in git before commit `aa09b21` if it comes back.
 - [ ] **11. Title bar colour** [Codex]. `setTitleBarColor` (`App.tsx`); check whether the frameless window still needs it before porting.
-- [ ] **12. Clear `npm run test:ui-components`** [Muse]: the 29 native controls listed under Make Relay's look our own, plus any added by the ports above.
+- [ ] **12. Clear `npm run test:ui-components`** [Muse]: the 30 native controls listed under Make Relay's look our own, plus any added by the ports above.
 
 Cut over:
 - [ ] **13. Parity check** [here]. Rerun the bridge comparison (every `RelayApi` method is called from `src/app` or deliberately dropped), and port or retire the 26 test scripts that drive the old renderer.
@@ -34,7 +34,7 @@ Cut over:
 
 ### Make Relay's look our own
 Grok-derived files and comments must be replaced before the repo could ever go public. Don't use `research/` reference code as the source for new designs.
-- [ ] `npm run test:ui-components` fails (2026-11-15): 29 native controls (button, input, details/summary) remain in the new renderer where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
+- [ ] `npm run test:ui-components` fails (2026-11-15): 30 native controls (button, input, details/summary) remain in the new renderer where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
 - [ ] **Own design tokens.** `src/renderer/styles/tokens.css` holds 295 `--sand-*` tokens captured from Grok. Rename to a Relay prefix (e.g. `--relay-*`) and define our own palette; start at visual parity, then restyle. Also `accentFill`/`accentText` in `lib/ui.tsx` and the avatar SVGs' `--grok-bot-ink` variable (7 files).
 - [ ] **Remove Grok references from code comments and docs** (32 files in `src/` and `docs/` as of 2026-10-27): rewrite as Relay's own behavior. Keep "Grok (xAI)" only as a provider name. Optional: rename the internal `Bot` type to `Agent`.
 - [ ] When done: typecheck, build, the offline and UI test suites, check the README, push to `origin main`.
