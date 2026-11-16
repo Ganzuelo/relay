@@ -34,7 +34,7 @@ await build({
 const require=createRequire(import.meta.url);
 const {Coordinator,loadState,saveState}=require(path.join(dir,'test.cjs'));
 
-const c=new Coordinator();
+const c=new Coordinator(async()=>({response:1}));
 c.state.skillSources=[];
 const a=c.createBot({name:'Agent A',runtime:'codex'});
 const b=c.createBot({name:'Agent B',runtime:'codex'});
@@ -85,9 +85,9 @@ assert.match(calls.at(-1).recoveryContext, /Resume original/);
 assert.ok(calls.at(-1).history.some(m => m.text === 'A_PRIVATE_OBJECTIVE'));
 
 c.switchTask(a.id,continuation);
-assert.notEqual(a.activeSessionId,continuation,'Old config must create continuation');
+assert.equal(a.activeSessionId,continuation,'Old configuration resumes the selected task');
 assert.equal(a.sessionRef,undefined);
-const session=a.sessions.at(-1);
+const session=a.sessions.find(s=>s.id===continuation);
 for(let i=0;i<80;i++)c.state.messages[a.id].push({id:'large'+i,botId:a.id,sessionId:session.id,role:i%2?'assistant':'user',text:'L'.repeat(2000),createdAt:i});
 await c.sendPrompt(a.id,'Latest request');
 assert.ok(calls.at(-1).history.reduce((n,m)=>n+m.text.length,0)<32000);
@@ -105,11 +105,18 @@ const e=c.createBot({name:'Engine',runtime:'codex'});
 c.adapterFor=()=>({run:async ctx=>{calls.push(ctx);ctx.emit({type:'text-delta',text:"I'm Codex, based on GPT-6"});}});
 await c.sendPrompt(e.id,'Who are you?');
 c.saveTaskContext(e.id,'Engine work',{...cp,objective:'Keep this objective'},'Engine notes');
+const engineTask=e.activeSessionId;
+const engineMessages=c.state.messages[e.id].map(m=>m.id);
 c.updateBot(e.id,{instructions:'Be brief'});
-const sameEngine=e.sessions.at(-1).carryover;
+assert.equal(e.activeSessionId,engineTask);
+await c.sendPrompt(e.id,'Same engine');
+const sameEngine=calls.at(-1).recoveryContext;
 assert.match(sameEngine,/^User: Who are you\?/m);assert.match(sameEngine,/^Engine: I'm Codex/m);assert.doesNotMatch(sameEngine,/^assistant:/m);
 const codexTask=e.activeSessionId;
 c.updateBot(e.id,{runtime:'claude-code',model:undefined});
+c.adapterFor=()=>({run:async ctx=>{calls.push(ctx);ctx.emit({type:'text-delta',text:'NEW_ENGINE_REPLY'});}});
+assert.equal(e.activeSessionId,engineTask);
+assert.ok(engineMessages.every(id=>c.state.messages[e.id].some(m=>m.id===id&&m.sessionId===engineTask)));
 assert.equal(e.sessions.at(-1).carryover,'');
 assert.equal(e.sessions.at(-1).checkpoint.objective,'Keep this objective');
 assert.match(c.state.messages[e.id].at(-1).text,/^Now on Claude Code \(default model\)/);
@@ -121,11 +128,70 @@ assert.match(calls.at(-1).bot.instructions,/Speak in the first person as Engine/
 assert.match(calls.at(-1).bot.instructions,/Never refer to yourself in the third person/);
 assert.match(calls.at(-1).bot.instructions,/not Claude, Claude Code, Codex, ChatGPT/);
 assert.match(calls.at(-1).bot.instructions,/Don't sign your messages/);assert.doesNotMatch(calls.at(-1).bot.instructions,/sign as yourself/);
-assert.match(calls.at(-1).bot.instructions,/You previously ran on a different runtime or model in earlier tasks/);
+assert.match(calls.at(-1).bot.instructions,/You previously ran on a different runtime or model/);
 assert.match(calls.at(-1).bot.instructions,/Keep this objective/);assert.match(calls.at(-1).bot.instructions,/Engine notes/);
 c.switchTask(e.id,codexTask);
-assert.notEqual(e.activeSessionId,codexTask,'Reopening a task from another engine continues on the current one');
+assert.equal(e.activeSessionId,codexTask,'Engine changes keep the task');
 assert.equal(e.sessions.at(-1).carryover,'');
+await c.sendPrompt(e.id,'AFTER_RUNTIME_CHANGE');
+await c.sendPrompt(e.id,'Recover new engine history');
+assert.match(calls.at(-1).recoveryContext,/AFTER_RUNTIME_CHANGE/);
+assert.doesNotMatch(calls.at(-1).recoveryContext,/Who are you|Same engine|GPT-6/);
+const modelMessages=c.state.messages[e.id].map(m=>m.id);
+c.updateBot(e.id,{model:'fixture-model'});
+assert.equal(e.activeSessionId,engineTask);
+assert.equal(e.sessionRef,undefined);
+await c.sendPrompt(e.id,'AFTER_MODEL_CHANGE');
+assert.match(calls.at(-1).recoveryContext,/Keep this objective/);
+assert.doesNotMatch(calls.at(-1).recoveryContext,/AFTER_RUNTIME_CHANGE|Recover new engine history|GPT-6/);
+assert.ok(modelMessages.every(id=>c.state.messages[e.id].some(m=>m.id===id&&m.sessionId===engineTask)));
+await c.sendPrompt(e.id,'Recover model history');
+assert.match(calls.at(-1).recoveryContext,/AFTER_MODEL_CHANGE/);
+// Same-engine changes retain identity, all messages, and recover this task on the next run.
+const matrix=c.createBot({name:'Configuration matrix',runtime:'claude-code'});
+c.adapterFor=()=>({run:async ctx=>{calls.push(ctx);ctx.emit({type:'session',ref:'matrix-thread'});ctx.emit({type:'text-delta',text:'MATRIX_REPLY'});}});
+await c.sendPrompt(matrix.id,'MATRIX_ORIGINAL');
+const matrixId=matrix.activeSessionId;
+const project=await c.projects.save({name:'Continuity fixture',path:dir,instructions:'Original project rules',instructionFilePolicy:'never'});
+project.isolateAgentTasks=false;
+await c.projectTrust.confirm(project.id);
+await c.setTaskProject(matrix.id,project.id,'shared');
+await c.sendPrompt(matrix.id,'Project attached');
+const changes=[
+  ['instructions',()=>c.updateBot(matrix.id,{instructions:'New matrix rules'})],
+  ['role',()=>{c.assignRole(matrix.id,'starter-reviewer');c.skills.cancelScout(matrix.id);}],
+  ['working folder',()=>c.updateBot(matrix.id,{cwd:dir})],
+  ['connections',()=>c.connections.setAccess(matrix.id,'extension-fixture',true)],
+  ['project instructions',async()=>{await c.projects.save({...project,instructions:'Updated project rules'},project.id);}],
+];
+for(const [name,change] of changes){
+  const ids=c.state.messages[matrix.id].map(m=>m.id);
+  await change();
+  // Project edits are detected at send time; other edits refresh immediately.
+  if(name!=='project instructions')assert.equal(matrix.sessionRef,undefined,name);
+  await c.sendPrompt(matrix.id,'Continue after '+name);
+  assert.equal(matrix.activeSessionId,matrixId,name);
+  assert.equal(calls.at(-1).bot.sessionRef,undefined,name);
+  assert.match(calls.at(-1).recoveryContext,/MATRIX_ORIGINAL/,name);
+  assert.ok(ids.every(id=>c.state.messages[matrix.id].some(m=>m.id===id&&m.sessionId===matrixId)),name);
+}
+// Provider model defaults keep every task; destination edits retain their safety fork.
+const providerBots=[c.createBot({name:'Provider A',runtime:'anthropic'}),c.createBot({name:'Provider B',runtime:'anthropic'})];
+for(const bot of providerBots)await c.sendPrompt(bot.id,'PROVIDER_OLD_WORDS');
+const providerTasks=providerBots.map(bot=>bot.activeSessionId);
+for(const bot of providerBots)bot.sessions.at(-1).checkpoint.objective='';
+c.updateProvider('anthropic',{defaultModel:'fixture-default'});
+for(const [i,bot] of providerBots.entries()){
+  assert.equal(bot.activeSessionId,providerTasks[i]);
+  assert.equal(bot.sessionRef,undefined);
+  assert.equal(bot.sessions.at(-1).checkpoint.objective,'PROVIDER_OLD_WORDS');
+  await c.sendPrompt(bot.id,'Provider model changed');
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).history),/PROVIDER_OLD_WORDS/);
+  assert.match(calls.at(-1).recoveryContext,/objective when this task started.*PROVIDER_OLD_WORDS/);
+  assert.doesNotMatch(calls.at(-1).recoveryContext,/Recent transcript excerpts[^]*PROVIDER_OLD_WORDS/);
+}
+c.updateProvider('anthropic',{baseUrl:'https://continuity.invalid/v1'});
+for(const [i,bot] of providerBots.entries())assert.notEqual(bot.activeSessionId,providerTasks[i]);
 // A permission change keeps the task, the vendor thread, and queued messages.
 const p=c.createBot({name:'Perm',runtime:'codex'});
 c.adapterFor=()=>({run:async ctx=>{calls.push(ctx);ctx.emit({type:'session',ref:'perm-thread'});ctx.emit({type:'text-delta',text:'OK'});}});
@@ -148,7 +214,7 @@ assert.equal(calls.at(-1).bot.sessionRef,'perm-thread');
 assert.ok(calls.at(-1).history.some(m=>m.text==='Remember this plan'));
 assert.match(calls.at(-1).bot.instructions,/Your permissions are read only/);
 c.updateBot(p.id,{permissions:'auto',instructions:'New rules'});
-assert.notEqual(p.activeSessionId,permSession);
+assert.equal(p.activeSessionId,permSession);
 assert.equal(p.sessionRef,undefined);
 const stale=c.createBot({name:'Stale',runtime:'codex'});
 await c.sendPrompt(stale.id,'Old thread');

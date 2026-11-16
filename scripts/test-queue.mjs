@@ -133,11 +133,26 @@ try {
   assert.equal(users().filter(m=>m.text==='retained').length,0);assert.equal(bot().queue.length,1);
   c.connections.assertReady=original;command({action:'resume'});await poll(drained);
  });
+ await check('configuration edits preserve queued IDs, task, FIFO and exactly-once delivery',async()=>{
+  pause();submit('configuration first');submit('configuration second');
+  const task=bot().activeSessionId;
+  const bindings=bot().queue.map(q=>({id:q.id,sessionId:q.sessionId,text:q.text}));
+  c.updateBot(a.id,{instructions:'Keep queued follow-ups in this task'});
+  assert.equal(bot().activeSessionId,task);
+  assert.deepEqual(bot().queue.map(q=>({id:q.id,sessionId:q.sessionId,text:q.text})),bindings);
+  assert.ok(bot().queue.every(q=>q.configuration===configuration(bot(),c.state)));
+  command({action:'resume'});await poll(drained);
+  assert.deepEqual(calls.slice(-2),['configuration first','configuration second']);
+  for(const {text} of bindings)assert.equal(users().filter(m=>m.text===text&&m.sessionId===task).length,1);
+ });
  await check('task switch, config drift and stale mentions require explicit review',async()=>{
   pause();submit('old task');c.startTask(a.id,false);command({action:'resume'});await poll(()=>bot().queue[0]?.error?.includes('task changed'));
   command({action:'rebind',id:bot().queue[0].id});command({action:'resume'});await poll(drained);
   pause();submit('old config');bot().instructions='changed outside UI';command({action:'resume'});await poll(()=>bot().queue[0]?.error?.includes('configuration changed'));
-  command({action:'rebind',id:bot().queue[0].id});command({action:'resume'});await poll(drained);
+  const configTask=bot().activeSessionId,configItem=bot().queue[0].id;
+  command({action:'rebind',id:configItem});
+  assert.equal(bot().activeSessionId,configTask);assert.equal(bot().queue[0].id,configItem);assert.equal(bot().queue[0].sessionId,configTask);
+  command({action:'resume'});await poll(drained);
   const gone=c.createBot({name:'Gone peer',runtime:'codex'});pause();submit('@Gone peer help',[gone.id]);c.deleteBot(gone.id);command({action:'resume'});
   await poll(()=>bot().queue[0]?.error?.includes('no longer'));assert.equal(bot().queue.length,1);clear();
  });

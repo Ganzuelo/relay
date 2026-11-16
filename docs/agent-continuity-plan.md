@@ -1,6 +1,10 @@
 # Story: preserve agent conversations and work across configuration changes
 
-Status: proposed work; investigation and design only. No continuity fix is implemented by this document.
+Status: phase 1 is built (2026-11-15); the rest is still proposed.
+
+Built: configuration changes go through `refreshTaskConfiguration` and keep the task, its messages and its queued items. That covers setup approval, agent edits, switching to a task with a stale configuration, queue review, drift found at send time, and a provider's default model. A model or runtime change keeps the task but records a boundary (`engineChangedAfterMessageId`); messages before it stay visible and are not sent to the new model. A provider's address, protocol or sign-in method still starts a new task, and ChatGPT registration guards are unchanged. Tests: `scripts/test-sessions.mjs`, `test-setup.mjs`, `test-session-adapters.mjs`, `test-queue.mjs`.
+
+Not built: sending earlier history to a different model, edits while an agent is working, versioned checkpoints and older-history retrieval, pausing for review when a provider's destination changes, durable-save guarantees, and recovering tasks that were split before this change. The findings table below describes the code before phase 1.
 
 Investigation: October 25, 2026, by Jim. Source references were checked against the working tree based on `6aac2a15b4fd737a11817e7cafd96d9a0f48ed12`, including existing uncommitted work. Line numbers may move; function names identify the relevant paths. Follow CONTRIBUTING.md, preserve concurrent changes, and use offline fixtures. This story does not authorize a shared restart or live provider requests.
 

@@ -27,7 +27,7 @@ import { claudeChatAdapter, claudeCodeAdapter, detectClaudeCode, readClaudeAccou
 import { anthropicAdapter } from './adapters/anthropic';
 import { museAdapter, openaiAdapter, xaiAdapter } from './adapters/openai-compatible';
 
-import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineOf, HISTORY_CHARS, initializeSessions, permissionsOnlyChange, recentExcerpts, usesChatGPT } from './sessions';
+import { activeSession, boundedHistory, configuration, contextPacket, emptyCheckpoint, engineHistory, engineOf, HISTORY_CHARS, initializeSessions, permissionsOnlyChange, recentExcerpts, usesChatGPT } from './sessions';
 import { ConnectionService } from './connections';
 import { oauthRecord } from './mcpOAuth';
 import { applySshConnection } from './sshConnections';
@@ -570,7 +570,7 @@ export class Coordinator implements AgentToolHost {
     this.skills.cancelScout(botId);
     message.setup.status = 'applied';
     this.putMessage(message);
-    this.startTask(botId, false, undefined, false); // the setup message below says what happened
+    this.refreshTaskConfiguration(botId, 'Setup applied');
     const added = keys.length - failed.length;
     this.putMessage({ id: randomUUID(), botId, role: 'event', createdAt: Date.now(),
       text: `${bot.name} is set up${title ? ` as ${title}` : ''}${added ? ` with ${added} skill${added === 1 ? '' : 's'}` : ''}.${failed.length ? ` Couldn't add: ${failed.join(', ')}.` : ''} Change any of it in the agent's details.` });
@@ -1621,7 +1621,7 @@ export class Coordinator implements AgentToolHost {
     if (runtimeChanged && !('model' in patch)) bot.model = undefined;
     if (configChanged && activeSession(bot).configuration !== configuration(bot, this.state)) {
       if (this.adoptPermissions(bot)) this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
-      else this.startTask(botId, true, 'Agent configuration changed');
+      else this.refreshTaskConfiguration(botId, 'Agent configuration changed');
     }
     // Permission choices must survive a restart even while other agents keep the normal save debounce busy.
     if (patch.permissions !== undefined) saveState(this.state, true);
@@ -1758,6 +1758,14 @@ export class Coordinator implements AgentToolHost {
     const session = activeSession(bot);
     const previous = session.configuration;
     session.configuration = configuration(bot, this.state);
+    const engineChanged = engineOf(previous) !== engineOf(session.configuration);
+    const eventId = randomUUID();
+    if (engineChanged) {
+      const history = (this.state.messages[botId] ?? []).filter(m => m.sessionId === session.id);
+      session.engineChangedAfterMessageId = eventId;
+      session.carryover = '';
+      if (!session.checkpoint.objective) session.checkpoint.objective = history.find(m => m.role === 'user')?.text.slice(0, 2000) ?? '';
+    }
     // Start a fresh runtime thread with recoveryContext from this same task.
     bot.sessionRef = undefined;
     delete session.sessionRef;
@@ -1765,7 +1773,9 @@ export class Coordinator implements AgentToolHost {
       if (item.sessionId === session.id && item.configuration === previous) item.configuration = session.configuration;
     }
     this.putBot(bot);
-    this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${reason}. Continuing in this task.`, createdAt: Date.now() });
+    this.putMessage({ id: eventId, botId, role: 'event', text: engineChanged
+      ? `Now on ${engineLabel(bot)}. Continuing in this task from its checkpoint; earlier messages stay here but are not sent to the new model.`
+      : `${reason}. Continuing in this task.`, createdAt: Date.now() });
   }
 
   resetSession(botId: string) { this.startTask(botId, false); }
@@ -1792,7 +1802,7 @@ export class Coordinator implements AgentToolHost {
       ...(carryContext && previous.contract ? { contract: structuredClone(previous.contract) } : {}),
       ...(movedPlan ? { plan: movedPlan } : {}),
       ...(carryContext && previous.requestedBy ? { requestedBy: previous.requestedBy } : {}),
-      carryover: carryContext && !engineChanged ? recentExcerpts(history, bot.name) || previous.carryover : '' };
+      carryover: carryContext && !engineChanged ? recentExcerpts(engineHistory(previous, history), bot.name) || previous.carryover : '' };
     if (session.requestedBy) delete previous.requestedBy;
     // A continuation takes the worktree over; only one task may own it.
     if (carryContext && session.workspace) delete previous.workspace;
@@ -1826,7 +1836,7 @@ export class Coordinator implements AgentToolHost {
       if (this.adoptPermissions(bot)) {
         this.putBot(bot);
         this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
-      } else this.startTask(botId, true, 'Agent configuration has changed since this task');
+      } else this.refreshTaskConfiguration(botId, 'Agent configuration has changed since this task');
     } else this.putBot(bot);
   }
 
@@ -2061,7 +2071,7 @@ export class Coordinator implements AgentToolHost {
             this.idle(botId);
             const owner = activeSession(bot).runtimeBinding?.registrationId;
             if (usesChatGPT(bot, this.state) && owner && owner !== this.state.accounts.openai.registrationId) throw new Error('This task belongs to another ChatGPT connection. Switch back or start a new task before rebinding queued messages.');
-            if (activeSession(bot).configuration !== configuration(bot, this.state) && !this.adoptPermissions(bot)) this.startTask(botId, true, 'Queue binding reviewed');
+            if (activeSession(bot).configuration !== configuration(bot, this.state) && !this.adoptPermissions(bot)) this.refreshTaskConfiguration(botId, 'Queue binding reviewed');
             item.sessionId = activeSession(bot).id; item.configuration = configuration(bot, this.state); delete item.error;
             item.initiation = 'user'; delete item.supervision; this.delegatedQueues.delete(item.id);
             this.pauseQueue(bot, 'Binding updated; resume when ready', false);
@@ -2217,7 +2227,7 @@ export class Coordinator implements AgentToolHost {
     // Adopt a permission-only drift before queue checks, so a queued message is not rejected for a mode change.
     if (this.adoptPermissions(bot)) this.putMessage({ id: randomUUID(), botId, role: 'event', text: permissionEvent(bot.permissions), createdAt: Date.now() });
     if (opts.queuedId) this.validateQueued(bot, bot.queue!.find(q => q.id === opts.queuedId)!);
-    if (activeSession(bot).configuration !== configuration(bot, this.state)) this.startTask(botId, true, 'Runtime configuration changed');
+    if (activeSession(bot).configuration !== configuration(bot, this.state)) this.refreshTaskConfiguration(botId, 'Runtime configuration changed');
     this.connections.assertReady(botId);
     if (opts.queuedId) {
       const item = bot.queue!.find(q => q.id === opts.queuedId)!;
@@ -2325,7 +2335,7 @@ export class Coordinator implements AgentToolHost {
     const stateful = NATIVE_RUNTIMES.has(adapter);
     const attachmentCost = attachments.reduce((n, a) => n + (a.mime === 'text/plain' ? a.size : 4000), 0);
     if (!stateful && text.length + attachmentCost + packet.length + effectiveInstructions(bot).length > HISTORY_CHARS) throw new Error('This message, attachments, and saved context exceed the API context budget. Shorten the message, attachments, checkpoint, or instructions.');
-    const bounded = boundedHistory(history.filter(m => !incoming.includes(m)), Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length), bot.name);
+    const bounded = boundedHistory(engineHistory(session, history).filter(m => !incoming.includes(m)), Math.max(0, HISTORY_CHARS - text.length - attachmentCost - packet.length - effectiveInstructions(bot).length), bot.name);
     const runId = starting.id;
     const historyNotice = !stateful && bounded.limited && !session.historyLimited;
     session.historyLimited = !stateful && bounded.limited;
@@ -2523,7 +2533,7 @@ export class Coordinator implements AgentToolHost {
         attachments,
         registrationId: usesChatGPT(bot, this.state) ? this.state.accounts.openai.registrationId : undefined,
         runtimeBinding: session.runtimeBinding,
-        bot: { ...executionBot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), permissionInstructions(executionBot.permissions), packet].filter(Boolean).join('\n\n') }, history: stateful ? history : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle,
+        bot: { ...executionBot, cwd: this.workingFolder(bot), instructions: [effectiveInstructions(bot), engineInstructions(bot, this.state), permissionInstructions(executionBot.permissions), packet].filter(Boolean).join('\n\n') }, history: stateful ? engineHistory(session, history) : bounded.history, recoveryContext, prompt, signal: run.abort.signal, emit: handle,
         relay: mcp && relay && stateful ? { mcpUrl: mcp.urlFor(bot.id), instructions: relay } : undefined,
         provider: kind ? this.state.providers[kind] : undefined,
         apiKey: kind ? getKey(kind) : undefined,
@@ -4110,7 +4120,7 @@ export class Coordinator implements AgentToolHost {
       ...(fromSession.workspaceMode === 'worktree' && to.permissions !== 'read-only' ? { workspaceMode: 'worktree' as const } : {}),
       configuration: configuration(to, this.state),
       checkpoint,
-      carryover: recentExcerpts(fromHistory, from.name) || fromSession.carryover || '',
+      carryover: recentExcerpts(engineHistory(fromSession, fromHistory), from.name) || fromSession.carryover || '',
       ...(inheritedFolders.length ? { folders: inheritedFolders } : {}),
       ...(contract ? { contract } : {}),
     };
@@ -4200,10 +4210,15 @@ export class Coordinator implements AgentToolHost {
   updateProvider(kind: ProviderKind, patch: Partial<Pick<AppState['providers'][ProviderKind], 'baseUrl' | 'protocol' | 'defaultModel' | 'authMode'>>) {
     const p = this.state.providers[kind];
     const changed = Object.entries(patch).some(([key, value]) => p[key as keyof typeof p] !== value);
+    const destinationChanged = (['baseUrl', 'protocol', 'authMode'] as const).some(key => key in patch && patch[key] !== p[key]);
     const affected = this.state.bots.filter(bot => bot.runtime === kind);
     if (changed) for (const bot of affected) this.idle(bot.id);
     Object.assign(p, patch);
-    if (changed) for (const bot of affected) this.startTask(bot.id, true, 'Provider configuration changed');
+    if (changed) for (const bot of affected) {
+      // Pausing destination/account changes for review is a later phase of the continuity plan.
+      if (destinationChanged) this.startTask(bot.id, true, 'Provider configuration changed');
+      else this.refreshTaskConfiguration(bot.id, 'Provider configuration changed');
+    }
     if (p.status === 'ok' && (patch.baseUrl !== undefined || patch.protocol !== undefined)) p.status = 'untested';
     this.emit({ type: 'providers', providers: this.state.providers });
     this.persist();
@@ -4367,9 +4382,9 @@ function mentionForwardText(text: string, receiver: AgentRef, agents: AgentRef[]
 /** Tells the model who it is and where it runs, and (after a switch) that earlier claims about its identity no longer hold. */
 function engineInstructions(bot: Bot, state: AppState): string {
   const current = engineOf(configuration(bot, state));
-  const switched = bot.sessions?.some(s => engineOf(s.configuration) !== current);
+  const switched = bot.sessions?.some(s => s.engineChangedAfterMessageId || engineOf(s.configuration) !== current);
   const team = state.settings.userName ? `${state.settings.userName}'s` : 'the user\'s';
   return [`You are ${bot.name}${bot.label ? `, the ${bot.label}` : ''} on ${team} Relay team. Speak in the first person as ${bot.name}. Never refer to yourself in the third person. You are not Claude, Claude Code, Codex, ChatGPT, or any other vendor assistant; those names describe the runtime you run on, not who you are. When you mention yourself, use this name. Don't sign your messages: Relay already shows who wrote each one.`,
     `You are running in Relay on ${engineLabel(bot)}.`,
-    switched ? 'You previously ran on a different runtime or model in earlier tasks. Anything said there about which model you are no longer applies.' : ''].filter(Boolean).join(' ');
+    switched ? 'You previously ran on a different runtime or model. Earlier statements about which model you are no longer apply.' : ''].filter(Boolean).join(' ');
 }

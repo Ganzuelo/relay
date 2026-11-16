@@ -46,7 +46,7 @@ globalThis.__fakeSpawn=()=>{
   }};
   p.kill=()=>{p.emit('exit',0)};p.stdin.end=()=>{};return p;
 };
-await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {importAttachments,attachmentPath} from './src/main/attachments';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
+await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/codex'; export {claudeCodeAdapter} from './src/main/adapters/claude-code'; export {importAttachments,attachmentPath} from './src/main/attachments'; export {contextPacket,engineHistory} from './src/main/sessions';",resolveDir:process.cwd()},outfile:path.join(dir,'adapters.cjs'),bundle:true,platform:'node',format:'cjs',plugins:[codexAuthFixture(dir),{name:'fake-transports',setup(b){
   b.onResolve({filter:/^electron$/},()=>({path:'electron',namespace:'fixture'}));
   b.onLoad({filter:/^electron$/,namespace:'fixture'},()=>({contents:`export const app={getPath:()=>${JSON.stringify(dir)}}; export const protocol={};`,loader:'js'}));
   b.onResolve({filter:/^node:child_process$/},()=>({path:'spawn',namespace:'fixture'}));
@@ -54,7 +54,7 @@ await build({stdin:{contents:"export {codexAdapter} from './src/main/adapters/co
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='spawn'?'export const spawn=(...args)=>globalThis.__fakeSpawn(...args);':'export function query({options,prompt}) { globalThis.__permissionOptions.push({options,prompt});return (async function*(){yield {type:"system",subtype:"compact_boundary",compact_metadata:{post_tokens:500}};yield {type:"result",subtype:"success"}})(); }',loader:'js'}));
 }}]});
 const require=createRequire(import.meta.url);
-const {codexAdapter,claudeCodeAdapter,importAttachments,attachmentPath}=require(path.join(dir,'adapters.cjs'));
+const {codexAdapter,claudeCodeAdapter,importAttachments,attachmentPath,contextPacket,engineHistory}=require(path.join(dir,'adapters.cjs'));
 
 const events=[];
 const ctx=()=>({bot:{id:'fixture',runtime:'codex',permissions:'standard'},history:[],prompt:'CURRENT',recoveryContext:'CHECKPOINT',signal:new AbortController().signal,emit:e=>events.push(e),requestApproval:async()=>false});
@@ -79,6 +79,31 @@ assert.ok(events.some(e=>e.compacted&&e.inputTokens===500));
 await claudeCodeAdapter.run(resumed);
 assert.equal(globalThis.__permissionOptions.at(-1).options.resume,'existing');
 assert.equal(globalThis.__permissionOptions.at(-1).prompt,'CURRENT');
+// Replacement threads receive same-task recovery after each kind of configuration edit.
+const task={id:'continuity-task',checkpoint:{objective:'CHECKPOINT_OBJECTIVE',decisions:'',files:'',completed:'',remaining:''},carryover:''};
+const transcript=[
+  {id:'before-user',role:'user',text:'BEFORE_ENGINE_USER'},
+  {id:'before-assistant',role:'assistant',text:'BEFORE_ENGINE_ASSISTANT'},
+  {id:'boundary',role:'event',text:'Engine changed'},
+  {id:'after-user',role:'user',text:'AFTER_ENGINE_USER'},
+].map((m,i)=>({...m,botId:'fixture',sessionId:task.id,createdAt:i}));
+for(const change of ['instructions','role','working folder','connections','project instructions','model','runtime']){
+  const engineChange=change==='model'||change==='runtime';
+  const session={...task,...(engineChange?{engineChangedAfterMessageId:'boundary'}:{})};
+  const recoveryContext=contextPacket({name:'Fixture'},session,transcript);
+  const next={...ctx(),history:engineHistory(session,transcript),recoveryContext};
+  for(const adapter of [codexAdapter,claudeCodeAdapter]){
+    await adapter.run(next);
+    const delivered=adapter===codexAdapter?globalThis.__turnInputs.at(-1).input[0].text:globalThis.__permissionOptions.at(-1).prompt;
+    assert.match(delivered,/CHECKPOINT_OBJECTIVE/,change);
+    assert.match(delivered,/AFTER_ENGINE_USER/,change);
+    if(engineChange)assert.doesNotMatch(delivered,/BEFORE_ENGINE_USER|BEFORE_ENGINE_ASSISTANT/,change);
+    else assert.match(delivered,/BEFORE_ENGINE_USER[^]*BEFORE_ENGINE_ASSISTANT/,change);
+  }
+}
+assert.equal(transcript.length,4,'Recovery leaves the visible transcript intact');
+assert.deepEqual(engineHistory({...task,engineChangedAfterMessageId:'missing'},transcript),[],'Missing boundary fails closed');
+console.log('PASS: actual adapters receive same-task configuration recovery and checkpoint-only engine boundaries with later messages. Vendor transports mocked.');
 const attachments=importAttachments([
   {name:'notes.md',bytes:Buffer.from('ATTACHED_RUNTIME_TEXT')},
   {name:'photo.png',bytes:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')},

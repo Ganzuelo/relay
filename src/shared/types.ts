@@ -283,8 +283,10 @@ export interface TaskSession {
   /** Old shared Codex thread retained for reference; never resumed by the isolated runtime. */
   legacySessionRef?: string;
   runtimeBinding?: { version: 1; registrationId: string; namespace: string };
-  /** Configuration fingerprint. A permission-only difference keeps this thread; other differences start a continuation. */
+  /** Configuration fingerprint. A permission-only difference keeps this thread; other differences replace the runtime thread. */
   configuration: string;
+  /** Boundary event for the latest engine change. Earlier transcript stays visible but is excluded from runtime context. */
+  engineChangedAfterMessageId?: string;
   checkpoint: TaskCheckpoint;
   /** Bounded excerpts, explicitly not a generated summary. */
   carryover: string;

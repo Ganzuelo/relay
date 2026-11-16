@@ -82,8 +82,9 @@ const card = cards[1];
 assert.equal(card.setup.status, 'pending');
 assert.deepEqual(card.setup.skills.map(s => [s.key, s.reason]), [['figma-review', 'You use Figma']]);
 
-// 3. Applying (with the user's edits) sets role, instructions and skills in one step and starts a fresh task.
+// 3. Applying (with the user's edits) sets role, instructions and skills without losing the setup conversation.
 const setupTask = nova.activeSessionId;
+const setupMessages = msgs(nova.id).map(m => m.id);
 await c.applySetup(nova.id, card.id, { role: 'Product Designer', instructions: 'Review designs for clarity and accessibility.', skillKeys: ['figma-review', 'not-proposed'] });
 assert.equal(nova.setup, 'done');
 assert.equal(nova.label, 'Product Designer');
@@ -93,12 +94,16 @@ assert.equal(nova.instructions, 'Review designs for clarity and accessibility.')
 assert.deepEqual(nova.skills, ['figma-review']);
 assert.equal(nova.runtime, 'codex');
 assert.equal(card.setup.status, 'applied');
-assert.notEqual(nova.activeSessionId, setupTask);
+assert.equal(nova.activeSessionId, setupTask);
+assert.deepEqual(msgs(nova.id).filter(m => setupMessages.includes(m.id)).map(m => m.id), setupMessages);
+assert.ok(msgs(nova.id).filter(m => setupMessages.includes(m.id)).every(m => m.sessionId === setupTask));
 assert.match(msgs(nova.id).at(-1).text, /Nova is set up as Product Designer with 1 skill/);
 await assert.rejects(c.applySetup(nova.id, card.id, { role: '', instructions: 'x', skillKeys: [] }), /already handled/);
 assert.equal(c.setupTools.pending(nova.id), false);
 await assert.rejects(c.setupTools.proposeSetup(nova.id, { summary: 's', role: 'r', instructions: 'i', skills: [] }), /already done/);
 globalThis.__turn = async ctx => {
+  assert.match(ctx.recoveryContext, /Design reviews/);
+  assert.equal(ctx.bot.activeSessionId, setupTask);
   assert.doesNotMatch(ctx.relay.instructions, /hasn't been set up yet/);
   assert.doesNotMatch(ctx.bot.instructions, /Clarify the user need/);
   assert.match(ctx.bot.instructions, /Review designs for clarity and accessibility/);
@@ -148,4 +153,4 @@ assert.ok(names.includes('ask_user')); assert.ok(!names.includes('propose_setup'
 await mcp.close();
 
 c.closeMemory();
-console.log('PASS: kickoff turn with setup instructions and no user bubble, question cards (validation, dedupe, active-run only), catalog listing, proposal validation and replacement, apply (role match, instructions, skills, fresh task), skip, ad-hoc roles, no setup for API-key agents or skipped setup, MCP tool exposure. No vendor calls.');
+console.log('PASS: kickoff turn with setup instructions and no user bubble, question cards (validation, dedupe, active-run only), catalog listing, proposal validation and replacement, apply (role match, instructions, skills, same task and recovery), skip, ad-hoc roles, no setup for API-key agents or skipped setup, MCP tool exposure. No vendor calls.');

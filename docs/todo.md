@@ -35,8 +35,14 @@ The Grok-derived tokens, comments and docs are gone and `npm run test:ui-compone
 ### Multi-device agent sync — deferred
 - [ ] Revisit shared agents and history across Linux/Windows after Josh finishes related product exploration. Planning only; no implementation scheduled. See [multi-device-agent-sync-plan.md](multi-device-agent-sync-plan.md).
 
-### Agent continuity — proposed
-- [ ] Preserve agent conversations and work across configuration changes. Design only; see [agent-continuity-plan.md](agent-continuity-plan.md).
+### Agent continuity ([agent-continuity-plan.md](agent-continuity-plan.md))
+Phase 1 is built (2026-11-15): editing an agent, approving a setup, or switching back to an older task keeps the same task and conversation. Left from the plan:
+- [ ] Decide whether a model or runtime switch should send the earlier conversation to the new model. Today it stays visible but only the checkpoint is sent, so history never goes to a different provider without being asked.
+- [ ] Recover conversations that were split into separate tasks before phase 1 (a previewable, reversible "recover previous conversation").
+- [ ] Edits while an agent is working: apply after the current run instead of refusing.
+- [ ] Pause for review when a provider's address or sign-in method changes, instead of starting a new task.
+- [ ] Checkpoints the agent keeps up to date, and retrieval of older history beyond the recent excerpt.
+- [ ] Verify live: an agent edited mid-conversation carries on sensibly with a real model.
 
 ### Projects ([projects.md](projects.md))
 - [ ] Checkpoints: per-file restore in the UI, and mid-turn snapshots before destructive shell commands (Hermes does both).
