@@ -1,5 +1,5 @@
 // The standard right-click menu (Electron shows none by default): links, images, spelling suggestions and
-// editing commands, grouped like Grok Bot's. Relay's own menus (sidebar agents, chat messages) call
+// editing commands, grouped by action. Relay's own menus (sidebar agents, chat messages) call
 // preventDefault on the DOM event, so Chromium never asks for this one there.
 import { clipboard, Menu, MenuItem, shell, type BrowserWindow, type ContextMenuParams, type WebContents } from 'electron';
 

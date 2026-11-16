@@ -84,7 +84,7 @@ export const looksSecret = (s: string) => SECRET_PATTERNS.some(p => p.test(s));
 /** Names a fact is about: "Quoted terms", Capitalized Multi Word names, plus whatever the agent passed. */
 function extractEntities(content: string, extra: string[] = []): string[] {
   const found = [...extra];
-  // Quoted terms count only when they look like names ("Grok Bot", "Q3 Launch"), not quoted words ("agents").
+  // Quoted terms count only when they look like names ("Relay Agent", "Q3 Launch"), not quoted words ("agents").
   for (const m of content.matchAll(/"([^"]{2,40})"|“([^”]{2,40})”/g)) if (/\p{Lu}/u.test(m[1] ?? m[2])) found.push(m[1] ?? m[2]);
   for (const m of content.matchAll(/\b([A-Z][\p{L}\d]+(?:\s+[A-Z][\p{L}\d]+)+)\b/gu)) found.push(m[1]);
   const seen = new Map<string, string>();

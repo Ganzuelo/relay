@@ -69,7 +69,7 @@ A new tab in the agent details panel: **Details · Skills · Library · Computer
 - Lists the agent's enabled skills: name, one-line description, origin badge (Installed / Created by \<agent\> / Suggested), on/off toggle, menu (view, edit, update, remove from agent, uninstall).
 - **Add skills**: search the library + catalog, install, enable.
 - **Suggestions** section: skills the agent proposed for itself (1.5), each with Add / Dismiss and the agent's one-line reason.
-- Empty state: "Skills are repeatable ways of working so your agent completes tasks consistently." (Grok Bot's own wording.)
+- Empty state: "Skills are repeatable ways of working so your agent completes tasks consistently."
 
 ### 1.4 Installing skills
 Sources, in order of trust:
@@ -199,7 +199,7 @@ Role menu positioning: centered vertically and horizontally within the agent det
 
 ## 8. Task sessions and context continuity (implemented 2026-10-13)
 
-Approved after investigating Relay and Grok: keep one shared Codex app-server/account connection, separate agent identities and task conversations. Grok renderer evidence supports agent/session routing and fresh-conversation operations; its backend compaction algorithm remains unknown.
+Relay keeps one shared Codex app-server/account connection, with separate agent identities and task conversations. Agents route work through task sessions and can start fresh conversations; runtime compaction remains runtime-owned.
 
 - Each agent owns persisted task sessions (id, title, parent continuation, configuration fingerprint, vendor ref, checkpoint, bounded carryover and runtime context status). Messages are tagged with a task id. Legacy agents migrate into one task with their existing vendor ref and transcript intact.
 - The task title beneath the agent header opens Task sessions. New task starts without previous task conversation; Continue with checkpoint starts a fresh vendor session with the checkpoint and up to 6,000 characters of recent transcript excerpts. Reopen resumes the chosen task when its configuration still matches. Role/runtime/model/permissions/instructions/folder/provider changes create a continuation instead of silently clearing context. Existing configurations are not restored when reopening an old task: incompatible tasks create a continuation under current settings.

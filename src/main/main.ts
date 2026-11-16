@@ -26,25 +26,6 @@ if (!app.requestSingleInstanceLock()) app.exit(0);
 let win: BrowserWindow | undefined;
 let coordinator: Coordinator;
 
-// One-time migration from the app's previous name. Moves the whole profile (including the
-// encryption key safeStorage needs) so Bots, chats and saved keys carry over.
-function migrateFromGrokClone() {
-  const oldDir = path.join(app.getPath('appData'), 'Grok Clone');
-  const newDir = app.getPath('userData');
-  // Only the default profile inherits old data; an explicit --user-data-dir (e.g. a test profile) starts clean.
-  if (path.resolve(newDir) !== path.resolve(app.getPath('appData'), 'Relay')) return;
-  try {
-    if (fs.existsSync(oldDir) && !fs.existsSync(path.join(newDir, 'relay'))) {
-      if (!fs.existsSync(newDir)) fs.renameSync(oldDir, newDir);
-      else fs.cpSync(oldDir, newDir, { recursive: true, force: false, errorOnExist: false });
-    }
-    const legacy = path.join(newDir, 'grok-clone');
-    if (fs.existsSync(legacy) && !fs.existsSync(path.join(newDir, 'relay'))) fs.renameSync(legacy, path.join(newDir, 'relay'));
-  } catch (e) {
-    console.error('Profile migration failed; starting with the existing Relay profile.', e);
-  }
-}
-migrateFromGrokClone();
 registerUiScheme(audioSchemePrivileges(), imageSchemePrivileges()); // must happen before 'ready'
 // Its own taskbar identity on Windows, so the taskbar shows Relay's icon instead of grouping it under electron.exe.
 const APP_ID = 'dev.relay.desktop';

@@ -1456,7 +1456,7 @@ export class Coordinator implements AgentToolHost {
     this.projects.assertAgentName(init.name?.trim().slice(0, 40) || 'New Agent');
     const now = Date.now();
     const used = new Set(this.state.bots.map(b => b.avatar.color));
-    // Grok Bot starts new Bots as a blue hex; later Bots take the next unused color.
+    // New agents start as a blue hex; later agents take the next unused color.
     const order: AvatarColor[] = ['blue', 'orange', 'green', 'violet', 'cyan', 'red', 'magenta', 'yellow', 'brown'];
     const color = order.find(c => !used.has(c)) ?? 'blue';
     if (init.avatar) assertAvatar(init.avatar);
@@ -1712,11 +1712,11 @@ export class Coordinator implements AgentToolHost {
       this.updateSettings({ primaryAgentId: botId, primaryIntroSeen: true });
       this.putMessage({ id: randomUUID(), botId, role: 'event', text: `${bot.name} is now your primary agent`, createdAt: Date.now() });
     }
-    // Grok Bot's ensurePinnedAgent: the primary Bot is added to the pin list (appended if it isn't already there).
+    // The primary agent is added to the pin list (appended if it isn't already there).
     this.setAgentPinned(botId, true);
   }
 
-  /** Grok Bot's "Create primary Bot": a fresh agent (black blob, like Grok's default) made primary. */
+  /** Creates a fresh agent with a black blob avatar and makes it primary. */
   createPrimaryAgent(): Bot {
     const taken = new Set(this.state.bots.map(b => b.name.trim().toLowerCase()));
     let name = 'Relay Agent';
@@ -1727,7 +1727,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   deleteBot(botId: string) {
-    // Grok Bot offers "Replace with different Bot" instead of deleting the primary Bot.
+    // Choose a different primary agent before deleting the current one.
     if (this.primaryId === botId) throw new Error(`Choose a different primary agent before deleting ${this.bot(botId).name}.`);
     this.skills.cancelScout(botId);
     this.routines.removeAgent(botId);
@@ -2886,7 +2886,7 @@ export class Coordinator implements AgentToolHost {
   }
 
   /**
-   * The send_message tool (Grok Bot's SendGrokBotAgentMessage): a one-way message to another agent. It lands in both
+   * The send_message tool: a one-way message to another agent. It lands in both
    * chats and starts a turn for the recipient once it's free; nothing comes back in this call. Writing to an agent the
    * user didn't mention needs approval, unless it answers an agent that messaged first.
    */
@@ -4290,7 +4290,7 @@ export class Coordinator implements AgentToolHost {
     this.persist();
   }
 
-  /** Grok Bot appends a new pin and leaves an already-pinned agent where it is. */
+  /** A new pin is appended; an already-pinned agent stays where it is. */
   private setAgentPinned(botId: string, pinned: boolean) {
     const bot = this.bot(botId);
     const ids = this.state.settings.pinnedAgentIds ?? [];

@@ -680,7 +680,7 @@ export interface MemoryNote {
 export interface AgentRef { id: string; name: string }
 
 /**
- * One agent asking another (Grok Bot's "Checking with {name}"). Shown in the asking agent's chat; the
+ * One agent asking another ("Checking with {name}"). Shown in the asking agent's chat; the
  * request also lands in the other agent's chat as a message with `fromAgent`.
  */
 export interface AgentExchange {
@@ -696,7 +696,7 @@ export interface AgentExchange {
 }
 
 /**
- * One message between two agents (Grok Bot's SendGrokBotAgentMessage): a one-way send, stored in both chats. A reply
+ * One message between two agents: a one-way send, stored in both chats. A reply
  * is another send with `replyTo`. Neither agent's own text is ever part of it.
  */
 export interface PeerMessageInfo {
@@ -862,9 +862,9 @@ export interface Settings {
   userAvatar: UserAvatar;
   /** First-run onboarding (create your first agent) was finished or skipped. */
   onboarded: boolean;
-  /** Grok Bot's "primary Bot": the user's main point of contact, which coordinates work with the other agents. */
+  /** The primary agent: the user's main point of contact, which coordinates work with the other agents. */
   primaryAgentId?: string;
-  /** Sidebar pin order (Grok Bot's pinnedAgentIds). Pinned agents stay in this order at the top of the list. */
+  /** Sidebar pin order. Pinned agents stay in this order at the top of the list. */
   pinnedAgentIds?: string[];
   /** The primary agent may message other agents without asking each time (others always ask). */
   primaryDelegation: boolean;

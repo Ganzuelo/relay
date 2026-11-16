@@ -42,7 +42,7 @@ export function defaultState(): AppState {
   };
 }
 
-/** Builds Grok Bot's ordered pin list. A saved list wins; older profiles take the primary plus boolean pins. */
+/** Builds Relay's ordered pin list. A saved list wins; older profiles take the primary plus boolean pins. */
 /** An approval request that is no longer pending: read, and out of the inbox (kept in history). */
 export function resolveNotification(n: RelayNotification, at = Date.now()) {
   n.readAt ??= at; n.dismissedAt ??= at;

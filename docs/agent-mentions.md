@@ -1,21 +1,16 @@
 # @mentions: asking another agent
 
-Built 2026-10-13, modeled on Grok Bot 0.70.2.
-
-## What Grok Bot does (from the extracted renderer)
-
-- **Composer** (`chunk-prompt-editor-*.js`): a TipTap `@` suggestion (`allowSpaces: true`) opens a listbox labelled "Mention": 28px rows, 2px gap, 6px inset, 16px agent avatars, at most 320px tall, ↑/↓, Enter/Tab picks, Escape dismisses. Empty states: "No matches for “{0}”" and "Nothing to mention yet". Entries cover agents, groups, "everyone" (rooms with 2+ agents), people and trigger-based automations. A pick inserts an atom pill serialized as `@Name`; recents are remembered.
-- **Agent to agent** (`index.eager-app-*.js`, flag `sand_enable_bot2bot_cloud_agent_ui`): transcript entries carry `toAgent` (outbound) or `fromAgent` (inbound). The asking agent's status reads "Checking with {name}"; the asked agent's chat announces "{name} asked: {prompt}"; failure notice "Message from another Bot failed".
+Built 2026-10-13.
 
 ## What Relay does
 
-1. Typing `@` in the composer lists the other agents (avatar, name, role, Busy). Picking inserts `@Name `. In the composer and the sent bubble a mention is a **chip** (Grok Bot, observed 2026-10-14): the agent's avatar drawn over the "@" and its name in the agent's accent color (`mentionInk`; on a bubble of the same color the name keeps the bubble's text color). Backspace at the end of a chip turns it back into "@" with the list open. The "@" stays in the text, transparent, so copying gives `@Name`.
+1. Typing `@` in the composer lists the other agents (avatar, name, role, Busy). Picking inserts `@Name `. In the composer and the sent bubble a mention is a **chip**: the agent's avatar drawn over the "@" and its name in the agent's accent color (`mentionInk`; on a bubble of the same color the name keeps the bubble's text color). Backspace at the end of a chip turns it back into "@" with the list open. The "@" stays in the text, transparent, so copying gives `@Name`.
 2. On send, the mentioned agent ids go with the prompt. The current agent is told who was mentioned and calls Relay's MCP tool `send_message` with a self-contained message.
-3. **Messages between agents are one-way sends** (since 2026-10-26, Grok Bot 0.75.5's `SendGrokBotAgentMessageRequest {from_agent_id, to_agent_id, text, reply_to_id?}`). `send_message` returns immediately. The message is stored in **both** chats as a `role: 'peer'` message (`Message.peer`: direction, shared `messageId`, `threadId`, `replyTo`, `hop`, `initiatedBy`), and starts a turn for the recipient once it's free. The recipient answers its own user in visible text and replies to the sender only by calling `send_message` again. A message sent back to the agent that just wrote is detected as a reply automatically, and so is the report to the agent that handed over a task.
+3. **Messages between agents are one-way sends** (since 2026-10-26). `send_message` returns immediately. The message is stored in **both** chats as a `role: 'peer'` message (`Message.peer`: direction, shared `messageId`, `threadId`, `replyTo`, `hop`, `initiatedBy`), and starts a turn for the recipient once it's free. The recipient answers its own user in visible text and replies to the sender only by calling `send_message` again. A message sent back to the agent that just wrote is detected as a reply automatically, and so is the report to the agent that handed over a task.
    - **An agent's own text always goes to its user.** Nothing it writes is returned to another agent or hidden.
-   - Each chat folds consecutive agent messages into one centred row (`AgentCommRow`, `agentCommSummary()`/`agentCommLabel()`, like Grok's `agent-comm-group`): "Message from ● X", "Messaged ● X", "Messaged N agents", or "N messages with X and Y". While the agent waits on a recipient, the row shows "· working…" or "· needs your approval" with **Review**, which opens the recipient's chat. A handoff reads "Handed off task to ● X" / "Task from ● Y" with its checkpoint card. A delivery failure shows under the row.
+   - Each chat folds consecutive agent messages into one centred row (`AgentCommRow`, `agentCommSummary()`/`agentCommLabel()`): "Message from ● X", "Messaged ● X", "Messaged N agents", or "N messages with X and Y". While the agent waits on a recipient, the row shows "· working…" or "· needs your approval" with **Review**, which opens the recipient's chat. A handoff reads "Handed off task to ● X" / "Task from ● Y" with its checkpoint card. A delivery failure shows under the row.
    - Clicking a row opens the **pair view** (`PairView`): header "● A ⇄ ● B" (current agent first; B opens B's chat), every message between the two (`pairHistory()`, which reads each agent message's sender copy), each sender's name in its color above its run of bubbles and its avatar beside the last, read-only with "Close chat" in place of the composer, Escape closes. It opens at the clicked message with a short highlight. The chat stays mounted underneath, so closing it returns to the same place and draft.
-   - The sidebar preview reads "Messaged Jim: …" / "Message from Jim: …", like Grok's `sent_agent_message`/`received_agent_message`.
+   - The sidebar preview reads "Messaged Jim: …" / "Message from Jim: …".
 4. API-key agents with function-calling models also use `send_message`. For a run without Relay tools, Relay forwards the user's @mentions itself and sends the final reply to an incoming request back as the answer (`afterPeerRun`). Replies get no automatic answer, so the agents don't bounce.
 
 `list_agents` gives agents the team roster (id, name, role, busy). Agent instructions list the team (up to 30).
@@ -50,9 +45,7 @@ First live test ("tell @Bandit to ping me"): the handoff worked, but Relay had n
 - Relay MCP tool `notify_user(message)`: a persistent item in the notification bell and an event line in the agent chat. When Relay is unfocused, it also shows a desktop alert and flashes the taskbar; clicking the alert opens the matching inbox item. See [notifications.md](notifications.md). Needs an active run; at most 3 per turn; 300 characters.
 - Claude Code's `PushNotification` is disallowed in Relay. Asked agents are told the user reads their chat in Relay and to use `notify_user`.
 
-## Primary agent (Grok Bot's "primary Bot")
-
-Grok 0.70.2 (`index-Bo3NzkuN.js`, flags `sand_grok_main_agent`, `sand_grok_force_main_agent_selection`): one account-level `mainAgent`, star badge on the sidebar avatar (screen-reader name "Main Bot"), pinned. Intro dialog "Introducing your primary Bot": "Your main point of contact. It checks in proactively and coordinates work with your other Bots." with "Create primary Bot" (new "Grok Bot", black blob) or "Choose an existing Bot" (searchable "Choose a primary Bot"). The primary Bot's menu offers "Replace with different Bot" instead of Delete; team Bots can't be primary. How it delegates and checks in runs on Grok's servers and isn't visible in the app.
+## Primary agent
 
 Relay:
 - Settings `primaryAgentId`, `primaryDelegation` (default on), `primaryIntroSeen`. Intro shows once when onboarded, 2+ agents and no primary; afterwards from Settings > General > Primary agent (Change / Set up + "Delegate without asking" toggle) or the Details tab ("Make primary agent"; on the primary: "Replace with a different agent", no Delete). Create makes "Relay Agent" (black blob).

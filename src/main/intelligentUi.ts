@@ -38,7 +38,7 @@ const LIBS: Record<string, string> = {
   'idiomorph.js': 'idiomorph/dist/idiomorph.min.js', // for drafts
 };
 
-// Bright avatar colors from Grok Bot's tokens (--sand-bg-<color>-bright). Neutral agents keep Relay's blue.
+// Relay's bright avatar colors. Neutral agents keep Relay's blue.
 const ACCENT_HEX: Record<string, string> = {
   brown: '#a16b39', red: '#fc2c3e', orange: '#f9670e', yellow: '#f69412', green: '#14c370',
   cyan: '#13b8a3', blue: '#1884fc', violet: '#905afb', magenta: '#fb3499',

@@ -40,7 +40,7 @@ export function agentPhase(bot: Pick<Bot, 'status' | 'waitingOn'>, bots: Pick<Bo
 }
 
 /**
- * Consecutive agent messages in one chat, shown as one row (Grok Bot's agent-comm-group): a single message, one
+ * Consecutive agent messages in one chat, shown as one row: a single message, one
  * message sent to several agents, or a back-and-forth thread.
  */
 export type AgentCommSummary =
@@ -83,7 +83,7 @@ export function exchangeView(x: Pick<AgentExchange, 'agent' | 'status' | 'handof
 }
 
 /**
- * The status after "Messaged X" on the asking agent's exchange line (Grok Bot's bot-to-bot divider), worded like
+ * The status after "Messaged X" on the asking agent's exchange line, worded like
  * the asking agent's sidebar row and header. `done`: X replied, shown as a second "Message from X" line.
  */
 export function exchangeLine(x: Pick<AgentExchange, 'agent' | 'status' | 'handoff'>, peer: Pick<Bot, 'name' | 'status'> | undefined) {

@@ -1,4 +1,4 @@
-/** Grok Bot keeps pinned agents in a stored id list: new pins append, and that order is stable. */
+/** Relay keeps pinned agents in a stored id list: new pins append, and that order is stable. */
 
 export function withPinnedAgent(ids: readonly string[] | undefined, id: string): string[] {
   if (!id) return ids ? [...ids] : [];
