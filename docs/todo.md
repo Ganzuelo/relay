@@ -24,11 +24,11 @@ Where: `src/app/features/plugins/detail.tsx`, `src/shared/pluginDetails.ts`. See
 - [ ] **UI test coverage.** The 23 UI tests that drove the old renderer were deleted with it (sessions, queue, roles, routines, models, MCP, attachments, audio, image, code blocks, handoff, notifications, appearance, motion, tickets, worktree, supervision, work lifecycle, tool activity, and four project screens). Write new-renderer tests as each area is touched; the main-process tests for the same areas remain.
 - [ ] The 2026-11-13 stash ("shadcn foundation in the old renderer") is still there. Josh to decide whether to drop it.
 
-### Make Relay's look our own
-Grok-derived files and comments must be replaced before the repo could ever go public. Don't use `research/` reference code as the source for new designs. The Grok-derived `--sand-*` design tokens went with the old renderer.
-- [ ] `npm run test:ui-components` fails (2026-11-15) [Muse]: 30 native controls (button, input, details/summary) where the shared components should be used, in agents/AgentDetails.tsx, plugins/detail.tsx, projects/modules.tsx, projects/ssh.tsx, projects/tickets.tsx, routines/index.tsx, settings/Memory.tsx, settings/Roles.tsx, skills/library.tsx.
-- [ ] **Remove Grok references from code comments and docs**: rewrite as Relay's own behavior. As of 2026-11-15 they are in 12 files in `src/main` and `src/shared` and 6 docs; recount before starting. Two are code, not comments: `migrateFromGrokClone()` in the main process and the avatar colours taken from Grok's tokens. Keep "Grok (xAI)" only as a provider name. Optional: rename the internal `Bot` type to `Agent`, in one pass.
-- [ ] When done: typecheck, build, the offline and UI test suites, check the README, push to `origin main`.
+### Before the repository goes public
+The Grok-derived tokens, comments and docs are gone and `npm run test:ui-components` passes (2026-11-15). Don't use the untracked `research/` reference code as the source for new designs.
+- [ ] Rename the internal `Bot` type and `bots` state to `Agent` in one pass [Codex], at a moment when no other agent is editing.
+- [ ] Merge `dev` into `main` after a full pass: typecheck, build, the offline and UI test suites, and a read of the README.
+- [ ] The old `Grok Clone` profile folder is still in `%APPDATA%` on Josh's machine; nothing reads it now. Delete it by hand when convenient.
 
 ## Features
 
