@@ -216,10 +216,12 @@ const trustedFind={origin:'catalog',source:{label:'Find Source',repo:'test/find-
 const approved=[
   skill('approved-pdf',{name:'pdf-forms',description:pdfDescription,...trustedFind}),
   skill('approved-sheets',{description:'Analyze spreadsheets and calculate cells.',...trustedFind}),
-  // Installed but not loadable on demand: unverified source, bundled scripts, or not from a catalog at all.
+  // Loadable on demand: the user's own script-free skills. Not loadable: an unverified catalog source, or bundled scripts.
   skill('unverified-pdf',{description:pdfDescription,origin:'catalog',source:{label:'Elsewhere',repo:'test/elsewhere',path:'skills'}}),
   skill('scripted-pdf',{description:pdfDescription,...trustedFind,hasScripts:true}),
-  skill('folder-pdf',{description:pdfDescription}),
+  skill('folder-sheets',{description:'Analyze spreadsheets and pivot tables.'}),
+  skill('agent-sheets',{description:'Analyze spreadsheets and chart columns.',origin:'agent'}),
+  skill('folder-scripted-pdf',{description:pdfDescription,hasScripts:true}),
   skill('private-pdf',{description:pdfDescription,ownerAgentId:bot.id}),
   skill('draft-pdf',{description:pdfDescription,status:'draft'}),
   skill('missing-pdf',{description:pdfDescription}),
@@ -237,7 +239,7 @@ const librarySize=c.state.skills.length;
 const found=await c.skills.findSkills(finder.id,'fill pdf forms');
 assert.ok(found.startsWith('Approved skills that match (load one with load_skill, using the name before the colon):'));
 assert.ok(found.includes(`- approved-pdf: ${pdfDescription}`));
-for (const id of ['approved-sheets','private-pdf','draft-pdf','missing-pdf','unverified-pdf','scripted-pdf','folder-pdf']) assert.ok(!found.includes(`- ${id}:`));
+for (const id of ['approved-sheets','private-pdf','draft-pdf','missing-pdf','unverified-pdf','scripted-pdf','folder-scripted-pdf']) assert.ok(!found.includes(`- ${id}:`));
 // With an approved match, the catalog is not suggested; only a gap is.
 assert.ok(!found.includes('Suggested to the user'));
 assert.equal(finder.skillSuggestions?.length??0,0);
@@ -252,11 +254,13 @@ assert.ok(c.skills.loadSkill(finder.id,'approved-pdf').endsWith('Approved PDF bo
 assert.ok(c.skills.loadSkill(finder.id,'pdf-forms').endsWith('Approved PDF body\n'));
 assert.equal(c.skills.readSkillFile(finder.id,'approved-pdf','reference.md'),'PDF reference\n');
 assert.deepEqual(finder.skills,[]);
-for (const id of ['private-pdf','draft-pdf','missing-pdf','unverified-pdf','scripted-pdf','folder-pdf','unknown']) {
+for (const id of ['private-pdf','draft-pdf','missing-pdf','unverified-pdf','scripted-pdf','folder-scripted-pdf','unknown']) {
   assert.throws(()=>c.skills.loadSkill(finder.id,id),/isn't one of your enabled skills/);
   assert.throws(()=>c.skills.readSkillFile(finder.id,id,'SKILL.md'),/isn't one of your enabled skills/);
 }
-assert.ok((await c.skills.findSkills(finder.id,'spreadsheets')).includes('- approved-sheets:'));
+const sheets=await c.skills.findSkills(finder.id,'spreadsheets');
+for (const id of ['approved-sheets','folder-sheets','agent-sheets']) assert.ok(sheets.includes(`- ${id}:`),`${id} should be found on demand`);
+assert.ok(c.skills.loadSkill(finder.id,'folder-sheets').includes('# Skill: folder-sheets'));
 assert.equal(await c.skills.findSkills(finder.id,'astronaut zebras'),'No approved skill matches. Continue without one.');
 assert.equal(finder.skillSuggestions.length,1);
 assert.equal(await c.skills.findSkills(finder.id,'help with files'),'No approved skill matches. Continue without one.');

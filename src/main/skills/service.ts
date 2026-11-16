@@ -196,14 +196,15 @@ export class SkillService implements RelayToolHost {
   }
 
   /**
-   * Skills an agent may load during a task without the user enabling them for it: installed from a trusted
-   * source and bundling no scripts, the same bar as "Add trusted ones". Anything else must be enabled first.
+   * Skills an agent may load during a task without the user enabling them for it. They bundle no scripts and
+   * are ones the user vouched for: added from a folder, imported, or written by an agent and approved, or
+   * installed from a catalog source marked trusted. A catalog skill from an unverified source must be enabled first.
    */
   private readySkills(agentId: string) {
     return this.skills.filter(s => {
       if (s.status !== 'active' || (s.ownerAgentId && s.ownerAgentId !== agentId) || !store.skillExists(s.id)) return false;
       const { trusted, hasScripts } = this.scoutFacts('enable', s.id, s);
-      return trusted && !hasScripts;
+      return !hasScripts && (trusted || s.origin !== 'catalog');
     });
   }
 
