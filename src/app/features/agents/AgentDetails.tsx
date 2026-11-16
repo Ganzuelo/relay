@@ -328,12 +328,12 @@ function AgentSkills({ agent, busy }: { agent: Bot; busy: boolean }) {
           <ul>
             {drafts.map(d => (
               <li key={d.id}>
-                <button type="button" className="flex w-full items-center gap-3 rounded-sm px-2 py-2.5 text-left hover:bg-muted" onClick={() => setViewing(d.id)}>
+                <Button type="button" variant="ghost" className="flex h-auto w-full items-center justify-start gap-3 whitespace-normal rounded-sm px-2 py-2.5 text-left hover:bg-muted" onClick={() => setViewing(d.id)}>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2 text-[13px] font-medium">{d.name}<span className="rounded-full border px-2 py-0.5 text-[11px]">{d.updatesSkillId ? 'Update' : 'Draft'}</span></span>
                     <span className="block truncate text-xs text-muted-foreground">{d.description}</span>
                   </span>
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -343,11 +343,11 @@ function AgentSkills({ agent, busy }: { agent: Bot; busy: boolean }) {
       <ul>
         {enabled.map(s => (
           <li key={s.id} className="flex items-center gap-3 rounded-sm px-2 py-2.5">
-            <button type="button" className="min-w-0 flex-1 rounded-sm text-left" onClick={() => setViewing(s.id)}>
+            <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 justify-start whitespace-normal rounded-sm px-0 py-0 text-left hover:bg-transparent" onClick={() => setViewing(s.id)}>
               <span className="block truncate text-[13px] font-medium">{s.name}</span>
               <span className="block truncate text-xs text-muted-foreground">{s.description}</span>
               <span className="block text-xs text-muted-foreground">{originLabel(s)}</span>
-            </button>
+            </Button>
             <Switch on label={`${s.name} enabled`} disabled={busy || !!pending} onChange={next => void toggle(s.id, s.name, next)} />
           </li>
         ))}

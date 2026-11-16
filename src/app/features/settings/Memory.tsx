@@ -66,7 +66,7 @@ export function MemorySettings() {
           <label className="flex min-w-0 flex-1 items-center gap-2 rounded-sm border px-2.5 py-2">
             <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="sr-only">Search memories</span>
-            <input type="search" className="min-w-0 flex-1 bg-transparent text-[13px] outline-none" placeholder="Search memories" aria-label="Search memories" value={query} onChange={e => setQuery(e.target.value)} />
+            <Input type="search" className="h-auto min-w-0 flex-1 border-transparent bg-transparent px-0 py-0 focus-visible:outline-none" placeholder="Search memories" aria-label="Search memories" value={query} onChange={e => setQuery(e.target.value)} />
           </label>
           <SelectField aria-label="Show" className="w-40" value={filter}
             options={[{ value: 'all', label: 'All' }, { value: 'pinned', label: 'Pinned' }, { value: 'mine', label: 'Written by you' }, ...CATEGORY_OPTIONS]}

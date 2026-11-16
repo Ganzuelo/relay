@@ -11,6 +11,7 @@ import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Textarea } from '../../components/ui/textarea';
 import { SelectField } from '../../components/ui/select';
+import { Checkbox } from '../../components/ui/checkbox';
 import { cn } from '../../lib/cn';
 import { useApp } from '../../state/store';
 import { errorText } from '../conversation/errors';
@@ -147,8 +148,8 @@ function RoleEditor({ role, onCancel, onSaved }: { role?: RoleTemplate; onCancel
               return (
                 <li key={target.id}>
                   <label className="flex cursor-pointer items-center gap-3 px-4 py-3">
-                    <input type="checkbox" checked={checked} onChange={e => set({
-                      handoffTargets: e.target.checked
+                    <Checkbox checked={checked} onCheckedChange={v => set({
+                      handoffTargets: v
                         ? [...draft.handoffTargets.filter(t => t.toLowerCase() !== target.title.toLowerCase()), target.title]
                         : draft.handoffTargets.filter(t => t.toLowerCase() !== target.title.toLowerCase()),
                     })} />
@@ -172,8 +173,8 @@ function RoleEditor({ role, onCancel, onSaved }: { role?: RoleTemplate; onCancel
             {sharedSkills.length ? sharedSkills.map(skill => (
               <li key={skill.id}>
                 <label className="flex cursor-pointer items-center gap-3 px-4 py-3">
-                  <input type="checkbox" checked={draft.defaultSkills.includes(skill.id)} disabled={!draft.defaultSkills.includes(skill.id) && draft.defaultSkills.length >= MAX_AGENT_SKILLS}
-                    onChange={e => set({ defaultSkills: e.target.checked ? [...draft.defaultSkills, skill.id] : draft.defaultSkills.filter(id => id !== skill.id) })} />
+                  <Checkbox checked={draft.defaultSkills.includes(skill.id)} disabled={!draft.defaultSkills.includes(skill.id) && draft.defaultSkills.length >= MAX_AGENT_SKILLS}
+                    onCheckedChange={v => set({ defaultSkills: v ? [...draft.defaultSkills, skill.id] : draft.defaultSkills.filter(id => id !== skill.id) })} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-medium">{skill.name}</span>
                     <span className="block truncate text-xs text-muted-foreground">{skill.description}</span>
@@ -184,7 +185,7 @@ function RoleEditor({ role, onCancel, onSaved }: { role?: RoleTemplate; onCancel
             {draft.defaultSkills.filter(id => !sharedSkills.some(s => s.id === id)).map(id => (
               <li key={id}>
                 <label className="flex cursor-pointer items-center gap-3 px-4 py-3">
-                  <input type="checkbox" checked onChange={() => set({ defaultSkills: draft.defaultSkills.filter(s => s !== id) })} />
+                  <Checkbox checked onCheckedChange={() => set({ defaultSkills: draft.defaultSkills.filter(s => s !== id) })} />
                   <span className="text-[13px]">Unavailable skill: {id} — uncheck to remove</span>
                 </label>
               </li>

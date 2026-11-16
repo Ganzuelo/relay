@@ -109,12 +109,12 @@ export function RemoteFolderBrowser({ server, start, onPick, onClose }: { server
           : (
             <div className="flex flex-col" aria-busy={loading}>
               {listing?.folders.map(folder => (
-                <button type="button" key={folder.name} disabled={loading} onClick={() => void open(child(folder.name))}
-                  className="flex items-center gap-2 rounded-sm px-2 py-2 text-left text-[13px] hover:bg-muted disabled:opacity-50">
+                <Button type="button" variant="ghost" key={folder.name} disabled={loading} onClick={() => void open(child(folder.name))}
+                  className="flex h-auto w-full items-center justify-start gap-2 whitespace-normal rounded-sm px-2 py-2 text-left text-[13px] hover:bg-muted">
                   {folder.git ? <FolderGit2 className="size-4 shrink-0" /> : <Folder className="size-4 shrink-0" />}
                   <span className="min-w-0 flex-1 truncate">{folder.name}</span>
                   <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
-                </button>
+                </Button>
               ))}
               {listing && !listing.folders.length && !loading && <p className="px-2 py-2 text-[13px] text-muted-foreground">No folders here.</p>}
               {!listing && loading && <p className="px-2 py-2 text-[13px] text-muted-foreground">Connecting to {server.host}…</p>}

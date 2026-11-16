@@ -11,6 +11,8 @@ import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Textarea } from '../../components/ui/textarea';
 import { SelectField } from '../../components/ui/select';
+import { Checkbox } from '../../components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleToggle } from '../../components/ui/collapsible';
 import { cn } from '../../lib/cn';
 import { useApp } from '../../state/store';
 import { navigate } from '../../state/ui';
@@ -321,7 +323,7 @@ function CustomServer({ connection, busy, perform, onSaved }: FormProps) {
             </div>
             {connection?.hasCredentials && (
               <label className="flex items-center gap-2 text-[13px]">
-                <input type="checkbox" checked={replaceCredentials} disabled={busy} onChange={e => setReplaceCredentials(e.target.checked)} />
+                <Checkbox checked={replaceCredentials} disabled={busy} onCheckedChange={v => setReplaceCredentials(v)} />
                 Replace saved credentials (leave blank to remove)
               </label>
             )}
@@ -406,11 +408,13 @@ function Tools({ connection }: { connection: McpConnection }) {
         <ul className="divide-y">
           {connection.tools.map(tool => (
             <li key={tool.name}>
-              <details className="px-4 py-2.5">
-                <summary className="cursor-pointer text-[13px] font-medium">{tool.name}{tool.readOnlyHint && <span className="ml-2 text-xs font-normal text-muted-foreground">read-only</span>}</summary>
-                {tool.description && <p className="mt-1.5 text-[13px] text-muted-foreground">{tool.description}</p>}
-                <pre className="mt-1.5 overflow-x-auto rounded-sm bg-muted p-2 font-mono text-[11px] leading-normal">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
-              </details>
+              <Collapsible className="px-4 py-2.5">
+                <CollapsibleToggle className="text-[13px] font-medium">{tool.name}{tool.readOnlyHint && <span className="ml-2 text-xs font-normal text-muted-foreground">read-only</span>}</CollapsibleToggle>
+                <CollapsibleContent>
+                  {tool.description && <p className="mt-1.5 text-[13px] text-muted-foreground">{tool.description}</p>}
+                  <pre className="mt-1.5 overflow-x-auto rounded-sm bg-muted p-2 font-mono text-[11px] leading-normal">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
+                </CollapsibleContent>
+              </Collapsible>
             </li>
           ))}
         </ul>

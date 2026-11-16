@@ -12,6 +12,7 @@ import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Textarea } from '../../components/ui/textarea';
 import { SelectField } from '../../components/ui/select';
+import { Collapsible, CollapsibleContent, CollapsibleToggle } from '../../components/ui/collapsible';
 import { cn } from '../../lib/cn';
 import { useApp } from '../../state/store';
 import { errorText } from '../conversation/errors';
@@ -61,7 +62,7 @@ function TicketRow({ ticket: t, onOpen }: { ticket: Ticket; onOpen(): void }) {
   const assignee = t.assigneeId === 'user' ? 'You' : agents.find(b => b.id === t.assigneeId)?.name;
   return (
     <li>
-      <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-muted" onClick={onOpen} aria-label={`Open ${t.key} ${t.title}`}>
+      <Button type="button" variant="ghost" className="flex h-auto w-full items-center justify-start gap-3 whitespace-normal px-4 py-2.5 text-left hover:bg-muted" onClick={onOpen} aria-label={`Open ${t.key} ${t.title}`}>
         <span className="shrink-0 font-mono text-xs text-muted-foreground">{t.key}</span>
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate text-[13px] font-medium', ticketClosed(t.status) && 'text-muted-foreground line-through')}>{t.title}</span>
@@ -70,7 +71,7 @@ function TicketRow({ ticket: t, onOpen }: { ticket: Ticket; onOpen(): void }) {
         <span className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium">{STATUS_TEXT[t.status]}</span>
         <span className="hidden shrink-0 text-xs text-muted-foreground sm:block">{PRIORITY_TEXT[t.priority]}</span>
         {assignee && <span className="shrink-0 text-xs text-muted-foreground">{assignee}</span>}
-      </button>
+      </Button>
     </li>
   );
 }
@@ -162,8 +163,9 @@ function TicketEditor({ project, ticket, onDone, onError }: { project: Project; 
           <label htmlFor="tk-labels" className="text-[13px] font-medium">Labels (comma-separated)</label>
           <Input id="tk-labels" className={textField} value={labels} disabled={saving} onChange={e => setLabels(e.target.value)} />
         </div>
-        <details>
-          <summary className="cursor-pointer text-[13px] font-medium">Scope, interfaces, acceptance</summary>
+        <Collapsible>
+          <CollapsibleToggle className="text-[13px] font-medium">Scope, interfaces, acceptance</CollapsibleToggle>
+          <CollapsibleContent>
           <div className="mt-3 flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="tk-scope" className="text-[13px] font-medium">Scope</label>
@@ -178,7 +180,8 @@ function TicketEditor({ project, ticket, onDone, onError }: { project: Project; 
               <Textarea id="tk-acceptance" className={cn(textField, 'min-h-14 resize-y leading-normal')} rows={2} value={acceptance} disabled={saving} onChange={e => setAcceptance(e.target.value)} placeholder="How the result will be checked" />
             </div>
           </div>
-        </details>
+          </CollapsibleContent>
+        </Collapsible>
         {sent && <p className="text-[13px] text-muted-foreground">{sent}</p>}
         {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
       </form>

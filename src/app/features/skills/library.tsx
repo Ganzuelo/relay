@@ -10,6 +10,7 @@ import { Modal } from '../../components/Modal';
 import { Switch, ghostButton, solidButton, textField } from '../../components/controls';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
+import { Collapsible, CollapsibleContent, CollapsibleToggle } from '../../components/ui/collapsible';
 import { cn } from '../../lib/cn';
 import { parseFrontmatterBody } from '../../lib/skillText';
 import { useApp } from '../../state/store';
@@ -76,10 +77,10 @@ export function SkillViewer({ skillId, botId, onClose }: { skillId: string; botI
         {info.hasScripts && <p className="rounded-sm border px-3 py-2 text-[13px]">This skill includes scripts. Agents run them only through their normal sandbox and approval prompts.</p>}
         <div className="rounded-md border p-4 text-[13px] leading-normal">{detail ? <Markdown text={body} /> : <span className="text-muted-foreground">Loading…</span>}</div>
         {detail && detail.files.length > 1 && (
-          <details>
-            <summary className="cursor-pointer text-[13px]">{detail.files.length} files</summary>
-            <ul className="mt-1.5 flex flex-col gap-0.5 text-xs text-muted-foreground">{detail.files.map(f => <li key={f}>{f}</li>)}</ul>
-          </details>
+          <Collapsible>
+            <CollapsibleToggle className="text-[13px]">{detail.files.length} files</CollapsibleToggle>
+            <CollapsibleContent><ul className="mt-1.5 flex flex-col gap-0.5 text-xs text-muted-foreground">{detail.files.map(f => <li key={f}>{f}</li>)}</ul></CollapsibleContent>
+          </Collapsible>
         )}
         {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
       </div>
@@ -167,7 +168,7 @@ export function SkillsLibrary({ botId }: { botId?: string }) {
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-sm border px-2.5 py-2">
           <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="sr-only">Search skills</span>
-          <input className="min-w-0 flex-1 bg-transparent text-[13px] outline-none" placeholder="Search skills" value={query} onChange={e => setQuery(e.target.value)} />
+          <Input className="h-auto min-w-0 flex-1 border-transparent bg-transparent px-0 py-0 focus-visible:outline-none" placeholder="Search skills" value={query} onChange={e => setQuery(e.target.value)} />
         </label>
         <div className="flex gap-1" role="tablist" aria-label="Skills library">
           {(['catalog', 'installed', 'sources'] as Tab[]).map(t => (
@@ -189,13 +190,13 @@ export function SkillsLibrary({ botId }: { botId?: string }) {
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
                     {items.map(c => (
                       <div key={c.key} className="flex items-center gap-2.5 rounded-md border bg-card p-3.5">
-                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm text-left" aria-label={`Preview ${c.name}`} onClick={() => (c.installedId ? setViewing(c.installedId) : setPreview(c.key))}>
+                        <Button type="button" variant="ghost" className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2.5 whitespace-normal rounded-sm px-0 py-0 text-left hover:bg-transparent" aria-label={`Preview ${c.name}`} onClick={() => (c.installedId ? setViewing(c.installedId) : setPreview(c.key))}>
                           <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-md bg-muted"><Blocks className="size-4" /></span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-[13px] font-medium">{c.name}</span>
                             <span className="block truncate text-xs text-muted-foreground">{c.description}</span>
                           </span>
-                        </button>
+                        </Button>
                         {installButton(c)}
                       </div>
                     ))}
@@ -216,11 +217,11 @@ export function SkillsLibrary({ botId }: { botId?: string }) {
           <div className="divide-y rounded-md border">
             {skills.filter(s => match(s.name) || match(s.description)).map(s => (
               <div key={s.id} className="flex items-center gap-3 px-4 py-3">
-                <button type="button" className="min-w-0 flex-1 rounded-sm text-left" onClick={() => setViewing(s.id)}>
+                <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 justify-start whitespace-normal rounded-sm px-0 py-0 text-left hover:bg-transparent" onClick={() => setViewing(s.id)}>
                   <span className="flex items-center gap-2 text-[13px] font-medium">{s.name}{s.status === 'draft' && <span className="rounded-full border px-2 py-0.5 text-[11px]">Draft</span>}</span>
                   <span className="block truncate text-xs text-muted-foreground">{s.description}</span>
                   <span className="block text-xs text-muted-foreground">{originLabel(s)} · used by {bots.filter(b => b.skills?.includes(s.id)).length} agent(s)</span>
-                </button>
+                </Button>
                 {bot && s.status === 'active' && <Switch on={enabled.has(s.id)} label={`${s.name} on ${bot.name}`} disabled={busy === s.id} onChange={v => void run(s.id, () => relay().setAgentSkill(bot.id, s.id, v))} />}
               </div>
             ))}
@@ -256,10 +257,10 @@ export function CatalogPreview({ entry, action, onClose }: { entry: CatalogEntry
           {detail ? <Markdown text={parseFrontmatterBody(detail.content)} /> : <span className={failed ? 'text-danger' : 'text-muted-foreground'}>{failed || 'Loading…'}</span>}
         </div>
         {detail && detail.files.length > 1 && (
-          <details>
-            <summary className="cursor-pointer text-[13px]">{detail.files.length} files</summary>
-            <ul className="mt-1.5 flex flex-col gap-0.5 text-xs text-muted-foreground">{detail.files.map(f => <li key={f}>{f}</li>)}</ul>
-          </details>
+          <Collapsible>
+            <CollapsibleToggle className="text-[13px]">{detail.files.length} files</CollapsibleToggle>
+            <CollapsibleContent><ul className="mt-1.5 flex flex-col gap-0.5 text-xs text-muted-foreground">{detail.files.map(f => <li key={f}>{f}</li>)}</ul></CollapsibleContent>
+          </Collapsible>
         )}
       </div>
     </Modal>

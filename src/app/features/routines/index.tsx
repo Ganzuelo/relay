@@ -87,11 +87,11 @@ function RoutineRow({ routine: r }: { routine: Routine }) {
   };
   return (
     <div className="flex items-center gap-3 px-4 py-3">
-      <button type="button" className="min-w-0 flex-1 rounded-sm text-left" aria-label={`Open ${r.name}`} onClick={() => navigate({ feature: 'routines', id: r.id })}>
+      <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 justify-start whitespace-normal rounded-sm px-0 py-0 text-left hover:bg-transparent" aria-label={`Open ${r.name}`} onClick={() => navigate({ feature: 'routines', id: r.id })}>
         <span className="block truncate text-[13px] font-medium">{r.name}</span>
         <span className="block truncate text-xs text-muted-foreground">{summaryOf(r)}</span>
         <span className="block text-xs text-muted-foreground">{agent?.name ?? 'Agent'}{r.runs[0]?.status === 'running' ? ' · Running…' : ''}</span>
-      </button>
+      </Button>
       <span className="shrink-0 text-right text-xs text-muted-foreground">{triggerLabel(r.trigger)}</span>
       <Switch on={r.enabled} label={`Enable ${r.name}`} disabled={pending} onChange={next => void setEnabled(next)} />
       <Button type="button" variant="outline" onClick={() => navigate({ feature: 'routines', id: r.id, sub: 'edit' })}>Edit</Button>

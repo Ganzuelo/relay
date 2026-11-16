@@ -9,6 +9,7 @@ import { relay } from '../../bridge';
 import { Card, ghostButton, solidButton } from '../../components/controls';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/ui/button';
+import { Checkbox } from '../../components/ui/checkbox';
 import { ago } from '../../lib/time';
 import { errorText } from '../conversation/errors';
 
@@ -60,20 +61,20 @@ export function ModuleShell({ project, modules, index, children, extra }: {
             <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-60 rounded-md border bg-background p-1 shadow-md">
               {module.kind === 'docs' && <DocsMenuItem project={project} module={module} onSave={folders => replace(folders ? { kind: 'docs', folders } : { kind: 'docs' })} close={() => setMenuOpen(false)} />}
               {module.kind === 'tickets' && (
-                <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-[13px] hover:bg-accent" onClick={() => replace(module.private ? { kind: 'tickets' } : { kind: 'tickets', private: true })}>
+                <Button type="button" variant="ghost" role="menuitem" className="flex h-auto w-full items-center justify-start gap-2 whitespace-normal rounded-sm px-2 py-2 text-left text-[13px]" onClick={() => replace(module.private ? { kind: 'tickets' } : { kind: 'tickets', private: true })}>
                   {module.private ? <Users aria-hidden className="size-4 shrink-0" /> : <Lock aria-hidden className="size-4 shrink-0" />}
                   <span>{module.private ? 'Share with agents' : 'Make private'}<span className="block text-xs text-muted-foreground">{module.private ? 'Agents can list, update and be assigned tickets' : 'Only you see this board; agents can\u2019t list or change it'}</span></span>
-                </button>
+                </Button>
               )}
-              <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-[13px] hover:bg-accent disabled:opacity-50" disabled={index === 0} onClick={() => move(index - 1)}>
+              <Button type="button" variant="ghost" role="menuitem" className="flex h-auto w-full items-center justify-start gap-2 whitespace-normal rounded-sm px-2 py-2 text-left text-[13px]" disabled={index === 0} onClick={() => move(index - 1)}>
                 <ChevronUp aria-hidden className="size-4 shrink-0" /> Move up
-              </button>
-              <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-[13px] hover:bg-accent disabled:opacity-50" disabled={index === modules.length - 1} onClick={() => move(index + 1)}>
+              </Button>
+              <Button type="button" variant="ghost" role="menuitem" className="flex h-auto w-full items-center justify-start gap-2 whitespace-normal rounded-sm px-2 py-2 text-left text-[13px]" disabled={index === modules.length - 1} onClick={() => move(index + 1)}>
                 <ChevronDown aria-hidden className="size-4 shrink-0" /> Move down
-              </button>
-              <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-[13px] text-danger hover:bg-accent" onClick={() => { setMenuOpen(false); setRemoving(true); }}>
+              </Button>
+              <Button type="button" variant="ghost" role="menuitem" className="flex h-auto w-full items-center justify-start gap-2 whitespace-normal rounded-sm px-2 py-2 text-left text-[13px] text-danger" onClick={() => { setMenuOpen(false); setRemoving(true); }}>
                 <FileText aria-hidden className="size-4 shrink-0" /> Remove {info.label}
-              </button>
+              </Button>
             </div>
           )}
         </div>
@@ -99,10 +100,10 @@ function DocsMenuItem({ project, module, onSave, close }: { project: Project; mo
   const [choosing, setChoosing] = useState(false);
   return (
     <>
-      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-[13px] hover:bg-accent" onClick={() => setChoosing(true)}>
+      <Button type="button" variant="ghost" role="menuitem" className="flex h-auto w-full items-center justify-start gap-2 whitespace-normal rounded-sm px-2 py-2 text-left text-[13px]" onClick={() => setChoosing(true)}>
         <FolderOpen aria-hidden className="size-4 shrink-0" />
         <span>Choose folders…<span className="block text-xs text-muted-foreground">{module.folders ? module.folders.join(', ') : 'Usual docs folders'}</span></span>
-      </button>
+      </Button>
       {choosing && <DocsFoldersDialog project={project} folders={module.folders} onClose={() => { setChoosing(false); close(); }} onSave={folders => { setChoosing(false); close(); onSave(folders); }} />}
     </>
   );
@@ -125,7 +126,7 @@ export function DocsFoldersDialog({ project, folders, onClose, onSave }: { proje
       </>}>
       <div className="flex flex-col gap-3">
         <label className="flex cursor-pointer items-start gap-3 text-[13px]">
-          <input type="checkbox" className="mt-0.5" checked={usual} onChange={e => setUsual(e.target.checked)} />
+          <Checkbox className="mt-0.5" checked={usual} onCheckedChange={v => setUsual(v)} />
           <span><span className="block font-medium">Use the usual folders</span><span className="block text-xs text-muted-foreground">The project root, docs, doc, documentation, research, notes, design and .github</span></span>
         </label>
         {!usual && (
@@ -135,7 +136,7 @@ export function DocsFoldersDialog({ project, folders, onClose, onSave }: { proje
             {Array.isArray(found) && !rows.length && <p className="px-3 py-2.5 text-[13px] text-muted-foreground">No folders in this project hold Markdown files.</p>}
             {rows.map(row => (
               <label key={row.path} className="flex cursor-pointer items-center gap-3 px-3 py-2.5 text-[13px]">
-                <input type="checkbox" checked={chosen.has(row.path)} onChange={() => toggle(row.path)} />
+                <Checkbox checked={chosen.has(row.path)} onCheckedChange={() => toggle(row.path)} />
                 <span className="min-w-0 flex-1 truncate">{row.path === '.' ? 'Project root' : row.path}</span>
                 <span className="text-xs text-muted-foreground">{row.count ? `${row.count} ${row.count === 1 ? 'file' : 'files'}` : 'No Markdown now'}</span>
               </label>
@@ -172,14 +173,14 @@ export function DocsModule({ project }: { project: Project }) {
         <ul className="divide-y">
           {shown.map(doc => (
             <li key={doc.path}>
-              <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-muted" title={`Open ${doc.path}`} onClick={() => void open(doc)}>
+              <Button type="button" variant="ghost" className="flex h-auto w-full items-center justify-start gap-3 whitespace-normal px-4 py-2.5 text-left hover:bg-muted" title={`Open ${doc.path}`} onClick={() => void open(doc)}>
                 <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-medium">{doc.title}</span>
                   <span className="block truncate text-xs text-muted-foreground">{doc.path}</span>
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">{ago(doc.modifiedAt)}</span>
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
@@ -216,14 +217,14 @@ export function AddModule({ project }: { project: Project }) {
           const info = MODULE_INFO[kind];
           const Icon = MODULE_ICON[kind];
           return (
-            <button key={kind} type="button" disabled={adding} onClick={() => void add(kind)}
-              className="flex items-center gap-3 rounded-md border bg-card p-3.5 text-left hover:bg-muted disabled:opacity-50">
+            <Button key={kind} type="button" variant="outline" disabled={adding} onClick={() => void add(kind)}
+              className="flex h-auto items-center justify-start gap-3 whitespace-normal rounded-md border bg-card p-3.5 text-left hover:bg-muted">
               <Icon aria-hidden className="size-4.5 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium">{info.label}</span>
                 <span className="block text-xs text-muted-foreground">{info.description}</span>
               </span>
-            </button>
+            </Button>
           );
         })}
       </div>
