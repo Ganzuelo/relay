@@ -56,10 +56,8 @@ Follow-ups from the 2026-11-15 implementation pass (turn-start race fix, delegat
 - [ ] Decide whether a coordinator's `review_work` / `resolve_work` should keep prompting in Standard on Claude Code (`RELAY_TOOLS_ASK`); Codex never prompts for them.
 
 ### Skills ([requirements-agents-skills.md](requirements-agents-skills.md))
-Left over from the 2026-11-15 audit of roles, skill discovery and routing, whose seven fixes are in (`npm run test:skills`, `node scripts/test-role-decision.mjs`). Goal: a role gives an agent skills it can use without the user naming each one, at low per-turn cost.
-- [ ] `find_skills`, left over: any installed skill counts as approved for on-demand loading, including ones from untrusted sources or with scripts; decide whether to limit that to trusted, script-free skills. Untested with a real model.
-- [ ] Scout, left over: a scout that fails (the one seen hit a session limit) stays failed until the user presses Find skills for this role. Whether the new wording makes a real model pick fewer skills is untested.
-- [ ] Role picker fallback, left over: word-prefix matching is still loose ("typo" matches "typography", so "Fix a typo in the README" still gets frontend-design; a React description gets aspnet-core; a Vercel one gets cloudflare-deploy first). And "Audit … and write a threat model" is now Standard, not read-only, because of "write". Decide whether an audit or review role should stay read-only whatever verbs follow.
+From the 2026-11-15 audit of roles, skill discovery and routing. The seven fixes and their follow-ups are in (`npm run test:skills`, `node scripts/test-role-decision.mjs`): on-demand loading is limited to trusted, script-free skills; a role that leads with review or audit stays read-only; a failed scout retries once after 30 minutes. What is left is below and under Verify live.
+- [ ] Role picker fallback (used only when no model answers): matching is by shared words, so a description can still be offered a skill for the wrong framework or host (a React description offered aspnet-core, a Vercel one offered cloudflare-deploy). Low priority; a real fix is to stop suggesting skills on this path.
 - [ ] **Installed skills never update.** Show when an installed skill differs from its source at the source's current commit (compare folder contents, not just the commit), and offer the update with a diff as [requirements-agents-skills.md](requirements-agents-skills.md) §1.4 says. Needs a field on the shared types and a place in the skills page.
 - Decided: do not adopt Vercel's `find-skills`. It ranks by installs and stars, triggers on routine questions, and installs with `npx skills add -g -y` outside Relay's library and approval. Kept from it: search approved skills first, and proceed without one when nothing fits.
 
@@ -99,6 +97,6 @@ Left over from the 2026-11-15 audit of roles, skill discovery and routing, whose
 - [ ] Plan resumes with real agents: no "continue the plan" prompt while a worker runs, one combined answer, and the restart notice (offline only so far: `npm run test:harness`).
 - [ ] `report_work` with `waitingOn` and `resolve_work` used unprompted by real models.
 - [ ] Whether real agents choose to call `remember`.
-- [ ] Skills with a real model: that an agent follows a skill after `load_skill`, loads two when a task needs both, and whether an Auto agent runs a skill's bundled script without asking (the 2026-11-15 audit used stub adapters).
+- [ ] Skills with a real model: that an agent follows a skill after `load_skill`, loads two when a task needs both, and whether an Auto agent runs a skill's bundled script without asking (the 2026-11-15 audit used stub adapters). Also whether the scout's wording makes a real model pick fewer skills, and the scout's automatic retry, which has no test.
 - [ ] Claude-account chat, API-key modes (needs keys), run-state avatar reactions on screen.
 - [ ] Interaction cues: held sidebar order under real pointer movement, frame timing.

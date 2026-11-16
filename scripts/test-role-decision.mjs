@@ -95,7 +95,11 @@ assert.equal(analyst.permissions, 'read-only');
 const security = decide('Audit our API for security vulnerabilities and write a threat model');
 assert.ok(keys(security).includes('threat-model'));
 assert.ok(keys(security).includes('security-practices'));
-assert.equal(security.permissions, 'standard');
+assert.equal(security.permissions, 'read-only', 'an audit role stays read-only even when it also writes a report');
+const fresh = description => decideRole({ description, roles: [], skills: [] });
+assert.equal(fresh('Review pull requests and fix what you find').permissions, 'read-only');
+assert.equal(fresh('Fix failing tests and review the result').permissions, 'standard', 'only a role that leads with review is locked');
+assert.equal(fresh('Fix a typo in the README').permissions, 'standard');
 const comms = decide('Write weekly internal status updates for the team');
 assert.ok(keys(comms).includes('internal-comms'));
 for (const result of [typo, billing, documents, analyst, security, comms]) {

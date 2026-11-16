@@ -9,10 +9,10 @@ const FILLER = new Set(['site', 'app', 'thing', 'task', 'project', 'stuff', 'pag
 const GENERIC = ['fix', 'fixes', 'build', 'create', 'write', 'make', 'making', 'add', 'update', 'handle', 'run', 'running', 'use', 'check', 'manage', 'help', 'improve', 'change'];
 const CHANGES = ['create', 'write', 'build', 'make', 'making', 'edit', 'fix', 'fixes', 'implement', 'generate', 'update', 'deploy', 'draft'];
 
-interface Kind { roots: string[]; noun: string; permissions: PermissionMode }
+interface Kind { roots: string[]; noun: string; permissions: PermissionMode; /** Stays read-only even when the description names a change, such as "audit X and write a report". */ locked?: boolean }
 const KINDS: Kind[] = [
   { roots: ['design', 'figma', 'interface'], noun: 'Designer', permissions: 'standard' },
-  { roots: ['review', 'audit'], noun: 'Reviewer', permissions: 'read-only' },
+  { roots: ['review', 'audit'], noun: 'Reviewer', permissions: 'read-only', locked: true },
   { roots: ['research', 'investigat'], noun: 'Researcher', permissions: 'read-only' },
   { roots: ['test', 'qa'], noun: 'Tester', permissions: 'standard' },
   { roots: ['deploy', 'infra', 'incident', 'operat'], noun: 'Operations', permissions: 'standard' },
@@ -20,10 +20,10 @@ const KINDS: Kind[] = [
   { roots: ['writ', 'draft', 'copywrit'], noun: 'Writer', permissions: 'standard' },
   { roots: ['support', 'customer', 'ticket'], noun: 'Support', permissions: 'standard' },
   { roots: ['analy', 'metric', 'dataset'], noun: 'Analyst', permissions: 'read-only' },
-  { roots: ['product', 'roadmap', 'spec'], noun: 'Product', permissions: 'standard' },
+  { roots: ['product', 'roadmap', 'spec', 'specif'], noun: 'Product', permissions: 'standard' },
 ];
 /** Roots that name the activity. A separate noun root, such as "customer" or "backend", becomes the subject of the title. */
-const ACTION = new Set(['design', 'figma', 'interface', 'review', 'audit', 'research', 'investigat', 'test', 'qa', 'deploy', 'infra', 'incident', 'operat', 'code', 'implement', 'engineer', 'develop', 'program', 'debug', 'writ', 'draft', 'copywrit', 'analy', 'metric', 'dataset', 'product', 'roadmap', 'spec']);
+const ACTION = new Set(['design', 'figma', 'interface', 'review', 'audit', 'research', 'investigat', 'test', 'qa', 'deploy', 'infra', 'incident', 'operat', 'code', 'implement', 'engineer', 'develop', 'program', 'debug', 'writ', 'draft', 'copywrit', 'analy', 'metric', 'dataset', 'product', 'roadmap', 'spec', 'specif']);
 
 function stem(word: string): string {
   // Keep "engineer" intact: stripping "er" would leave "engine".
@@ -45,7 +45,9 @@ function hit(token: string, root: string): boolean {
   const right = stem(root);
   if (left === right) return true;
   const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
-  return shorter.length >= 4 && longer.startsWith(shorter);
+  // A short word only counts as the start of a longer one when little follows it: "writ" matches "written",
+  // but "typo" does not match "typography".
+  return longer.startsWith(shorter) && (shorter.length >= 5 || (shorter.length === 4 && longer.length - shorter.length <= 3));
 }
 
 function tokenHits(needles: string[], hay: string[]): number {
@@ -79,6 +81,13 @@ function scoreRole(role: RoleDecisionRequest['roles'][number], desc: string[]): 
 
 function kindHits(desc: string[], kind: Kind): number {
   return kind.roots.filter(root => desc.some(token => hit(token, root))).length;
+}
+
+/** True when a locked kind's word is the first activity the description names: "Audit X and write a report", not "Fix X and review it". */
+function leadsWith(desc: string[], kind: Kind): boolean {
+  if (!kind.locked) return false;
+  const first = desc.find(token => CHANGES.some(root => hit(token, root)) || KINDS.some(k => k.roots.some(root => ACTION.has(root) && hit(token, root))));
+  return !!first && kind.roots.some(root => hit(first, root));
 }
 
 function subjectWord(desc: string[], kind: Kind): string | undefined {
@@ -147,11 +156,11 @@ export function decideRole(input: RoleDecisionRequest): RoleDecision {
     };
   }
   const ranked = KINDS.map(kind => ({ kind, hits: kindHits(desc, kind) })).sort((a, b) => b.hits - a.hits);
-  const chosen = ranked[0]?.hits ? ranked[0].kind : { roots: [], noun: 'Specialist', permissions: 'standard' as const };
+  const chosen: Kind = ranked[0]?.hits ? ranked[0].kind : { roots: [], noun: 'Specialist', permissions: 'standard' };
   const subject = subjectWord(desc, chosen);
   const title = [...(subject ? [label(subject)] : []), chosen.noun].join(' ').slice(0, 80);
   return {
-    title, instructions: instructionsFor(description), permissions: desc.some(token => CHANGES.some(root => hit(token, root))) ? 'standard' : chosen.permissions, source: 'library',
+    title, instructions: instructionsFor(description), permissions: !leadsWith(desc, chosen) && desc.some(token => CHANGES.some(root => hit(token, root))) ? 'standard' : chosen.permissions, source: 'library',
     skills: chooseSkills(input.skills, desc, tokens(title), []),
   };
 }

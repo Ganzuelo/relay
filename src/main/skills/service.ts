@@ -4,6 +4,9 @@
 import { randomUUID } from 'node:crypto';
 import type { AppState, Bot, CatalogEntry, CatalogSkillDetail, Message, SkillInfo, SkillSource, SkillSuggestion } from '../../shared/types';
 import { MAX_AGENT_SKILLS } from '../../shared/types';
+
+/** How long after a failed scout Relay tries once more by itself. */
+export const SCOUT_RETRY_MS = 30 * 60_000;
 import { effectiveInstructions } from '../../shared/roles';
 import { parseSkillSource } from '../../shared/skillSource';
 import { matchSkills, rankSkills } from '../../shared/roleDecision';
@@ -33,6 +36,8 @@ export class SkillService implements RelayToolHost {
   private catalog: CatalogEntry[] | null = null;
   private syncing: Promise<void> | null = null;
   private scoutTimers = new Map<string, NodeJS.Timeout>();
+  /** Agents whose failed scout has already had its one automatic retry scheduled. */
+  private scoutRetried = new Set<string>();
   private scoutVersions = new Map<string, number>();
 
   constructor(private host: SkillHost) {
@@ -190,8 +195,16 @@ export class SkillService implements RelayToolHost {
     return this.skills.filter(s => ids.has(s.id) && s.status === 'active');
   }
 
+  /**
+   * Skills an agent may load during a task without the user enabling them for it: installed from a trusted
+   * source and bundling no scripts, the same bar as "Add trusted ones". Anything else must be enabled first.
+   */
   private readySkills(agentId: string) {
-    return this.skills.filter(s => s.status === 'active' && (!s.ownerAgentId || s.ownerAgentId === agentId) && store.skillExists(s.id));
+    return this.skills.filter(s => {
+      if (s.status !== 'active' || (s.ownerAgentId && s.ownerAgentId !== agentId) || !store.skillExists(s.id)) return false;
+      const { trusted, hasScripts } = this.scoutFacts('enable', s.id, s);
+      return trusted && !hasScripts;
+    });
   }
 
   /** Text appended to an agent's instructions so it knows its skills and Relay's skill tools. */
@@ -335,6 +348,7 @@ export class SkillService implements RelayToolHost {
   /** Debounced: re-runs when an agent's label/role changes. */
   scheduleScout(botId: string) {
     this.cancelScout(botId);
+    this.scoutRetried.delete(botId);
     const bot = this.bot(botId);
     bot.skillScout = undefined;
     clearTimeout(this.scoutTimers.get(botId));
@@ -412,6 +426,7 @@ export class SkillService implements RelayToolHost {
       }
       bot.skillSuggestions = suggestions.filter(s => s.key);
       bot.skillScout = { state: 'done', at: Date.now() };
+      this.scoutRetried.delete(botId);
       this.host.putBot(bot);
       const n = bot.skillSuggestions.length;
       this.host.putMessage({
@@ -424,6 +439,13 @@ export class SkillService implements RelayToolHost {
       if (!current()) return;
       bot.skillScout = { state: 'error', at: Date.now(), detail: (e as Error).message };
       this.host.putBot(bot);
+      // One automatic retry, so a passing failure (a rate or session limit) does not leave the role without suggestions.
+      if (!this.scoutRetried.has(botId)) {
+        this.scoutRetried.add(botId);
+        const timer = setTimeout(() => { this.scoutTimers.delete(botId); this.scout(botId).catch(() => {}); }, SCOUT_RETRY_MS);
+        timer.unref();
+        this.scoutTimers.set(botId, timer);
+      }
       throw e;
     }
   }
